@@ -75,7 +75,7 @@ derive_store_paths() {
               ;; ogent-prompts-snippet-dir (ogent-prompts-yasnippet.el)
               (expand-file-name "ogent-snippets" user-emacs-directory)
               ;; ogent-issues-agenda-file nil-derivation root
-              ;; (ogent-issues-bd.el: ogent/beads/<project>-<hash>.org)
+              ;; (ogent-issues-br.el: ogent/beads/<project>-<hash>.org)
               (expand-file-name "ogent/beads/" user-emacs-directory)
               ;; ogent-codex-oauth-auth-file nil fallback (ogent-codex-oauth.el)
               (expand-file-name "auth.json" (or (getenv "CODEX_HOME") "~/.codex"))

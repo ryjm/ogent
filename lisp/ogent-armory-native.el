@@ -470,7 +470,7 @@ callers never block on the model."
                      :conversation-file nil
                      :started-at (float-time))))
     (when ogent-armory-runner-ensure-beads-redirect
-      (ogent-issues-bd-ensure-worktree-redirect (plist-get plan :workspace)))
+      (ogent-issues-br-ensure-worktree-redirect (plist-get plan :workspace)))
     (plist-put plan :conversation-file
                (ogent-armory-runner--create-conversation
                 plan (ogent-armory-runner--iso-now)))

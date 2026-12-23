@@ -6,7 +6,7 @@
 
 ;;; Code:
 
-;; Persist the source directory so sibling files (ogent-issues-bd,
+;; Persist the source directory so sibling files (ogent-issues-br,
 ;; ogent-issues-graph, etc.) can always be found, even if load-path
 ;; is modified after initial load (e.g., by package manager rebuilds).
 ;; Capturing the value here is pure; entry points re-add it on demand
@@ -44,7 +44,7 @@ rewritten `load-path' since this file was loaded."
   (when ogent-issues--magit-section-available
     (require 'magit-section)))
 
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 
 (declare-function magit-section-cycle-global "ext:magit-section" t t)
 (declare-function magit-section-toggle "ext:magit-section" t t)
@@ -453,7 +453,7 @@ Used to detect project switches and clear stale state.")
 ;;; Loading State
 
 (defvar-local ogent-issues--loading nil
-  "Non-nil when a bd command is in progress.")
+  "Non-nil when a br command is in progress.")
 
 (defvar-local ogent-issues--loading-timer nil
   "Timer for animating the loading spinner.")
@@ -671,7 +671,7 @@ When `ogent-issues-per-project-buffers' is non-nil, returns a
 project-specific name like `*ogent-issues: <project>*'.
 Otherwise returns `ogent-issues-buffer-name'."
   (if ogent-issues-per-project-buffers
-      (let ((project (ogent-issues-bd-project-name)))
+      (let ((project (ogent-issues-br-project-name)))
         (format "*ogent-issues: %s*" (or project "unknown")))
     ogent-issues-buffer-name))
 
@@ -686,10 +686,10 @@ Customize `ogent-issues-display-buffer-action' to change display behavior."
   ;; loaded later from the source directory; re-arm the guard in case
   ;; `load-path' was rewritten after this file loaded.
   (ogent-issues--ensure-sibling-loadpath)
-  (let ((current-project (ogent-issues-bd-project-root)))
+  (let ((current-project (ogent-issues-br-project-root)))
     ;; Error if not in a beads project
     (unless current-project
-      (user-error "Not in a beads project (no .beads directory found).  Run `bd init' to initialize"))
+      (user-error "Not in a beads project (no .beads directory found).  Run `br init' to initialize"))
     ;; Bind default-directory to project root so buffer inherits it
     ;; This ensures subsequent calls from the issues buffer detect the correct project
     (let* ((default-directory current-project)
@@ -720,7 +720,7 @@ Customize `ogent-issues-display-buffer-action' to change display behavior."
 
 (defun ogent-issues--header-line ()
   "Generate header line for ogent-issues buffer."
-  (let* ((project (or (ogent-issues-bd-project-name) "unknown"))
+  (let* ((project (or (ogent-issues-br-project-name) "unknown"))
          (view (symbol-name ogent-issues--current-view))
          (issues ogent-issues--issues)
          (count (length issues))
@@ -1184,7 +1184,7 @@ errors in `magit-section-post-command-hook'."
     ;; Start loading animation
     (ogent-issues--start-loading)
     ;; Fetch and render issues
-    (ogent-issues-bd-list
+    (ogent-issues-br-list
      (lambda (issues)
        (when (buffer-live-p buf)
          (with-current-buffer buf
@@ -1202,7 +1202,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-refresh-force ()
   "Force refresh, clearing cache."
   (interactive)
-  (ogent-issues-bd-cache-invalidate)
+  (ogent-issues-br-cache-invalidate)
   (ogent-issues-refresh))
 
 (defun ogent-issues--restore-position ()
@@ -1295,7 +1295,7 @@ errors in `magit-section-post-command-hook'."
            (priority (string-to-number (completing-read "Priority: " '("0" "1" "2" "3") nil t "2"))))
       (when (string-empty-p title)
         (user-error "Title cannot be empty"))
-      (ogent-issues-bd-create title
+      (ogent-issues-br-create title
                               (lambda (result)
                                 (message "Created: %s" (plist-get result :id))
                                 (ogent-issues-refresh))
@@ -1309,7 +1309,7 @@ errors in `magit-section-post-command-hook'."
       (let* ((id (plist-get issue :id))
              (reason (read-string (format "Close %s with reason: " id))))
         (when (yes-or-no-p (format "Close issue %s? " id))
-          (ogent-issues-bd-close id reason
+          (ogent-issues-br-close id reason
                                  (lambda ()
                                    (message "Closed: %s" id)
                                    (ogent-issues-refresh))
@@ -1322,7 +1322,7 @@ errors in `magit-section-post-command-hook'."
   (interactive)
   (if-let ((issue (ogent-issues--current-issue)))
       (let ((id (plist-get issue :id)))
-        (ogent-issues-bd-reopen id
+        (ogent-issues-br-reopen id
                                 (lambda ()
                                   (message "Reopened: %s" id)
                                   (ogent-issues-refresh))
@@ -1335,7 +1335,7 @@ errors in `magit-section-post-command-hook'."
   (interactive)
   (if-let ((issue (ogent-issues--current-issue)))
       (let ((id (plist-get issue :id)))
-        (ogent-issues-bd-start id
+        (ogent-issues-br-start id
                                (lambda ()
                                  (message "Started: %s" id)
                                  (ogent-issues-refresh))
@@ -1351,7 +1351,7 @@ errors in `magit-section-post-command-hook'."
              (text (read-string (format "Comment on %s: " id))))
         (when (string-empty-p text)
           (user-error "Comment cannot be empty"))
-        (ogent-issues-bd-comment id text
+        (ogent-issues-br-comment id text
                                  (lambda ()
                                    (message "Comment added to %s" id)
                                    (ogent-issues-refresh))
@@ -1362,7 +1362,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-sync ()
   "Run `br sync --flush-only' for the active Beads project."
   (interactive)
-  (ogent-issues-bd-sync
+  (ogent-issues-br-sync
    (lambda ()
      (message "br sync completed")
      (ogent-issues-refresh))
@@ -1383,7 +1383,7 @@ errors in `magit-section-post-command-hook'."
   (setq ogent-issues--current-view 'ready)
   (let ((buf (current-buffer)))
     (ogent-issues--start-loading)
-    (ogent-issues-bd-ready
+    (ogent-issues-br-ready
      (lambda (issues)
        (when (buffer-live-p buf)
          (with-current-buffer buf

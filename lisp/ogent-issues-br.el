@@ -1,11 +1,10 @@
-;;; ogent-issues-bd.el --- Beads CLI integration layer -*- lexical-binding: t; -*-
+;;; ogent-issues-br.el --- Beads CLI integration layer -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Async wrapper for the `br' CLI (beads_rust issue tracker,
 ;; https://github.com/Dicklesworthstone/beads_rust).  Provides
 ;; non-blocking execution, JSON parsing, caching, and error handling.
-;; This is the data access layer for ogent-issues.  The historical
-;; `-bd-' infix in symbol names refers to beads generically.
+;; This is the data access layer for ogent-issues.
 
 ;;; Code:
 
@@ -13,80 +12,77 @@
 (require 'json)
 (require 'seq)
 
-(defgroup ogent-issues-bd nil
+(defgroup ogent-issues-br nil
   "Beads CLI integration for ogent-issues."
   :group 'ogent)
 
-(defcustom ogent-issues-bd-executable "br"
-  "Path to the beads executable.
-Defaults to \"br\" (beads_rust).  Can be a bare command name on PATH
-or an absolute path; the classic \"bd\" binary also works if its CLI
-is compatible."
+(defcustom ogent-issues-br-executable "br"
+  "Name or absolute path of the br executable."
   :type 'string
-  :group 'ogent-issues-bd)
+  :group 'ogent-issues-br)
 
-(defcustom ogent-issues-bd-timeout 30
-  "Timeout in seconds for bd commands."
+(defcustom ogent-issues-br-timeout 30
+  "Timeout in seconds for br commands."
   :type 'integer
-  :group 'ogent-issues-bd)
+  :group 'ogent-issues-br)
 
-(defcustom ogent-issues-bd-cache-ttl 5
+(defcustom ogent-issues-br-cache-ttl 5
   "Cache time-to-live in seconds for list results.
 Set to 0 to disable caching."
   :type 'integer
-  :group 'ogent-issues-bd)
+  :group 'ogent-issues-br)
 
 ;;; Internal State
 
-(defvar ogent-issues-bd--cache (make-hash-table :test 'equal)
-  "Cache for bd command results.
+(defvar ogent-issues-br--cache (make-hash-table :test 'equal)
+  "Cache for br command results.
 Keys are command argument lists, values are (timestamp . result) cons cells.")
 
-(defvar ogent-issues-bd--version-cache nil
-  "Cached bd version string.")
+(defvar ogent-issues-br--version-cache nil
+  "Cached br version string.")
 
-(defvar ogent-issues-bd--processes nil
-  "List of active bd processes for cleanup.")
+(defvar ogent-issues-br--processes nil
+  "List of active br processes for cleanup.")
 
 ;;; Availability Checks
 
-(defun ogent-issues-bd-available-p ()
-  "Return non-nil if bd CLI is available in PATH or at configured location."
-  (executable-find ogent-issues-bd-executable))
+(defun ogent-issues-br-available-p ()
+  "Return non-nil if br CLI is available in PATH or at configured location."
+  (executable-find ogent-issues-br-executable))
 
-(defun ogent-issues-bd-initialized-p (&optional directory)
+(defun ogent-issues-br-initialized-p (&optional directory)
   "Return non-nil if beads is initialized in DIRECTORY or any parent.
 DIRECTORY defaults to `default-directory'.
 Walks up the directory tree looking for .beads directory."
-  (not (null (ogent-issues-bd-project-root directory))))
+  (not (null (ogent-issues-br-project-root directory))))
 
-(defun ogent-issues-bd-version (&optional callback)
-  "Get the bd CLI version.
+(defun ogent-issues-br-version (&optional callback)
+  "Get the br CLI version.
 If CALLBACK is provided, call it asynchronously with the version string.
 Otherwise, return the cached version or fetch synchronously."
   (if callback
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        '("--version")
        (lambda (output)
          (let ((version (string-trim output)))
-           (setq ogent-issues-bd--version-cache version)
+           (setq ogent-issues-br--version-cache version)
            (funcall callback version)))
        nil
        t)  ; raw output, not JSON
     ;; Synchronous path - use cache or fetch
-    (or ogent-issues-bd--version-cache
-        (when (ogent-issues-bd-available-p)
+    (or ogent-issues-br--version-cache
+        (when (ogent-issues-br-available-p)
           (let ((output (shell-command-to-string
-                         (format "%s --version" ogent-issues-bd-executable))))
-            (setq ogent-issues-bd--version-cache (string-trim output)))))))
+                         (format "%s --version" ogent-issues-br-executable))))
+            (setq ogent-issues-br--version-cache (string-trim output)))))))
 
-(defun ogent-issues-bd-check-requirements ()
-  "Check that bd is available and initialized.
+(defun ogent-issues-br-check-requirements ()
+  "Check that br is available and initialized.
 Return nil if OK, or an error message string if not."
   (cond
-   ((not (ogent-issues-bd-available-p))
+   ((not (ogent-issues-br-available-p))
     "br CLI not found. Install beads_rust: https://github.com/Dicklesworthstone/beads_rust")
-   ((not (ogent-issues-bd-initialized-p))
+   ((not (ogent-issues-br-initialized-p))
     (format "No beads project found (searched up from %s). Run: br init"
             (abbreviate-file-name default-directory)))
    (t nil)))
@@ -102,7 +98,7 @@ Return nil if OK, or an error message string if not."
 ;; worktree at the main checkout's `.beads/' restores a single shared
 ;; database with atomic claims.
 
-(defun ogent-issues-bd--worktree-main-root (root)
+(defun ogent-issues-br--worktree-main-root (root)
   "Return the main checkout root when ROOT is a linked git worktree.
 ROOT is a directory whose `.git' entry is a gitdir pointer file, as
 created by \\='git worktree add\\='.  Return nil for primary
@@ -125,7 +121,7 @@ checkouts, submodules, and non-git directories."
                                 (directory-file-name gitdir))
               (match-string 1 (directory-file-name gitdir)))))))))
 
-(defun ogent-issues-bd-ensure-worktree-redirect (&optional directory)
+(defun ogent-issues-br-ensure-worktree-redirect (&optional directory)
   "Ensure br resolves the shared beads database from DIRECTORY.
 When DIRECTORY (default `default-directory') is inside a linked git
 worktree whose main checkout has a `.beads/' directory, write
@@ -141,7 +137,7 @@ the main checkout has no beads directory)."
   (let* ((dir (file-name-as-directory
                (expand-file-name (or directory default-directory))))
          (root (locate-dominating-file dir ".git"))
-         (main-root (and root (ogent-issues-bd--worktree-main-root root))))
+         (main-root (and root (ogent-issues-br--worktree-main-root root))))
     (when main-root
       (let ((main-beads (expand-file-name ".beads" main-root))
             (worktree-beads (expand-file-name ".beads" root)))
@@ -159,40 +155,40 @@ the main checkout has no beads directory)."
 
 ;;; Core Async Execution
 
-(defun ogent-issues-bd--run-async (args callback &optional error-callback raw-output)
-  "Run bd with ARGS asynchronously, call CALLBACK with result.
-ARGS is a list of command-line arguments (without \"bd\").
+(defun ogent-issues-br--run-async (args callback &optional error-callback raw-output)
+  "Run br with ARGS asynchronously, call CALLBACK with result.
+ARGS is a list of command-line arguments (without \"br\").
 CALLBACK receives the parsed JSON result (as plist) on success.
 ERROR-CALLBACK receives an error message string on failure.
 If RAW-OUTPUT is non-nil, pass raw string output instead of parsing JSON.
 
 The process runs from the beads project root directory.
 Returns the process object, or nil if no project root found."
-  (let ((project-root (ogent-issues-bd-project-root)))
+  (let ((project-root (ogent-issues-br-project-root)))
     ;; Run from project root if found, otherwise current directory
     (let* ((default-directory (or project-root default-directory))
-           (buffer (generate-new-buffer " *ogent-bd*"))
-           (stderr-buffer (generate-new-buffer " *ogent-bd-stderr*"))
+           (buffer (generate-new-buffer " *ogent-br*"))
+           (stderr-buffer (generate-new-buffer " *ogent-br-stderr*"))
            (proc nil)
            (timer nil))
       
       ;; Set up timeout timer
       (setq timer
             (run-with-timer
-             ogent-issues-bd-timeout nil
+             ogent-issues-br-timeout nil
              (lambda ()
                (when (and proc (process-live-p proc))
                  (kill-process proc)
                  (when error-callback
                    (funcall error-callback
-                            (format "bd command timed out after %ds"
-                                    ogent-issues-bd-timeout)))))))
+                            (format "br command timed out after %ds"
+                                    ogent-issues-br-timeout)))))))
       
       ;; Start the process from project root
-      (let ((full-command (cons ogent-issues-bd-executable args)))
+      (let ((full-command (cons ogent-issues-br-executable args)))
         (setq proc
               (make-process
-               :name "ogent-bd"
+               :name "ogent-br"
                :buffer buffer
                :stderr stderr-buffer
                :command full-command
@@ -202,8 +198,8 @@ Returns the process object, or nil if no project root found."
                  (when timer (cancel-timer timer))
                  
                  ;; Clean up process list
-                 (setq ogent-issues-bd--processes
-                       (delq process ogent-issues-bd--processes))
+                 (setq ogent-issues-br--processes
+                       (delq process ogent-issues-br--processes))
                  
                  (cond
                   ;; Success
@@ -232,7 +228,7 @@ Returns the process object, or nil if no project root found."
                                              (buffer-substring-no-properties
                                               (point-min)
                                               (min (point-max) (+ (point-min) 100)))))
-                          (message "ogent-bd: JSON parse error: %s" (error-message-string err))))))
+                          (message "ogent-br: JSON parse error: %s" (error-message-string err))))))
                    ;; Clean up buffers
                    (when (buffer-live-p (process-buffer process))
                      (kill-buffer (process-buffer process)))
@@ -248,8 +244,8 @@ Returns the process object, or nil if no project root found."
                      (if error-callback
                          (funcall error-callback
                                   (or stderr-content
-                                      (format "bd command failed: %s" event)))
-                       (message "ogent-bd error: %s" (or stderr-content event))))
+                                      (format "br command failed: %s" event)))
+                       (message "ogent-br error: %s" (or stderr-content event))))
                    ;; Clean up buffers
                    (when (buffer-live-p (process-buffer process))
                      (kill-buffer (process-buffer process)))
@@ -268,51 +264,51 @@ Returns the process object, or nil if no project root found."
       (when-let ((stderr-proc (get-buffer-process stderr-buffer)))
         (set-process-query-on-exit-flag stderr-proc nil))
       ;; Track process for cleanup
-      (push proc ogent-issues-bd--processes)
+      (push proc ogent-issues-br--processes)
       proc)))
 
 ;;; Caching
 
-(defun ogent-issues-bd--cache-key (args)
+(defun ogent-issues-br--cache-key (args)
   "Generate cache key from ARGS including project context.
 The key includes the project root to ensure cache isolation between projects."
-  (let ((project-root (ogent-issues-bd-project-root)))
+  (let ((project-root (ogent-issues-br-project-root)))
     (format "%S:%S"
             (if project-root
                 (directory-file-name (expand-file-name project-root))
               "nil")
             args)))
 
-(defun ogent-issues-bd--cache-get (args)
+(defun ogent-issues-br--cache-get (args)
   "Get cached result for ARGS if valid, otherwise nil."
-  (when (> ogent-issues-bd-cache-ttl 0)
-    (let* ((key (ogent-issues-bd--cache-key args))
-           (entry (gethash key ogent-issues-bd--cache)))
+  (when (> ogent-issues-br-cache-ttl 0)
+    (let* ((key (ogent-issues-br--cache-key args))
+           (entry (gethash key ogent-issues-br--cache)))
       (when entry
         (let ((timestamp (car entry))
               (result (cdr entry)))
           (if (< (float-time (time-subtract (current-time) timestamp))
-                 ogent-issues-bd-cache-ttl)
+                 ogent-issues-br-cache-ttl)
               result
             ;; Expired - remove from cache
-            (remhash key ogent-issues-bd--cache)
+            (remhash key ogent-issues-br--cache)
             nil))))))
 
-(defun ogent-issues-bd--cache-set (args result)
+(defun ogent-issues-br--cache-set (args result)
   "Cache RESULT for ARGS."
-  (when (> ogent-issues-bd-cache-ttl 0)
-    (let ((key (ogent-issues-bd--cache-key args)))
-      (puthash key (cons (current-time) result) ogent-issues-bd--cache))))
+  (when (> ogent-issues-br-cache-ttl 0)
+    (let ((key (ogent-issues-br--cache-key args)))
+      (puthash key (cons (current-time) result) ogent-issues-br--cache))))
 
-(defun ogent-issues-bd-cache-invalidate ()
+(defun ogent-issues-br-cache-invalidate ()
   "Invalidate all cached results.
 Call this after any mutation (create, close, update, etc.)."
-  (clrhash ogent-issues-bd--cache))
+  (clrhash ogent-issues-br--cache))
 
-(defun ogent-issues-bd--coerce-single-issue (result)
-  "Normalize `bd show --json` RESULT to a single issue plist.
-Recent bd versions return a one-element array for `show`, while callers of
-`ogent-issues-bd-get` expect one plist."
+(defun ogent-issues-br--coerce-single-issue (result)
+  "Normalize `br show --json` RESULT to a single issue plist.
+Recent br versions return a one-element array for `show`, while callers of
+`ogent-issues-br-get` expect one plist."
   (cond
    ((null result) nil)
    ((and (listp result) (keywordp (car result))) result)
@@ -322,21 +318,20 @@ Recent bd versions return a one-element array for `show`, while callers of
     (car result))
    (t result)))
 
-(defun ogent-issues-bd--issue-list (result)
+(defun ogent-issues-br--issue-list (result)
   "Normalize a `list --json' RESULT to a bare list of issue plists.
-br wraps the issues in a (:issues ... :total ...) pagination plist,
-while classic bd returned a bare array.  Accept both."
+Unwrap the br pagination object unless RESULT is already a list of issues."
   (if (and (consp result) (keywordp (car result)))
       (plist-get result :issues)
     result))
 
 ;;; High-Level API
 
-(defun ogent-issues-bd-list (callback &optional filters error-callback)
+(defun ogent-issues-br-list (callback &optional filters error-callback)
   "List all issues, calling CALLBACK with the result.
 FILTERS is an optional plist with :status, :type, :priority keys.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         ;; Requirements not met - report error and return nil
         (progn
@@ -354,21 +349,21 @@ ERROR-CALLBACK is called on error with an error message."
         (when-let ((priority (plist-get filters :priority)))
           (setq args (append args (list (format "--priority=%d" priority)))))
         ;; Check cache first
-        (let ((cached (ogent-issues-bd--cache-get args)))
+        (let ((cached (ogent-issues-br--cache-get args)))
           (if cached
-              (funcall callback (ogent-issues-bd--issue-list cached))
-            ;; Fetch from bd
-            (ogent-issues-bd--run-async
+              (funcall callback (ogent-issues-br--issue-list cached))
+            ;; Fetch from br
+            (ogent-issues-br--run-async
              args
              (lambda (result)
-               (ogent-issues-bd--cache-set args result)
-               (funcall callback (ogent-issues-bd--issue-list result)))
+               (ogent-issues-br--cache-set args result)
+               (funcall callback (ogent-issues-br--issue-list result)))
              error-callback)))))))
 
-(defun ogent-issues-bd-get (id callback &optional error-callback)
+(defun ogent-issues-br-get (id callback &optional error-callback)
   "Get issue with ID, calling CALLBACK with the result.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
@@ -377,21 +372,21 @@ ERROR-CALLBACK is called on error with an error message."
           nil)
       (let ((args (list "show" id "--json")))
         ;; Check cache
-        (let ((cached (ogent-issues-bd--cache-get args)))
+        (let ((cached (ogent-issues-br--cache-get args)))
           (if cached
-              (funcall callback (ogent-issues-bd--coerce-single-issue cached))
-            (ogent-issues-bd--run-async
+              (funcall callback (ogent-issues-br--coerce-single-issue cached))
+            (ogent-issues-br--run-async
              args
              (lambda (result)
-               (let ((issue (ogent-issues-bd--coerce-single-issue result)))
-                 (ogent-issues-bd--cache-set args issue)
+               (let ((issue (ogent-issues-br--coerce-single-issue result)))
+                 (ogent-issues-br--cache-set args issue)
                  (funcall callback issue)))
              error-callback)))))))
 
-(defun ogent-issues-bd-ready (callback &optional error-callback)
+(defun ogent-issues-br-ready (callback &optional error-callback)
   "Get ready (unblocked) issues, calling CALLBACK with the result.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
@@ -399,21 +394,21 @@ ERROR-CALLBACK is called on error with an error message."
             (user-error "%s" err))
           nil)
       (let ((args '("ready" "--json")))
-        (let ((cached (ogent-issues-bd--cache-get args)))
+        (let ((cached (ogent-issues-br--cache-get args)))
           (if cached
               (funcall callback cached)
-            (ogent-issues-bd--run-async
+            (ogent-issues-br--run-async
              args
              (lambda (result)
-               (ogent-issues-bd--cache-set args result)
+               (ogent-issues-br--cache-set args result)
                (funcall callback result))
              error-callback)))))))
 
-(defun ogent-issues-bd-create (title callback &rest props)
+(defun ogent-issues-br-create (title callback &rest props)
   "Create a new issue with TITLE, calling CALLBACK with the result.
 PROPS is a plist with optional :type, :priority, :description, :parent.
 The last element of PROPS can be :error-callback followed by a function."
-  (let ((err (ogent-issues-bd-check-requirements))
+  (let ((err (ogent-issues-br-check-requirements))
         (error-callback (plist-get props :error-callback)))
     (if err
         (progn
@@ -431,107 +426,107 @@ The last element of PROPS can be :error-callback followed by a function."
           (setq args (append args (list "--description" description))))
         (when-let ((parent (plist-get props :parent)))
           (setq args (append args (list "--parent" parent))))
-        (ogent-issues-bd--run-async
+        (ogent-issues-br--run-async
          args
          (lambda (result)
            ;; Invalidate cache after mutation
-           (ogent-issues-bd-cache-invalidate)
+           (ogent-issues-br-cache-invalidate)
            (funcall callback result))
          error-callback)))))
 
-(defun ogent-issues-bd-close (id reason callback &optional error-callback)
+(defun ogent-issues-br-close (id reason callback &optional error-callback)
   "Close issue ID with REASON, calling CALLBACK on success.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
               (funcall error-callback err)
             (user-error "%s" err))
           nil)
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        (list "close" id "--reason" reason)
        (lambda (_result)
-         (ogent-issues-bd-cache-invalidate)
+         (ogent-issues-br-cache-invalidate)
          (funcall callback))
        error-callback
        t))))  ; raw output - close doesn't return JSON
 
-(defun ogent-issues-bd-reopen (id callback &optional error-callback)
+(defun ogent-issues-br-reopen (id callback &optional error-callback)
   "Reopen issue ID, calling CALLBACK on success.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
               (funcall error-callback err)
             (user-error "%s" err))
           nil)
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        (list "reopen" id)
        (lambda (_result)
-         (ogent-issues-bd-cache-invalidate)
+         (ogent-issues-br-cache-invalidate)
          (funcall callback))
        error-callback
        t))))
 
-(defun ogent-issues-bd-start (id callback &optional error-callback)
+(defun ogent-issues-br-start (id callback &optional error-callback)
   "Claim issue ID, calling CALLBACK on success.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
               (funcall error-callback err)
             (user-error "%s" err))
           nil)
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        (list "update" id "--claim")
        (lambda (_result)
-         (ogent-issues-bd-cache-invalidate)
+         (ogent-issues-br-cache-invalidate)
          (funcall callback))
        error-callback
        t))))
 
-(defun ogent-issues-bd-comment (id text callback &optional error-callback)
+(defun ogent-issues-br-comment (id text callback &optional error-callback)
   "Add comment TEXT to issue ID, calling CALLBACK on success.
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
               (funcall error-callback err)
             (user-error "%s" err))
           nil)
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        (list "comments" "add" id text)
        (lambda (_result)
-         (ogent-issues-bd-cache-invalidate)
+         (ogent-issues-br-cache-invalidate)
          (funcall callback))
        error-callback
        t))))
 
-(defun ogent-issues-bd-sync (callback &optional error-callback)
+(defun ogent-issues-br-sync (callback &optional error-callback)
   "Run `br sync --flush-only', calling CALLBACK on success.
 Exports the database to the git-friendly JSONL file; committing the
 result is the caller's responsibility (br never runs git).
 ERROR-CALLBACK is called on error with an error message."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
               (funcall error-callback err)
             (user-error "%s" err))
           nil)
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        '("sync" "--flush-only")
        (lambda (_result)
-         (ogent-issues-bd-cache-invalidate)
+         (ogent-issues-br-cache-invalidate)
          (funcall callback))
        error-callback
        t))))
 
-(defconst ogent-issues-bd--update-string-flags
+(defconst ogent-issues-br--update-string-flags
   '((:title . "--title")
     (:status . "--status")
     (:type . "--type")
@@ -540,9 +535,9 @@ ERROR-CALLBACK is called on error with an error message."
     (:design . "--design")
     (:acceptance-criteria . "--acceptance-criteria")
     (:notes . "--notes"))
-  "Mapping from `ogent-issues-bd-update' string props to br update flags.")
+  "Mapping from `ogent-issues-br-update' string props to br update flags.")
 
-(defun ogent-issues-bd-update (id callback &rest props)
+(defun ogent-issues-br-update (id callback &rest props)
   "Update issue ID with PROPS, calling CALLBACK on success.
 PROPS is a plist of fields to change: :title, :status, :type,
 :assignee, :description, :design, :acceptance-criteria and :notes
@@ -550,7 +545,7 @@ take strings (an explicit empty string passes through, which br
 interprets as clearing the field); :priority takes a number;
 :add-labels and :remove-labels take lists of label strings.
 The last element of PROPS can be :error-callback followed by a function."
-  (let ((err (ogent-issues-bd-check-requirements))
+  (let ((err (ogent-issues-br-check-requirements))
         (error-callback (plist-get props :error-callback)))
     (if err
         (progn
@@ -559,7 +554,7 @@ The last element of PROPS can be :error-callback followed by a function."
             (user-error "%s" err))
           nil)
       (let ((args (list "update" id)))
-        (pcase-dolist (`(,key . ,flag) ogent-issues-bd--update-string-flags)
+        (pcase-dolist (`(,key . ,flag) ogent-issues-br--update-string-flags)
           (let ((value (plist-get props key)))
             (when (stringp value)
               (setq args (append args (list flag value))))))
@@ -571,28 +566,28 @@ The last element of PROPS can be :error-callback followed by a function."
           (setq args (append args (list "--add-label" label))))
         (dolist (label (plist-get props :remove-labels))
           (setq args (append args (list "--remove-label" label))))
-        (ogent-issues-bd--run-async
+        (ogent-issues-br--run-async
          args
          (lambda (_result)
-           (ogent-issues-bd-cache-invalidate)
+           (ogent-issues-br-cache-invalidate)
            (funcall callback))
          error-callback
          t)))))
 
-(defun ogent-issues-bd-dep-add (blocked-id blocker-id callback &optional error-callback)
+(defun ogent-issues-br-dep-add (blocked-id blocker-id callback &optional error-callback)
   "Add dependency: BLOCKED-ID depends on BLOCKER-ID.
 Calls CALLBACK on success, ERROR-CALLBACK on error."
-  (let ((err (ogent-issues-bd-check-requirements)))
+  (let ((err (ogent-issues-br-check-requirements)))
     (if err
         (progn
           (if error-callback
               (funcall error-callback err)
             (user-error "%s" err))
           nil)
-      (ogent-issues-bd--run-async
+      (ogent-issues-br--run-async
        (list "dep" "add" blocked-id blocker-id)
        (lambda (_result)
-         (ogent-issues-bd-cache-invalidate)
+         (ogent-issues-br-cache-invalidate)
          (funcall callback))
        error-callback
        t))))
@@ -607,13 +602,13 @@ Calls CALLBACK on success, ERROR-CALLBACK on error."
 (defcustom ogent-issues-agenda-file nil
   "File that receives the generated br-beads Org projection.
 When nil, derive a per-project cache path under
-`user-emacs-directory'/ogent/beads/ via `ogent-issues-bd--agenda-file'.
+`user-emacs-directory'/ogent/beads/ via `ogent-issues-br--agenda-file'.
 The generated file is overwritten on every `ogent-issues-agenda'
 invocation and never lives inside the project worktree."
   :type '(choice (const :tag "Derive per project" nil) file)
-  :group 'ogent-issues-bd)
+  :group 'ogent-issues-br)
 
-(defun ogent-issues-bd--agenda-file (&optional directory)
+(defun ogent-issues-br--agenda-file (&optional directory)
   "Return the Org projection file path for the beads project at DIRECTORY.
 Honor `ogent-issues-agenda-file' when customized.  Otherwise derive
 \"ogent/beads/<project>-<hash>.org\" under `user-emacs-directory',
@@ -621,7 +616,7 @@ where <hash> is the first eight characters of the md5 of the project
 root's truename; the cache never writes into the worktree or
 `.beads/'."
   (or ogent-issues-agenda-file
-      (let* ((root (or (ogent-issues-bd-project-root directory)
+      (let* ((root (or (ogent-issues-br-project-root directory)
                        directory
                        default-directory))
              (truename (file-truename
@@ -632,13 +627,13 @@ root's truename; the cache never writes into the worktree or
                  (substring (md5 truename) 0 8))
          user-emacs-directory))))
 
-(defconst ogent-issues-bd--projection-keywords
+(defconst ogent-issues-br--projection-keywords
   '(("open" . "TODO")
     ("in_progress" . "RUNNING")
     ("blocked" . "BLOCKED"))
   "Mapping from br issue status to Org TODO keyword.")
 
-(defun ogent-issues-bd--projection-priority (priority)
+(defun ogent-issues-br--projection-priority (priority)
   "Return the Org priority cookie letter for br PRIORITY.
 Map 0-1 to A, 2 to B, and 3 or higher (or nil) to C."
   (cond ((null priority) "C")
@@ -646,7 +641,7 @@ Map 0-1 to A, 2 to B, and 3 or higher (or nil) to C."
         ((= priority 2) "B")
         (t "C")))
 
-(defun ogent-issues-bd--projection-sorted (issues)
+(defun ogent-issues-br--projection-sorted (issues)
   "Return open/in_progress/blocked ISSUES in projection order.
 Sort in-progress work first, then ascending priority, then id."
   (sort (seq-filter
@@ -666,7 +661,7 @@ Sort in-progress work first, then ascending priority, then id."
                   (string< (or (plist-get a :id) "")
                            (or (plist-get b :id) "")))))))))
 
-(defun ogent-issues-bd--issue-parent (issue)
+(defun ogent-issues-br--issue-parent (issue)
   "Return the parent bead id recorded in the ISSUE plist, or nil.
 br emits parent-child dependencies in two JSON shapes: the JSONL
 export nests (:issue_id CHILD :depends_on_id PARENT :type
@@ -692,27 +687,27 @@ parent-child dependency entry."
                      id))))
        (plist-get issue :dependencies)))))
 
-(defun ogent-issues-bd--org-projection (issues root)
+(defun ogent-issues-br--org-projection (issues root)
   "Return the Org-mode projection of br ISSUES for project ROOT.
 Include only open, in_progress, and blocked issues as TODO headlines
 with OGENT_ISSUE_ID/OGENT_ISSUE_TYPE/OGENT_BLOCKED_BY property
 drawers, plus OGENT_ISSUE_PARENT for issues carrying a parent-child
-dependency (see `ogent-issues-bd--issue-parent'); indent description
+dependency (see `ogent-issues-br--issue-parent'); indent description
 bodies two spaces so stray structure markers stay inert."
   (with-temp-buffer
     (insert (format "#+title: br beads: %s\n" root))
     (insert "#+filetags: :ogent_beads:\n")
     (insert "#+TODO: TODO BLOCKED RUNNING | DONE\n")
     (insert "# Generated by ogent-issues-agenda; edits are overwritten.\n")
-    (dolist (issue (ogent-issues-bd--projection-sorted issues))
+    (dolist (issue (ogent-issues-br--projection-sorted issues))
       (let ((id (or (plist-get issue :id) ""))
             (type (plist-get issue :issue_type))
             (blocked-by (plist-get issue :blocked_by))
             (description (plist-get issue :description)))
         (insert (format "\n* %s [#%s] %s: %s\n"
                         (cdr (assoc (plist-get issue :status)
-                                    ogent-issues-bd--projection-keywords))
-                        (ogent-issues-bd--projection-priority
+                                    ogent-issues-br--projection-keywords))
+                        (ogent-issues-br--projection-priority
                          (plist-get issue :priority))
                         id
                         (or (plist-get issue :title) "")))
@@ -723,7 +718,7 @@ bodies two spaces so stray structure markers stay inert."
         (when blocked-by
           (insert (format ":OGENT_BLOCKED_BY: %s\n"
                           (mapconcat #'identity blocked-by " "))))
-        (when-let ((parent (ogent-issues-bd--issue-parent issue)))
+        (when-let ((parent (ogent-issues-br--issue-parent issue)))
           (insert (format ":OGENT_ISSUE_PARENT: %s\n" parent)))
         (insert ":END:\n")
         (when (and description
@@ -735,22 +730,22 @@ bodies two spaces so stray structure markers stay inert."
 ;;;###autoload
 (defun ogent-issues-agenda ()
   "Display an Org agenda built from the project's br beads.
-Fetch issues with `ogent-issues-bd-list', regenerate the projection
-file returned by `ogent-issues-bd--agenda-file' (the file is
+Fetch issues with `ogent-issues-br-list', regenerate the projection
+file returned by `ogent-issues-br--agenda-file' (the file is
 overwritten on every invocation), then open the Org agenda global
 TODO view scoped to that file.  Inside the agenda buffer, `r' and
 `g' re-read the projection file but do not re-run br; invoke this
 command again to refresh from br.  State changes flow through
 `ogent-issues', never back from the generated file."
   (interactive)
-  (let ((root (ogent-issues-bd-project-root))
-        (file (ogent-issues-bd--agenda-file)))
-    (ogent-issues-bd-list
+  (let ((root (ogent-issues-br-project-root))
+        (file (ogent-issues-br--agenda-file)))
+    (ogent-issues-br-list
      (lambda (issues)
        (require 'org-agenda)
        (make-directory (file-name-directory file) t)
        (with-temp-file file
-         (insert (ogent-issues-bd--org-projection
+         (insert (ogent-issues-br--org-projection
                   issues (or root default-directory))))
        (let ((org-agenda-files (list file)))
          (org-agenda nil "t"))
@@ -766,31 +761,31 @@ command again to refresh from br.  State changes flow through
 
 ;;; Cleanup
 
-(defun ogent-issues-bd-cleanup ()
-  "Kill all active bd processes and clear cache."
+(defun ogent-issues-br-cleanup ()
+  "Kill all active br processes and clear cache."
   (interactive)
-  (dolist (proc ogent-issues-bd--processes)
+  (dolist (proc ogent-issues-br--processes)
     (when (process-live-p proc)
       (kill-process proc)))
-  (setq ogent-issues-bd--processes nil)
-  (ogent-issues-bd-cache-invalidate)
-  (message "ogent-issues-bd: Cleaned up processes and cache"))
+  (setq ogent-issues-br--processes nil)
+  (ogent-issues-br-cache-invalidate)
+  (message "ogent-issues-br: Cleaned up processes and cache"))
 
 ;;; Project Detection
 
-(defun ogent-issues-bd-project-root (&optional directory)
+(defun ogent-issues-br-project-root (&optional directory)
   "Find the beads project root starting from DIRECTORY.
 DIRECTORY defaults to `default-directory'.
 Returns the directory containing .beads, or nil if not found."
   (let ((dir (or directory default-directory)))
     (locate-dominating-file dir ".beads")))
 
-(defun ogent-issues-bd-project-name (&optional directory)
+(defun ogent-issues-br-project-name (&optional directory)
   "Get the project name for the beads project at DIRECTORY.
 Returns the directory name of the project root."
-  (when-let ((root (ogent-issues-bd-project-root directory)))
+  (when-let ((root (ogent-issues-br-project-root directory)))
     (file-name-nondirectory (directory-file-name root))))
 
-(provide 'ogent-issues-bd)
+(provide 'ogent-issues-br)
 
-;;; ogent-issues-bd.el ends here
+;;; ogent-issues-br.el ends here

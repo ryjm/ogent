@@ -299,13 +299,12 @@ they are ordered from most to least fundamental.
 * Issues, analytics, infrastructure
 
 - beads / br :: The local-first issue tracker CLI ogent integrates with;
-  executable defcustom [[file:../lisp/ogent-issues-bd.el::20][ogent-issues-bd-executable]] (the =-bd-= infix
-  is historical and means "beads" generically).
+  executable defcustom [[file:../lisp/ogent-issues-br.el::19][ogent-issues-br-executable]].
 - worktree redirect :: The =.beads/redirect= pointer that keeps linked git
   worktrees on the main checkout's issue database.
-  [[file:../lisp/ogent-issues-bd.el::128][ogent-issues-bd-ensure-worktree-redirect]].
+  [[file:../lisp/ogent-issues-br.el::124][ogent-issues-br-ensure-worktree-redirect]].
 - ready issue :: An open issue with no incomplete blockers (=br ready=).
-  [[file:../lisp/ogent-issues-bd.el::391][ogent-issues-bd-ready]].
+  [[file:../lisp/ogent-issues-br.el::386][ogent-issues-br-ready]].
 - dependency graph / critical path :: The issue blocker DAG and its longest
   blocking chain. Struct [[file:../lisp/ogent-issues-graph.el::89][ogent-dep-graph]]; critical path
   [[file:../lisp/ogent-issues-graph.el::242][ogent-issues-graph-critical-path]].

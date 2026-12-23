@@ -12,7 +12,7 @@
 (require 'seq)
 (require 'iso8601)
 (require 'ogent-ops-style)
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 
 ;; Core ogent-issues helpers and buffer-local state referenced below live in
 ;; the facade (`ogent-issues').  Declare them here so this file byte-compiles
@@ -35,7 +35,7 @@ Actual buffer name includes project: `*ogent-issue: <project>*'.")
 
 (defun ogent-issues--detail-buffer-name ()
   "Return the detail buffer name for the current project."
-  (let ((project (ogent-issues-bd-project-name)))
+  (let ((project (ogent-issues-br-project-name)))
     (format "*ogent-issue: %s*" (or project "unknown"))))
 
 (defvar ogent-issues-detail-mode-map
@@ -73,18 +73,18 @@ Optionally refreshes contents in background if
 refresh only re-renders and never touches the window layout."
   ;; Capture project root from current buffer (the issues buffer)
   ;; so detail buffer and callbacks use the correct project
-  (let* ((project-root (ogent-issues-bd-project-root))
+  (let* ((project-root (ogent-issues-br-project-root))
          (detail-buf-name (ogent-issues--detail-buffer-name))
-         ;; Render immediately with the data we have (no waiting for bd show)
+         ;; Render immediately with the data we have (no waiting for br show)
          (buf (ogent-issues--render-detail issue project-root detail-buf-name)))
     (ogent-issues--display-detail buf)
     ;; Background refresh to get fresh data (comments, full description, etc.)
     (when (and (boundp 'ogent-issues-detail-auto-refresh)
                ogent-issues-detail-auto-refresh)
       (let ((id (plist-get issue :id)))
-        ;; Run bd from the correct project directory
+        ;; Run br from the correct project directory
         (let ((default-directory project-root))
-          (ogent-issues-bd-get id
+          (ogent-issues-br-get id
                                (lambda (fresh-issue)
                                  (when (and (buffer-live-p buf)
                                             (get-buffer-window buf t)
@@ -107,7 +107,7 @@ Only mutates buffer contents; never creates, selects, or resizes
 windows, so it is safe to call from async refresh callbacks.  When
 the buffer is already displayed, each window's point is preserved.
 Display is handled by `ogent-issues--display-detail'."
-  (let* ((proj-root (or project-root (ogent-issues-bd-project-root)))
+  (let* ((proj-root (or project-root (ogent-issues-br-project-root)))
          (buf-name (or buffer-name (ogent-issues--detail-buffer-name)))
          (buf (get-buffer-create buf-name))
          ;; Window points survive background re-renders.
@@ -117,7 +117,7 @@ Display is handled by `ogent-issues--display-detail'."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (ogent-issues-detail-mode)
-        ;; Set default-directory so bd commands run in correct project
+        ;; Set default-directory so br commands run in correct project
         (setq default-directory proj-root)
         (setq ogent-issues-detail--issue issue)
         (ogent-issues--insert-detail-header issue)
@@ -443,7 +443,7 @@ the subtask from anywhere on the line, not just on the ID link."
     (let* ((id (plist-get issue :id))
            (reason (read-string (format "Close %s with reason: " id))))
       (when (yes-or-no-p (format "Close issue %s? " id))
-        (ogent-issues-bd-close id reason
+        (ogent-issues-br-close id reason
                                (lambda ()
                                  (message "Closed: %s" id)
                                  (ogent-issues-detail-refresh))
@@ -455,7 +455,7 @@ the subtask from anywhere on the line, not just on the ID link."
   (interactive)
   (when-let ((issue ogent-issues-detail--issue))
     (let ((id (plist-get issue :id)))
-      (ogent-issues-bd-reopen id
+      (ogent-issues-br-reopen id
                               (lambda ()
                                 (message "Reopened: %s" id)
                                 (ogent-issues-detail-refresh))
@@ -467,7 +467,7 @@ the subtask from anywhere on the line, not just on the ID link."
   (interactive)
   (when-let ((issue ogent-issues-detail--issue))
     (let ((id (plist-get issue :id)))
-      (ogent-issues-bd-start id
+      (ogent-issues-br-start id
                              (lambda ()
                                (message "Started: %s" id)
                                (ogent-issues-detail-refresh))
@@ -482,7 +482,7 @@ the subtask from anywhere on the line, not just on the ID link."
            (text (read-string (format "Comment on %s: " id))))
       (when (string-empty-p text)
         (user-error "Comment cannot be empty"))
-      (ogent-issues-bd-comment id text
+      (ogent-issues-br-comment id text
                                (lambda ()
                                  (message "Comment added to %s" id)
                                  (ogent-issues-detail-refresh))
@@ -498,7 +498,7 @@ the subtask from anywhere on the line, not just on the ID link."
       (let ((buf (current-buffer))
             (project-root default-directory)
             (buf-name (buffer-name)))
-        (ogent-issues-bd-get id
+        (ogent-issues-br-get id
                              (lambda (issue)
                                (when (and (buffer-live-p buf)
                                           (get-buffer-window buf t))

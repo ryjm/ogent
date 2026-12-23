@@ -15,7 +15,7 @@
   (copy-sequence load-path)
   "Value of `load-path' captured before requiring the facade.")
 
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 (require 'ogent-issues)
 
 (defconst ogent-issues-test--load-path-after-require
@@ -66,25 +66,25 @@
 ;;; Mocking Utilities
 
 (defvar ogent-issues-test--mock-issues nil
-  "Issues to return from mock bd calls.")
+  "Issues to return from mock br calls.")
 
 (defmacro ogent-issues-test-with-mock (&rest body)
-  "Execute BODY with bd mocked to return test issues."
+  "Execute BODY with br mocked to return test issues."
   (declare (indent 0) (debug t))
   `(let ((ogent-issues-test--mock-issues ogent-issues-test--sample-issues))
-     (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+     (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
                 (lambda () nil))
-               ((symbol-function 'ogent-issues-bd-list)
+               ((symbol-function 'ogent-issues-br-list)
                 (lambda (callback &optional _filters _error-callback)
                   (funcall callback ogent-issues-test--mock-issues)))
-               ((symbol-function 'ogent-issues-bd-ready)
+               ((symbol-function 'ogent-issues-br-ready)
                 (lambda (callback &optional _error-callback)
                   (funcall callback
                            (seq-filter
                             (lambda (i)
                               (not (string= (plist-get i :status) "blocked")))
                             ogent-issues-test--mock-issues))))
-               ((symbol-function 'ogent-issues-bd-project-name)
+               ((symbol-function 'ogent-issues-br-project-name)
                 (lambda () "test-project")))
        ,@body)))
 
@@ -454,12 +454,12 @@
 (ert-deftest ogent-issues-test-empty-state-no-filters ()
   "Test empty state message when no issues and no filters."
   (let ((ogent-issues-test--mock-issues nil))
-    (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+    (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil))
-              ((symbol-function 'ogent-issues-bd-list)
+              ((symbol-function 'ogent-issues-br-list)
                (lambda (callback &optional _filters _error-callback)
                  (funcall callback nil)))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda () "test-project")))
       (let ((buf (get-buffer-create "*ogent-issues-empty-test*")))
         (unwind-protect
@@ -475,12 +475,12 @@
 (ert-deftest ogent-issues-test-empty-state-with-filters ()
   "Test empty state message when filters match nothing."
   (let ((ogent-issues-test--mock-issues nil))
-    (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+    (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil))
-              ((symbol-function 'ogent-issues-bd-list)
+              ((symbol-function 'ogent-issues-br-list)
                (lambda (callback &optional _filters _error-callback)
                  (funcall callback nil)))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda () "test-project")))
       (let ((buf (get-buffer-create "*ogent-issues-filter-test*")))
         (unwind-protect
@@ -582,9 +582,9 @@
   "Test that detail rendering creates proper buffer content."
   (let ((test-buf-name "*ogent-issue: test-project*"))
     (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/test-project"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "test-project")))
       (ogent-issues--render-detail ogent-issues-test--detail-issue)
       (let ((buf (get-buffer test-buf-name)))
@@ -683,9 +683,9 @@
                                  :priority 1 :issue_type "task")))
         (project-b-issues '((:id "b-001" :title "Project B" :status "open"
                                  :priority 1 :issue_type "task"))))
-    (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+    (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda () "test-project")))
       (let ((buf (get-buffer-create "*ogent-issues-switch-test*")))
         (unwind-protect
@@ -695,13 +695,13 @@
               (setq ogent-issues--project-root "/project-a")
               (setq ogent-issues--issues project-a-issues)
               ;; Now simulate switching to project B
-              (cl-letf (((symbol-function 'ogent-issues-bd-project-root)
+              (cl-letf (((symbol-function 'ogent-issues-br-project-root)
                          (lambda () "/project-b"))
-                        ((symbol-function 'ogent-issues-bd-list)
+                        ((symbol-function 'ogent-issues-br-list)
                          (lambda (callback &optional _filters _error-callback)
                            (funcall callback project-b-issues))))
                 ;; Call the entry point function logic
-                (let ((current-project (ogent-issues-bd-project-root)))
+                (let ((current-project (ogent-issues-br-project-root)))
                   ;; Detect project change and clear
                   (when (and ogent-issues--project-root
                              (not (equal ogent-issues--project-root current-project)))
@@ -724,7 +724,7 @@
 (ert-deftest ogent-issues-test-buffer-name-per-project ()
   "Test per-project buffer names."
   (let ((ogent-issues-per-project-buffers t))
-    (cl-letf (((symbol-function 'ogent-issues-bd-project-name)
+    (cl-letf (((symbol-function 'ogent-issues-br-project-name)
                (lambda () "my-project")))
       (should (string= "*ogent-issues: my-project*"
                        (ogent-issues--buffer-name))))))
@@ -732,7 +732,7 @@
 (ert-deftest ogent-issues-test-buffer-name-per-project-nil-name ()
   "Test per-project buffer name when project name is nil."
   (let ((ogent-issues-per-project-buffers t))
-    (cl-letf (((symbol-function 'ogent-issues-bd-project-name)
+    (cl-letf (((symbol-function 'ogent-issues-br-project-name)
                (lambda () nil)))
       (should (string= "*ogent-issues: unknown*"
                        (ogent-issues--buffer-name))))))
@@ -1199,14 +1199,14 @@
 
 (ert-deftest ogent-issues-test-detail-buffer-name ()
   "Test detail buffer name generation."
-  (cl-letf (((symbol-function 'ogent-issues-bd-project-name)
+  (cl-letf (((symbol-function 'ogent-issues-br-project-name)
              (lambda () "my-project")))
     (should (string= "*ogent-issue: my-project*"
                      (ogent-issues--detail-buffer-name)))))
 
 (ert-deftest ogent-issues-test-detail-buffer-name-nil-project ()
   "Test detail buffer name when project is nil."
-  (cl-letf (((symbol-function 'ogent-issues-bd-project-name)
+  (cl-letf (((symbol-function 'ogent-issues-br-project-name)
              (lambda () nil)))
     (should (string= "*ogent-issue: unknown*"
                      (ogent-issues--detail-buffer-name)))))
@@ -1976,11 +1976,11 @@ The process callback may run with another current buffer and
 `default-directory'; it must still update the visible detail buffer
 where RET was pressed."
   (let ((buf (get-buffer-create "*ogent-issue: link-context*"))
-        (bd-callback nil))
+        (br-callback nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'ogent-issues-bd-get)
+        (cl-letf (((symbol-function 'ogent-issues-br-get)
                    (lambda (_id callback &optional _error-callback)
-                     (setq bd-callback callback))))
+                     (setq br-callback callback))))
           (with-current-buffer buf
             (ogent-issues-detail-mode)
             (setq default-directory "/tmp/link-origin/")
@@ -1989,10 +1989,10 @@ where RET was pressed."
               (goto-char (point-min)))
             (set-window-buffer (selected-window) buf)
             (ogent-issues-detail-follow-link))
-          (should bd-callback)
+          (should br-callback)
           (with-temp-buffer
             (setq default-directory "/tmp/wrong-buffer/")
-            (funcall bd-callback
+            (funcall br-callback
                      (ogent-issues-test--detail-issue-plist
                       "link-2" "Linked Detail")))
           (with-current-buffer buf
@@ -2035,14 +2035,14 @@ where RET was pressed."
     (should (string-match-p "test-001" (buffer-string)))))
 
 (ert-deftest ogent-issues-test-refresh-error-callback ()
-  "Test that refresh handles errors from bd-list."
-  (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+  "Test that refresh handles errors from br-list."
+  (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
              (lambda () nil))
-            ((symbol-function 'ogent-issues-bd-list)
+            ((symbol-function 'ogent-issues-br-list)
              (lambda (_callback &optional _filters error-callback)
                (when error-callback
                  (funcall error-callback "mock error"))))
-            ((symbol-function 'ogent-issues-bd-project-name)
+            ((symbol-function 'ogent-issues-br-project-name)
              (lambda () "test-project")))
     (let ((buf (get-buffer-create "*ogent-issues-refresh-err-test*")))
       (unwind-protect
@@ -2057,14 +2057,14 @@ where RET was pressed."
 (ert-deftest ogent-issues-test-refresh-force-invalidates-cache ()
   "Test that refresh-force invalidates cache before refresh."
   (let ((cache-invalidated nil))
-    (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+    (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil))
-              ((symbol-function 'ogent-issues-bd-cache-invalidate)
+              ((symbol-function 'ogent-issues-br-cache-invalidate)
                (lambda () (setq cache-invalidated t)))
-              ((symbol-function 'ogent-issues-bd-list)
+              ((symbol-function 'ogent-issues-br-list)
                (lambda (callback &optional _filters _error-callback)
                  (funcall callback nil)))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda () "test-project")))
       (let ((buf (get-buffer-create "*ogent-issues-force-test*")))
         (unwind-protect
@@ -2084,9 +2084,9 @@ where RET was pressed."
     (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
               ((symbol-function 'display-buffer) (lambda (_buf &rest _) nil))
               ((symbol-function 'select-window) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/render-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "render-test")))
       (ogent-issues--render-detail
        '(:id "det-1" :title "Detail Test" :status "open"
@@ -2210,7 +2210,7 @@ where RET was pressed."
 
 (ert-deftest ogent-issues-test-entry-point-no-project ()
   "Test ogent-issues signals error when not in a beads project."
-  (cl-letf (((symbol-function 'ogent-issues-bd-project-root)
+  (cl-letf (((symbol-function 'ogent-issues-br-project-root)
              (lambda (&optional _) nil)))
     (should-error (ogent-issues) :type 'user-error)))
 
@@ -2343,7 +2343,7 @@ where RET was pressed."
       (put-text-property (point-min) (1- (point-max))
                          'ogent-issue '(:id "t1" :status "open"))
       (goto-char (point-min))
-      (cl-letf (((symbol-function 'ogent-issues-bd-update)
+      (cl-letf (((symbol-function 'ogent-issues-br-update)
                  (lambda (_id callback &rest props)
                    (setq update-called t
                          update-status (plist-get props :status))
@@ -2366,7 +2366,7 @@ where RET was pressed."
       (put-text-property (point-min) (1- (point-max))
                          'ogent-issue '(:id "t1" :status "open"))
       (goto-char (point-min))
-      (cl-letf (((symbol-function 'ogent-issues-bd-update)
+      (cl-letf (((symbol-function 'ogent-issues-br-update)
                  (lambda (_id callback &rest props)
                    (setq update-called t
                          update-status (plist-get props :status))
@@ -2416,15 +2416,15 @@ where RET was pressed."
 (ert-deftest ogent-issues-test-view-ready-empty ()
   "Test ready view with no ready issues."
   (let ((ogent-issues-test--mock-issues nil))
-    (cl-letf (((symbol-function 'ogent-issues-bd-check-requirements)
+    (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil))
-              ((symbol-function 'ogent-issues-bd-list)
+              ((symbol-function 'ogent-issues-br-list)
                (lambda (callback &optional _filters _error-callback)
                  (funcall callback nil)))
-              ((symbol-function 'ogent-issues-bd-ready)
+              ((symbol-function 'ogent-issues-br-ready)
                (lambda (callback &optional _error-callback)
                  (funcall callback nil)))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda () "test-project")))
       (let ((buf (get-buffer-create "*ogent-issues-ready-empty-test*")))
         (unwind-protect
@@ -2499,9 +2499,9 @@ where RET was pressed."
                (lambda (&rest _) (push 'pop-to-buffer window-calls) nil))
               ((symbol-function 'select-window)
                (lambda (&rest _) (push 'select-window window-calls) nil))
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/pure-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "pure-test")))
       (let ((buf (ogent-issues--render-detail
                   (ogent-issues-test--detail-issue-plist "pure-1" "Pure Test")
@@ -2602,29 +2602,29 @@ Regression: the callback used to call the displaying render, splitting
 a second (tiny) window onto the same issue."
   (let ((ogent-issues-detail-auto-refresh t)
         (display-count 0)
-        (bd-callback nil))
+        (br-callback nil))
     (cl-letf (((symbol-function 'display-buffer)
                (lambda (_buf &rest _) (cl-incf display-count) nil))
               ((symbol-function 'pop-to-buffer)
                (lambda (&rest _) (cl-incf display-count) nil))
               ((symbol-function 'select-window) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/nosplit-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "nosplit-test"))
-              ((symbol-function 'ogent-issues-bd-get)
+              ((symbol-function 'ogent-issues-br-get)
                (lambda (_id callback &optional _error-callback)
-                 (setq bd-callback callback))))
+                 (setq br-callback callback))))
       (ogent-issues--show-detail
        (ogent-issues-test--detail-issue-plist "ns-1" "No Split"))
       (should (= display-count 1))
-      ;; Simulate the async bd response arriving later.
-      (should bd-callback)
+      ;; Simulate the async br response arriving later.
+      (should br-callback)
       ;; The callback only updates a detail buffer that is still visible;
       ;; simulate the real first split before the async response arrives.
       (set-window-buffer (selected-window)
                          (get-buffer "*ogent-issue: nosplit-test*"))
-      (funcall bd-callback
+      (funcall br-callback
                (ogent-issues-test--detail-issue-plist "ns-1" "No Split (fresh)"))
       ;; Contents refreshed, but no second display/window operation.
       (should (= display-count 1))
@@ -2637,23 +2637,23 @@ a second (tiny) window onto the same issue."
 
 (ert-deftest ogent-issues-test-show-detail-refresh-skips-hidden-buffer ()
   "The auto-refresh callback does not update a hidden detail buffer.
-If the user quits the detail window before the bd response arrives, the
+If the user quits the detail window before the br response arrives, the
 callback must not silently refresh stale hidden contents."
   (let ((ogent-issues-detail-auto-refresh t)
-        (bd-callback nil))
+        (br-callback nil))
     (cl-letf (((symbol-function 'display-buffer) (lambda (_buf &rest _) nil))
               ((symbol-function 'select-window) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/hidden-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "hidden-test"))
-              ((symbol-function 'ogent-issues-bd-get)
+              ((symbol-function 'ogent-issues-br-get)
                (lambda (_id callback &optional _error-callback)
-                 (setq bd-callback callback))))
+                 (setq br-callback callback))))
       (ogent-issues--show-detail
        (ogent-issues-test--detail-issue-plist "hidden-1" "Hidden Original"))
-      (should bd-callback)
-      (funcall bd-callback
+      (should br-callback)
+      (funcall br-callback
                (ogent-issues-test--detail-issue-plist "hidden-1" "Hidden Fresh"))
       (let ((buf (get-buffer "*ogent-issue: hidden-test*")))
         (when (buffer-live-p buf)
@@ -2671,9 +2671,9 @@ callback must not silently refresh stale hidden contents."
   (let ((test-buf-name "*ogent-issue: hl-test*"))
     (cl-letf (((symbol-function 'display-buffer) (lambda (_buf &rest _) nil))
               ((symbol-function 'select-window) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/hl-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "hl-test")))
       (ogent-issues--render-detail
        '(:id "hl-1" :title "HL Test" :status "open"
@@ -2697,11 +2697,11 @@ callback must not silently refresh stale hidden contents."
         (get-called nil))
     (cl-letf (((symbol-function 'display-buffer) (lambda (_buf &rest _) nil))
               ((symbol-function 'select-window) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/ar-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "ar-test"))
-              ((symbol-function 'ogent-issues-bd-get)
+              ((symbol-function 'ogent-issues-br-get)
                (lambda (_id _callback &optional _error-callback)
                  (setq get-called t))))
       (ogent-issues--show-detail
@@ -2721,11 +2721,11 @@ callback must not silently refresh stale hidden contents."
         (get-called nil))
     (cl-letf (((symbol-function 'display-buffer) (lambda (_buf &rest _) nil))
               ((symbol-function 'select-window) #'ignore)
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/noar-test"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "noar-test"))
-              ((symbol-function 'ogent-issues-bd-get)
+              ((symbol-function 'ogent-issues-br-get)
                (lambda (_id _callback &optional _error-callback)
                  (setq get-called t))))
       (ogent-issues--show-detail
@@ -2938,10 +2938,10 @@ callback must not silently refresh stale hidden contents."
 
 ;;; Sync Tests
 
-(ert-deftest ogent-issues-test-sync-calls-bd-sync ()
-  "Test sync calls ogent-issues-bd-sync."
+(ert-deftest ogent-issues-test-sync-calls-br-sync ()
+  "Test sync calls ogent-issues-br-sync."
   (let ((sync-called nil))
-    (cl-letf (((symbol-function 'ogent-issues-bd-sync)
+    (cl-letf (((symbol-function 'ogent-issues-br-sync)
                (lambda (callback &optional _error-callback)
                  (setq sync-called t)
                  (funcall callback)))
@@ -3095,9 +3095,9 @@ buffer and gg/G/gr/ZZ/ZQ for the detail buffer."
   (let (called buf-name)
     (cl-letf (((symbol-function 'ogent-issues--ensure-sibling-loadpath)
                (lambda () (setq called t)))
-              ((symbol-function 'ogent-issues-bd-project-root)
+              ((symbol-function 'ogent-issues-br-project-root)
                (lambda (&optional _) "/tmp/ogent-test-project/"))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda (&optional _) "loadpath-test"))
               ((symbol-function 'ogent-issues-refresh) #'ignore)
               ((symbol-function 'switch-to-buffer) #'ignore)

@@ -193,7 +193,7 @@ See `ogent-test-transient-source-rows'."
 ;;       user-emacs-directory)
 ;; - [x] ogent-prompts-snippet-dir      (ogent-prompts-yasnippet.el;
 ;;       user-emacs-directory)
-;; - [x] ogent-issues-agenda-file       (ogent-issues-bd.el; nil derives
+;; - [x] ogent-issues-agenda-file       (ogent-issues-br.el; nil derives
 ;;       a write target under user-emacs-directory at use time)
 ;; Audited, deliberately NOT guarded:
 ;; - [x] ogent-anthropic-oauth--known-token-paths (read-only probe list

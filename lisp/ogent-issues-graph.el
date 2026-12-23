@@ -12,9 +12,9 @@
 (require 'subr-x)
 
 ;; Forward declarations
-(declare-function ogent-issues-bd-list "ogent-issues-bd")
-(declare-function ogent-issues-bd-get "ogent-issues-bd")
-(declare-function ogent-issues-bd-project-name "ogent-issues-bd")
+(declare-function ogent-issues-br-list "ogent-issues-br")
+(declare-function ogent-issues-br-get "ogent-issues-br")
+(declare-function ogent-issues-br-project-name "ogent-issues-br")
 (declare-function ogent-issues--current-issue-id "ogent-issues")
 (declare-function ogent-issues--show-detail "ogent-issues-detail" (issue))
 
@@ -479,9 +479,9 @@ With prefix argument, prompts for issue ID to center on."
   (interactive
    (list (when current-prefix-arg
            (read-string "Center on issue ID: "))))
-  (require 'ogent-issues-bd)
+  (require 'ogent-issues-br)
   (let ((buf (get-buffer-create "*ogent-deps*")))
-    (ogent-issues-bd-list
+    (ogent-issues-br-list
      (lambda (issues)
        (with-current-buffer buf
          (let ((inhibit-read-only t))
@@ -572,7 +572,7 @@ With prefix argument, prompts for issue ID to center on."
   (if-let ((id (get-text-property (point) 'ogent-issue-id)))
       (progn
         (require 'ogent-issues)
-        (ogent-issues-bd-get id
+        (ogent-issues-br-get id
                              (lambda (issue)
                                (ogent-issues--show-detail issue))
                              (lambda (err)

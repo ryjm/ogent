@@ -15,7 +15,7 @@
 (require 'ogent-armory-adapter)
 (require 'ogent-armory-conversations)
 (require 'ogent-armory-settings)
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 
 (declare-function ogent-armory-actions-parse "ogent-armory-actions" (text))
 (declare-function ogent-armory-actions-validate "ogent-armory-actions")
@@ -153,7 +153,7 @@
   "Ensure beads worktree redirects before starting agent runs.
 When non-nil and a run's workspace lives inside a linked git
 worktree, write the `.beads/redirect' pointer (see
-`ogent-issues-bd-ensure-worktree-redirect') so the agent's br
+`ogent-issues-br-ensure-worktree-redirect') so the agent's br
 commands operate on the main checkout's database instead of forking
 a divergent per-worktree copy."
   :type 'boolean
@@ -1010,7 +1010,7 @@ native run state plist instead of a process."
       (unless (executable-find program)
         (user-error "Armory runner executable not found: %s" program))
       (when ogent-armory-runner-ensure-beads-redirect
-        (ogent-issues-bd-ensure-worktree-redirect workspace))
+        (ogent-issues-br-ensure-worktree-redirect workspace))
       (let ((conversation-file
              (ogent-armory-runner--create-conversation plan started)))
         (plist-put plan :conversation-file conversation-file))
