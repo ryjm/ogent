@@ -65,9 +65,7 @@ Used to estimate token counts from text length."
   ;; covering dated variants like claude-haiku-4-5-20251001 without
   ;; listing each one.
   ;;
-  ;; Estimates use uncached Standard text rates.  The current lineup
-  ;; (GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, Claude Fable 5.2,
-  ;; Opus 5.6, Sonnet 5.6) was verified 2026-12-24, the rest 2026-10-08.
+  ;; Estimates use uncached Standard text rates, verified 2026-12-24.
   ;; Per-row official citations and retrieved values live in
   ;; test/data/model-pricing.json.  Apply documented prompt-length tiers
   ;; to the whole request; cache reads/writes, service tiers, residency,
@@ -84,10 +82,10 @@ Used to estimate token counts from text length."
     ("gpt-6.1-sol"       . (:input-per-mtok 2.0 :output-per-mtok 10.0 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
     ("claude-fable-5-1"  . (:input-per-mtok 10 :output-per-mtok 50))
     ("claude-sonnet-5-5" . (:input-per-mtok 2 :output-per-mtok 10))
-    ("gpt-5.6-sol"       . (:input-per-mtok 4.0 :output-per-mtok 20.0 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
+    ("gpt-5.6-sol"       . (:input-per-mtok 5.0 :output-per-mtok 30.0 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
     ("gpt-5.6-terra"     . (:input-per-mtok 2.0 :output-per-mtok 12.0 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
     ("gpt-5.6-luna"      . (:input-per-mtok 0.2 :output-per-mtok 1.2 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
-    ("gpt-5.5-pro"       . (:input-per-mtok 30.0 :output-per-mtok 180.0))
+    ("gpt-5.5-pro"       . (:input-per-mtok 30.0 :output-per-mtok 180.0 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
     ("gpt-5.5"           . (:input-per-mtok 5.0 :output-per-mtok 30.0 :long-context-threshold 272000 :long-input-multiplier 2 :long-output-multiplier 1.5))
     ("gpt-5.4-mini"      . (:input-per-mtok 0.75 :output-per-mtok 4.5))
     ("gpt-5.4-nano"      . (:input-per-mtok 0.2 :output-per-mtok 1.25))
