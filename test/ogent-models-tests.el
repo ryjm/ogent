@@ -81,6 +81,24 @@
     (should-not (ogent-gptel-tool-request-params
                  (ogent-models-get "gpt-6-luna")))))
 
+(ert-deftest ogent-models-gpt6-tool-calls-require-responses ()
+  "GPT-6 models without Chat Completions tool calling fail before HTTP."
+  (let ((chat (record 'gptel-openai))
+        (responses (record 'gptel-openai-responses))
+        (gptel-tools '(fixture-tool))
+        (gptel-use-tools t))
+    (dolist (model-id '("gpt-6-astra" "gpt-6.1-sol"))
+      (let ((model (ogent-models-get model-id)))
+        (should-error (ogent-gptel-validate-endpoint model chat)
+                      :type 'user-error)
+        (should-not (ogent-gptel-validate-endpoint model responses))
+        ;; Without tools, Chat Completions stays available.
+        (let ((gptel-use-tools nil))
+          (should-not (ogent-gptel-validate-endpoint model chat)))))
+    ;; Luna keeps Chat Completions tools through its documented override.
+    (should-not (ogent-gptel-validate-endpoint
+                 (ogent-models-get "gpt-6-luna") chat))))
+
 (ert-deftest ogent-models-official-aliases-resolve-to-canonical ()
   "Documented provider aliases resolve to their canonical entries."
   (should (equal (plist-get (ogent-models-get "gpt-5.6") :id) "gpt-5.6-sol"))

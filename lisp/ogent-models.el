@@ -42,13 +42,18 @@
   ;; GPT-6 Luna also requires
   ;; reasoning_effort "none" for Chat Completions function tools
   ;; (documented on its model page, retrieved 2026-10-08).
-  ;; Do not apply that override to GPT-6.1 Sol: it rejects "none"
-  ;; and requires Responses API for function tools.
-  '((:id "gpt-6-astra" :backend gptel-openai :endpoints (chat responses) :stream? t
+  ;; Do not apply that override to GPT-6 Astra or GPT-6.1 Sol: they
+  ;; reject "none" and require the Responses API for function tools
+  ;; (developers.openai.com/api/docs/guides/latest-model/gpt-6-astra,
+  ;; retrieved 2026-12-24: "GPT-6 Astra, GPT-6.1 Sol, and GPT-6.1
+  ;; Terra support Chat Completions, but tool calling requires
+  ;; Responses").
+  '((:id "gpt-6-astra" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
          :capabilities (media tool-use)
          ;; https://developers.openai.com/api/docs/models/gpt-6-astra
+         ;; Function tools require a gptel Responses API backend.
          :context-window 1050000
-         :description "OpenAI GPT-6 Astra - strongest reasoning and coding")
+         :description "OpenAI GPT-6 Astra - strongest reasoning and coding; Responses API for tools")
     (:id "gpt-6.1-sol" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
          :capabilities (media tool-use)
          ;; https://developers.openai.com/api/docs/models/gpt-6.1-sol

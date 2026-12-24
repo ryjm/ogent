@@ -184,13 +184,15 @@
                                 :description "Fixture" :args '((:name "text" :type string))))
          (tools (list tool)))
     (should-error (ogent-offline--wire "gpt-6.1-sol" 'chat tools) :type 'user-error)
+    (should-error (ogent-offline--wire "gpt-6-astra" 'chat tools) :type 'user-error)
     (should-error (ogent-offline--wire "gpt-5.5-pro" 'chat nil) :type 'user-error)
     (should-error (ogent-offline--wire "gpt-5.3-codex" 'chat nil) :type 'user-error)
     (should (equal (plist-get (ogent-offline--wire "gpt-6-luna" 'chat tools)
                               :reasoning_effort) "none"))
     (should-not (plist-member (ogent-offline--wire "gpt-6-luna" 'responses tools)
                               :reasoning_effort))
-    (should (plist-get (ogent-offline--wire "gpt-6.1-sol" 'responses tools) :tools))))
+    (should (plist-get (ogent-offline--wire "gpt-6.1-sol" 'responses tools) :tools))
+    (should (plist-get (ogent-offline--wire "gpt-6-astra" 'responses tools) :tools))))
 
 (ert-deftest ogent-offline-streamed-org-entrypoint ()
   "Run the Org command through real curl/SSE and finish its transcript once."
