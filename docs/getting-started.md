@@ -75,7 +75,7 @@ git clone https://github.com/ryjm/ogent.git ~/path/to/ogent
   :bind-keymap ("C-c ." . ogent-mode-map)
   :config
   ;; Optional: set default model
-  (setq ogent-default-model "claude-sonnet-4-6"))
+  (setq ogent-default-model "claude-sonnet-5-6"))
 ```
 
 ### Spacemacs

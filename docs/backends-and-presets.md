@@ -42,7 +42,7 @@ registry:
 - **Function**: the function is called and must return a backend object.
 
 Example registry entry. The shipped registry already includes the current
-frontier models (`gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5-1`, ...), so
+frontier models (`gpt-6.3-astra`, `gpt-6.2-sol`, `claude-fable-5-2`, ...), so
 add your own entries with `add-to-list` instead of replacing it wholesale:
 
 ```elisp
@@ -59,7 +59,7 @@ Backends are created with gptel (or via `ogent-onboard`):
 ;; Example: OpenAI backend
 (setq gptel-backend
       (gptel-make-openai "OpenAI" :key "sk-..." :stream t))
-(setq gptel-model "gpt-6.1-sol")
+(setq gptel-model "gpt-6.2-sol")
 ```
 
 `M-x ogent-onboard` is the recommended path. It will create backends and
@@ -69,27 +69,34 @@ update the model registry for you.
 
 Verified against the [OpenAI catalog](https://developers.openai.com/api/docs/models)
 and [Claude catalog](https://platform.claude.com/docs/en/models/overview) on
-2026-10-08. The picker and registry browser work offline; listing models does
+2026-12-24. The picker and registry browser work offline; listing models does
 not require provider login or an API key.
 
 | Provider | Model ID | Use | Context tokens |
 | --- | --- | --- | --- |
-| OpenAI | `gpt-6-astra` | Strongest reasoning and coding | 1,050,000 |
-| OpenAI | `gpt-6.1-sol` | Default; intelligence and cost | 1,050,000 |
+| OpenAI | `gpt-6.3-astra` | Flagship reasoning and coding | 1,050,000 |
+| OpenAI | `gpt-6.2-sol` | Default; everyday coding and agents | 1,050,000 |
+| OpenAI | `gpt-6.1-terra` | Fast visual reasoning and writing | 1,050,000 |
 | OpenAI | `gpt-6-luna` | Fast, high-volume work | 1,050,000 |
-| Anthropic | `claude-fable-5-1` | Deep reasoning and long-horizon agents | 1,000,000 |
-| Anthropic | `claude-opus-5-5` | Agentic coding and knowledge work | 1,000,000 |
-| Anthropic | `claude-sonnet-5-5` | Speed and intelligence | 1,000,000 |
+| Anthropic | `claude-fable-5-2` | Deep reasoning and long-horizon agents | 1,000,000 |
+| Anthropic | `claude-opus-5-6` | Long-running agentic coding and knowledge work | 1,000,000 |
+| Anthropic | `claude-sonnet-5-6` | Speed and intelligence | 1,000,000 |
 | Anthropic | `claude-haiku-5-5` | Classification, extraction, routing | 1,000,000 |
 
 Older registry entries and aliases retain their original meaning for saved
 Org pins, sessions, and project configurations. Onboarding offers the current
 lineup as the preferred choices. Explicit user defaults and role assignments remain in effect.
 
-For actual requests, GPT-6.1 Sol function tools require a gptel **Responses API**
-backend; Chat Completions supports it without tools. GPT-6 Luna supports
-Chat Completions tools with `reasoning_effort: "none"`, which ogent applies only
-when tools are enabled on Chat Completions. Validation runs after presets.
+OpenAI has [announced shutdown dates](https://developers.openai.com/api/docs/deprecations)
+for four older entries: `gpt-4.1` and `gpt-4o-mini` on 2027-01-14, and
+`gpt-5.4-nano` and `gpt-5.3-codex` on 2027-04-01. Move saved pins before then.
+
+For actual requests, GPT-6.3 Astra, GPT-6.2 Sol, and GPT-6.1 Terra function
+tools require a gptel **Responses API** backend, as do the previous GPT-6 Astra
+and GPT-6.1 Sol; Chat Completions supports these models without tools. GPT-6
+Luna supports Chat Completions tools with `reasoning_effort: "none"`, which
+ogent applies only when tools are enabled on Chat Completions. Validation runs
+after presets.
 Current and minimum supported gptel create a Responses backend for
 `api.openai.com`; custom compatible hosts may use Chat Completions.
 Responses-only models (`gpt-5.5-pro`, `gpt-5.3-codex`) receive an actionable
@@ -99,7 +106,7 @@ model; choose that model explicitly. None of these catalog checks logs in.
 Prices use uncached Standard text rates. Documented prompt-length tiers,
 including Haiku 5.5 above 100K input tokens, apply to the whole request.
 Caching, service tiers, residency and session-wide billing adjustments remain
-outside the estimate. The per-row official-source fixture is dated 2026-10-08.
+outside the estimate. The per-row official-source fixture is dated 2026-12-24.
 
 ### Task roles
 
@@ -109,8 +116,8 @@ Different tasks can run on different models, oh-my-pi style.
 ```elisp
 (setq ogent-model-roles
       '((fast . "gpt-6-luna")        ; high-volume background work
-        (deep . "claude-fable-5-1") ; hardest reasoning
-        (edit . "gpt-6.1-sol")       ; inline edit requests
+        (deep . "claude-fable-5-2") ; hardest reasoning
+        (edit . "gpt-6.2-sol")       ; inline edit requests
         (codemap . fast)))             ; alias: codemap follows fast
 ```
 
@@ -129,7 +136,7 @@ accept role designators too: `#+begin_src ogent :model @deep`.
 You can also call `ogent-request` with a list of model IDs:
 
 ```elisp
-(ogent-request "Compare answers" '("gpt-6.1-sol" "claude-fable-5-1"))
+(ogent-request "Compare answers" '("gpt-6.2-sol" "claude-fable-5-2"))
 ```
 
 ## Preset configuration
@@ -215,10 +222,10 @@ consistent across a repo:
 
 ```elisp
 ((org-mode .
-  ((ogent-default-model . "gpt-6.1-sol")
+  ((ogent-default-model . "gpt-6.2-sol")
    (ogent-model-registry .
-    ((:id "gpt-6.1-sol" :backend gptel-openai :stream? t :preset ogent-explain)
-     (:id "claude-fable-5-1" :backend gptel-anthropic :stream? t)))
+    ((:id "gpt-6.2-sol" :backend gptel-openai :stream? t :preset ogent-explain)
+     (:id "claude-fable-5-2" :backend gptel-anthropic :stream? t)))
    (ogent-preset-registry .
     ((:name my-summary
       :spec (:description "Team summary"
@@ -246,7 +253,7 @@ consistent across a repo:
   - If you use `:preset` in the model registry, ensure the preset name is a
     symbol (e.g., `ogent-explain`), not a string.
 
-Prices are uncached Standard text estimates checked on 2026-10-08 against
+Prices are uncached Standard text estimates checked on 2026-12-24 against
 [official OpenAI model pages](https://developers.openai.com/api/docs/models)
 and [official Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 The dated per-row fixture is `test/data/model-pricing.json`. Documented prompt

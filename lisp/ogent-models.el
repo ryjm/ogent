@@ -349,7 +349,7 @@ entries with `ogent-project-model-roles' in `.ogent.el'."
 (defconst ogent-models-org-property "OGENT_MODEL"
   "Org property that pins the model for a subtree.
 The value is a model designator: a model id such as
-\"claude-fable-5\" or an \"@role\" reference such as \"@deep\".
+\"claude-fable-5-2\" or an \"@role\" reference such as \"@deep\".
 The property is inherited, so a file-level
 `#+PROPERTY: OGENT_MODEL ...' line applies to the whole file and
 deeper headings can override it.")

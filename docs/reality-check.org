@@ -409,9 +409,9 @@ OGENT_AUDIT_ELPA=/path/to/elpa emacs -Q --batch \
 (audit-print 'offline-catalog
              (with-current-buffer (current-buffer)
                (mapcar (lambda (id) (cons id (and (string-search id (buffer-string)) t)))
-                       '("gpt-6-astra" "gpt-6.1-sol" "gpt-6-luna"
-                         "claude-fable-5-1" "claude-opus-5-5"
-                         "claude-sonnet-5-5" "claude-haiku-5-5"))))
+                       '("gpt-6.3-astra" "gpt-6.2-sol" "gpt-6.1-terra" "gpt-6-luna"
+                         "claude-fable-5-2" "claude-opus-5-6"
+                         "claude-sonnet-5-6" "claude-haiku-5-5"))))
 (let* ((model (ogent-models-ensure ogent-default-model))
        (backend (ogent-gptel-resolve-backend model)))
   (audit-print 'default-transport

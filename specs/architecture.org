@@ -21,7 +21,7 @@ This explicitness serves two purposes: reproducibility (same input → same beha
 *** Responses as Data
 Each exchange is a nested Org headline structure. The request lands as a =Request:= headline (with the raw prompt persisted in an =OGENT_PROMPT= property), and the rendered prompt+context payload goes into a src block with structured headers:
 #+begin_example
-#+begin_src text :model claude-sonnet-4-6 :status done :latency 2.1s
+#+begin_src text :model claude-sonnet-5-6 :status done :latency 2.1s
 #+end_example
 
 That block is folded closed immediately (=ogent-ui--hide-src-block-at=) — it is data, kept for reproducibility and replay, not for reading. The model's response streams as plain Org text under a nested =*** Response (<model>)= sub-headline.

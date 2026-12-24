@@ -60,7 +60,7 @@ bootstrap (load-path fixups, ordered requires, default tool install; see
 (require 'ogent)
 ;; First run: M-x ogent-onboard to authenticate a provider.
 ;; Then in any Org buffer: M-x ogent-mode, and C-c . p to dispatch.
-(setq ogent-default-model "claude-sonnet-4-6")
+(setq ogent-default-model "claude-sonnet-5-6")
 #+end_src
 
 * Run
@@ -209,7 +209,7 @@ An executable taste of the org-babel integration (requires a configured
 backend; =:eval no= so casual =C-c C-v b= doesn't fire off requests):
 
 #+begin_src org :eval no
-,#+begin_src ogent :model "claude-sonnet-4-6"
+,#+begin_src ogent :model "claude-sonnet-5-6"
 In one sentence, what does this repository do?
 ,#+end_src
 #+end_src

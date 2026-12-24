@@ -94,7 +94,7 @@ Org file, you can read everything ogent ever did.
 One real interaction, end to end. The setup: you are visiting
 =lisp/ogent-tool-effects.el= in this repo, =ogent-mode= is on, gptel is
 authenticated against Anthropic via OAuth, and the model
-=claude-sonnet-4-6= is selected. You press =C-c . p=, type
+=claude-sonnet-5-6= is selected. You press =C-c . p=, type
 
 #+begin_example
 Which files reference ogent-tool-spec-confirm-p? Use grep, then run the
@@ -144,11 +144,11 @@ companion:
 :PROPERTIES:
 :OGENT_PROMPT: Which files reference ogent-tool-spec-confirm-p? Use grep, then summarize.
 :END:
-#+begin_src text :model claude-sonnet-4-6 :backend Claude :status waiting
+#+begin_src text :model claude-sonnet-5-6 :backend Claude :status waiting
 <rendered payload, folded immediately>
 #+end_src
 
-*** Response (claude-sonnet-4-6)
+*** Response (claude-sonnet-5-6)
 #+end_example
 
 A struct =ogent-ui-request= is created with =:id "ogent-request-1"= (ids
@@ -281,7 +281,7 @@ ambiguously, the fallback
 the =:status waiting= cookie in the prompt block is rewritten, the prompt
 block stays folded, a green flash fires, and three ledgers settle up:
 [[file:../lisp/ogent-analytics.el::196][ogent-analytics-record-completion]] INSERTs a row (model
-="claude-sonnet-4-6"=, estimated tokens, TTFT, latency) into
+="claude-sonnet-5-6"=, estimated tokens, TTFT, latency) into
 =.ogent-analytics.db=; [[file:../lisp/ogent-ledger.el::147][ogent-ledger-record-request-finish]] appends the
 hashed completion event; and [[file:../lisp/ogent-core.el::290][ogent-notify-completion]] runs
 =ogent-after-completion-hook=, which lets the
