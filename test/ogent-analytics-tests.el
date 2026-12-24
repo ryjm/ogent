@@ -824,16 +824,35 @@ TABLE seen is the base completions table."
 
 (ert-deftest ogent-analytics-test-current-frontier-pricing ()
   "Current models use their documented base prices, with specific prefixes."
-  (dolist (expected '(("gpt-6-astra" 10.00 50.00)
-                      ("gpt-6.1-sol" 2.00 10.00)
+  (dolist (expected '(("gpt-6.3-astra" 8.00 40.00)
+                      ("gpt-6.2-sol" 2.00 10.00)
+                      ("gpt-6.1-terra" 1.00 5.00)
                       ("gpt-6-luna" 0.10 0.50)
-                      ("claude-fable-5-1" 10.00 50.00)
-                      ("claude-opus-5-5" 4.00 20.00)
-                      ("claude-sonnet-5-5" 2.00 10.00)
+                      ("claude-fable-5-2" 8.00 40.00)
+                      ("claude-opus-5-6" 4.00 20.00)
+                      ("claude-sonnet-5-6" 2.00 10.00)
                       ("claude-haiku-5-5" 0.10 0.50)))
     (let ((pricing (ogent-analytics--model-pricing (car expected))))
       (should (= (plist-get pricing :input-per-mtok) (nth 1 expected)))
       (should (= (plist-get pricing :output-per-mtok) (nth 2 expected))))))
+
+(ert-deftest ogent-analytics-test-pricing-separates-model-generations ()
+  "Neighboring generations keep their own rates under the prefix rule."
+  (dolist (expected '(("claude-fable-5" 10.00 50.00)
+                      ("claude-fable-5-1" 10.00 50.00)
+                      ("claude-fable-5-2" 8.00 40.00)
+                      ("claude-opus-5" 5.00 25.00)
+                      ("claude-opus-5-6" 4.00 20.00)
+                      ("gpt-6-astra" 10.00 50.00)
+                      ("gpt-6.3-astra" 8.00 40.00)
+                      ("gpt-6.1-sol" 2.00 10.00)
+                      ("gpt-6.1-terra" 1.00 5.00)
+                      ("gpt-6.2-sol" 2.00 10.00)))
+    (let ((pricing (ogent-analytics--model-pricing (car expected))))
+      (should (= (plist-get pricing :input-per-mtok) (nth 1 expected)))
+      (should (= (plist-get pricing :output-per-mtok) (nth 2 expected)))))
+  ;; An unlisted sibling stays unpriced instead of borrowing a rate.
+  (should-not (ogent-analytics--model-pricing "gpt-6.2-astra")))
 
 (ert-deftest ogent-analytics-test-gpt56-pricing-matches-official ()
   "Pin the officially verified gpt-5.6 family rates.
