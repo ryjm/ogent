@@ -102,14 +102,15 @@
                                 (plist-get openai :models)))
          (openai-codex-models (mapcar (lambda (m) (plist-get m :id))
                                       (plist-get openai-codex :models))))
-    (dolist (model-id '("claude-fable-5-1"
-                        "claude-opus-5-5"
-                        "claude-sonnet-5-5"
+    (dolist (model-id '("claude-fable-5-2"
+                        "claude-opus-5-6"
+                        "claude-sonnet-5-6"
                         "claude-haiku-5-5"))
       (should (member model-id anthropic-models)))
     (should-not (member "claude-sonnet-4-20250514" anthropic-models))
-    (dolist (model-id '("gpt-6.1-sol"
-                        "gpt-6-astra"
+    (dolist (model-id '("gpt-6.2-sol"
+                        "gpt-6.3-astra"
+                        "gpt-6.1-terra"
                         "gpt-6-luna"))
       (should (member model-id openai-models))
       (should (member model-id openai-codex-models)))))
@@ -125,7 +126,7 @@
          (ids (mapcar (lambda (model)
                         (plist-get model :id))
                       models)))
-    (should (equal (car ids) "gpt-6.1-sol"))
+    (should (equal (car ids) "gpt-6.2-sol"))
     (should (member "gpt-6-luna" ids))
     (should-not (member "gpt-3.5-turbo" ids))))
 
@@ -142,9 +143,9 @@
                  (setq captured-choices choices)
                  (car choices))))
       (let ((model (ogent-onboard--select-model provider)))
-        (should (equal (plist-get model :id) "gpt-6.1-sol"))
+        (should (equal (plist-get model :id) "gpt-6.2-sol"))
         (should (seq-some (lambda (choice)
-                            (string-match-p "gpt-6-astra" choice))
+                            (string-match-p "gpt-6\\.3-astra" choice))
                           captured-choices))
         (should-not (seq-some (lambda (choice)
                                 (string-match-p "gpt-3.5-turbo" choice))
@@ -161,9 +162,9 @@
          (ids (mapcar (lambda (model)
                         (plist-get model :id))
                       models)))
-    (should (equal (car ids) "claude-fable-5-1"))
-    (should (member "claude-opus-5-5" ids))
-    (should (member "claude-sonnet-5-5" ids))
+    (should (equal (car ids) "claude-fable-5-2"))
+    (should (member "claude-opus-5-6" ids))
+    (should (member "claude-sonnet-5-6" ids))
     (should (member "claude-haiku-5-5" ids))
     (should-not (member "claude-3-5-sonnet-20241022" ids))
     (should-not (member "claude-sonnet-4-20250514" ids))))
@@ -274,8 +275,9 @@
       (should (equal (car captured) "OpenAI"))
       (should (equal (plist-get (cadr captured) :key) "secret"))
       (should (equal (plist-get (cadr captured) :models)
-                     '("gpt-6.1-sol"
-                       "gpt-6-astra"
+                     '("gpt-6.2-sol"
+                       "gpt-6.3-astra"
+                       "gpt-6.1-terra"
                        "gpt-6-luna"))))))
 
 (ert-deftest ogent-onboard-verify-connection-success ()

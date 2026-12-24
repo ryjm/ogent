@@ -319,9 +319,9 @@ source, so only it may be removed."
 
 (ert-deftest ogent-ui-models-current-catalog-is-available-offline ()
   "Picker completions and browser expose current models without provider calls."
-  (let ((ids '("gpt-6-astra" "gpt-6.1-sol" "gpt-6-luna"
-               "claude-fable-5-1" "claude-opus-5-5"
-               "claude-sonnet-5-5" "claude-haiku-5-5"))
+  (let ((ids '("gpt-6.3-astra" "gpt-6.2-sol" "gpt-6.1-terra" "gpt-6-luna"
+               "claude-fable-5-2" "claude-opus-5-6"
+               "claude-sonnet-5-6" "claude-haiku-5-5"))
         (ogent-analytics-enabled nil)
         (gptel-model nil))
     (cl-letf (((symbol-function 'completing-read)
@@ -329,10 +329,10 @@ source, so only it may be removed."
                  (let ((choices (all-completions "" table)))
                    (dolist (id ids)
                      (should (member id choices)))
-                   "gpt-6.1-sol")))
+                   "gpt-6.2-sol")))
               ((symbol-function 'gptel-request)
                (lambda (&rest _) (ert-fail "Catalog must stay offline"))))
-      (should (equal (ogent-ui-models-read "Model: ") "gpt-6.1-sol"))
+      (should (equal (ogent-ui-models-read "Model: ") "gpt-6.2-sol"))
       (unwind-protect
           (save-window-excursion
             (ogent-models-browse)
