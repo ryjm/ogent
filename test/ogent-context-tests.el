@@ -1122,5 +1122,36 @@
               (should (json-serialize text)))))
       (delete-file file))))
 
+(ert-deftest ogent-context-collect-handles-from-prose ()
+  "Handles end at punctuation, and email addresses are not handles."
+  (dolist (case '(("- @parser: needs work" "parser")
+                  ("(@a, @b) @c." "a" "b" "c")
+                  ("mail me@example.com" . nil)
+                  ("@codemap-task:how does it work?\n@d"
+                   "codemap-task:how does it work?" "d")))
+    (should (equal (ogent-context--collect-handles (car case)) (cdr case)))))
+
+(ert-deftest ogent-context-handles-resolve-to-their-own-heading ()
+  "Offered handles resolve to the heading they were offered for."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* 中文\n* 日本語\n* Über Größe\n* !!!\n"
+            "* Tracked\n:PROPERTIES:\n:ID: 0F5C-abc\n:END:\n")
+    (dolist (case '(("日本語" . "日本語") ("über-größe" . "Über Größe")
+                    ("0f5c-abc" . "Tracked")))
+      (should (equal (ogent-context-node-title
+                      (ogent-resolve-handle (car case)))
+                     (cdr case))))
+    (should-not (ogent-resolve-handle "---"))))
+
+(ert-deftest ogent-context-completion-leaves-following-text ()
+  "Completing inside a sentence keeps the space after the handle."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Details\nsee @det and more")
+    (search-backward " and")
+    (should-not (plist-get (nthcdr 3 (ogent-context-completion-at-point))
+                           :exit-function))))
+
 (provide 'ogent-context-tests)
 ;;; ogent-context-tests.el ends here

@@ -8,6 +8,7 @@
 (require 'cl-lib)
 (require 'org)
 (require 'org-element)
+(require 'seq)
 (require 'subr-x)
 (require 'thunk)
 
@@ -37,13 +38,14 @@
 (declare-function ogent-context--roam-node-matches "ogent-context" t t)
 
 (defcustom ogent-context-handle-regexp
-  (rx "@" (group
-           (+ (any alnum "_-"))
-           ;; Optional colon-suffix for task handles like @codemap-task:desc
-           (optional ":" (+ (not (any "\n" "@"))))))
+  (rx (or bol (not (any alnum "._%+-")))     ; not an email address
+      "@" (group
+           (or (seq "codemap-task:" (+ (not (any "\n" "@"))))
+               (+ (any alnum "_-")))))
   "Regexp that captures handle references inside Org text.
 Matches @handle-name with alphanumeric, underscore, and hyphen.
-Also supports colon-suffix syntax like @codemap-task:question."
+Only @codemap-task:question takes the rest of its line as a question;
+elsewhere a colon ends the handle, as in \"@parser: needs work\"."
   :type 'string
   :group 'ogent)
 
@@ -745,10 +747,11 @@ If REGION-START and REGION-END are provided, include the selected region."
      "\n\n")))
 
 (defun ogent-context--slug (string)
-  "Return a kebab-case slug for STRING."
+  "Return a kebab-case slug for STRING.
+Keep letters and digits of every script, as handles may contain them."
   (let* ((lower (downcase string))
          (slug (replace-regexp-in-string
-                "[^a-z0-9]+" "-" lower)))
+                "[^[:alnum:]]+" "-" lower)))
     (string-trim slug "-" "-")))
 
 (defun ogent-context--element-properties (element buffer)
@@ -818,14 +821,19 @@ If REGION-START and REGION-END are provided, include the selected region."
      :test #'eq)))
 
 (defun ogent-context--match-handle (element buffer handle)
-  "Return non-nil when ELEMENT in BUFFER represents HANDLE."
-  (let* ((props (ogent-context--element-properties element buffer))
-         (stored (cdr (assoc "OGENT_ID" props)))
-         (title (org-element-property :raw-value element)))
-    (or (and stored (string= (downcase stored)
-                             (downcase handle)))
-        (and title (string= (ogent-context--slug title)
-                            (ogent-context--slug handle))))))
+  "Return non-nil when ELEMENT in BUFFER represents HANDLE.
+Match its OGENT_ID or ID property, or the slug of its title."
+  (let ((props (ogent-context--element-properties element buffer))
+        (slug (ogent-context--slug handle))
+        (title (org-element-property :raw-value element)))
+    (or (seq-some (lambda (key)
+                    (when-let ((id (cdr (assoc key props))))
+                      (string= (downcase id) (downcase handle))))
+                  '("OGENT_ID" "ID"))
+        (and title
+             ;; Punctuation alone has an empty slug, which names nothing.
+             (not (string-empty-p slug))
+             (string= (ogent-context--slug title) slug)))))
 
 (defun ogent-context--find-in-buffer (handle buffer)
   "Find HANDLE inside BUFFER, returning an element or nil."
@@ -1243,11 +1251,7 @@ nil otherwise.  Collection includes handles from current buffer,
                       (gethash handle annotation-table ""))
                     :company-docsig
                     (lambda (handle)
-                      (gethash handle annotation-table ""))
-                    :exit-function
-                    (lambda (_string _status)
-                      (when (looking-at " ")
-                        (delete-char 1)))))))))))
+                      (gethash handle annotation-table ""))))))))))
 
 (provide 'ogent-context)
 
