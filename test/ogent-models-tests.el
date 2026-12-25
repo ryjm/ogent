@@ -25,18 +25,24 @@
 
 (ert-deftest ogent-models-default-is-current-frontier-openai-model ()
   "The shipped default should use the current OpenAI workhorse model."
-  (should (equal ogent-default-model "gpt-6.1-sol"))
+  (should (equal ogent-default-model "gpt-6.2-sol"))
   (should (ogent-models-get ogent-default-model)))
 
 (ert-deftest ogent-models-registry-includes-current-frontier-models ()
   "The default registry includes current OpenAI and Anthropic text models."
-  (dolist (model-id '("gpt-6-astra"
-                      "gpt-6.1-sol"
+  (dolist (model-id '("gpt-6.3-astra"
+                      "gpt-6.2-sol"
+                      "gpt-6.1-terra"
                       "gpt-6-luna"
-                      "claude-fable-5-1"
-                      "claude-opus-5-5"
-                      "claude-sonnet-5-5"
+                      "claude-fable-5-2"
+                      "claude-opus-5-6"
+                      "claude-sonnet-5-6"
                       "claude-haiku-5-5"
+                      ;; Previous generations stay for saved pins.
+                      "gpt-6-astra"
+                      "gpt-6.1-sol"
+                      "claude-fable-5-1"
+                      "claude-sonnet-5-5"
                       "gpt-5.6-sol"
                       "gpt-5.6-terra"
                       "gpt-5.6-luna"
@@ -57,8 +63,8 @@
 (ert-deftest ogent-models-current-roles-resolve-to-frontier-models ()
   "Shipped roles resolve to current models without losing old identifiers."
   (should (equal (ogent-models-resolve-role 'fast) "gpt-6-luna"))
-  (should (equal (ogent-models-resolve-role 'deep) "claude-fable-5-1"))
-  (should (equal (ogent-models-resolve-role 'edit) "gpt-6.1-sol"))
+  (should (equal (ogent-models-resolve-role 'deep) "claude-fable-5-2"))
+  (should (equal (ogent-models-resolve-role 'edit) "gpt-6.2-sol"))
   (should (equal (ogent-models-resolve-role 'codemap) "gpt-6-luna"))
   ;; Saved pins and provider aliases still name the same model.
   (should (equal (ogent-models-canonical-id "gpt-5.6") "gpt-5.6-sol"))
@@ -72,14 +78,33 @@
     (should (equal (ogent-gptel-tool-request-params
                     (ogent-models-get "gpt-6-luna"))
                    '(:reasoning_effort "none")))
-    (should-not (ogent-gptel-tool-request-params
-                 (ogent-models-get "gpt-6.1-sol")))
-    (should-not (ogent-gptel-tool-request-params
-                 (ogent-models-get "gpt-6-astra"))))
+    (dolist (model-id '("gpt-6.3-astra" "gpt-6.2-sol" "gpt-6.1-terra"
+                        "gpt-6-astra" "gpt-6.1-sol"))
+      (should-not (ogent-gptel-tool-request-params
+                   (ogent-models-get model-id)))))
   (let ((gptel-tools nil)
         (gptel-use-tools nil))
     (should-not (ogent-gptel-tool-request-params
                  (ogent-models-get "gpt-6-luna")))))
+
+(ert-deftest ogent-models-gpt6-tool-calls-require-responses ()
+  "GPT-6 models without Chat Completions tool calling fail before HTTP."
+  (let ((chat (record 'gptel-openai))
+        (responses (record 'gptel-openai-responses))
+        (gptel-tools '(fixture-tool))
+        (gptel-use-tools t))
+    (dolist (model-id '("gpt-6.3-astra" "gpt-6.2-sol" "gpt-6.1-terra"
+                        "gpt-6-astra" "gpt-6.1-sol"))
+      (let ((model (ogent-models-get model-id)))
+        (should-error (ogent-gptel-validate-endpoint model chat)
+                      :type 'user-error)
+        (should-not (ogent-gptel-validate-endpoint model responses))
+        ;; Without tools, Chat Completions stays available.
+        (let ((gptel-use-tools nil))
+          (should-not (ogent-gptel-validate-endpoint model chat)))))
+    ;; Luna keeps Chat Completions tools through its documented override.
+    (should-not (ogent-gptel-validate-endpoint
+                 (ogent-models-get "gpt-6-luna") chat))))
 
 (ert-deftest ogent-models-official-aliases-resolve-to-canonical ()
   "Documented provider aliases resolve to their canonical entries."
@@ -127,7 +152,10 @@
   "Deprecated or superseded models must not ship in the default registry."
   ;; claude-sonnet-4-20250514 retires 2026-06-15; opus-4-7 is superseded by 4-8.
   (should-not (ogent-models-get "claude-sonnet-4-20250514"))
-  (should-not (ogent-models-get "claude-opus-4-7")))
+  (should-not (ogent-models-get "claude-opus-4-7"))
+  ;; Claude Opus 5.5 gave way to Opus 5.6 and must not return in any spelling.
+  (should-not (seq-some (lambda (id) (string-match-p "opus-5[.-]5\\'" id))
+                        (ogent-models-ids))))
 
 ;;; Context Window Tests (bead ogent-3im)
 
@@ -181,13 +209,16 @@ accessor must return nil rather than any fabricated default."
     (unwind-protect
         (progn
           (put sym :capabilities '(media))
+          (put sym :mime-types '("image/png" "application/pdf"))
           (ogent-models-apply-gptel-props
            '(:id "ogent-test-model-caps"
                  :backend gptel-anthropic
-                 :capabilities (cache)))
+                 :capabilities (cache)
+                 :mime-types ("image/jpeg" "image/png")))
           (should (memq 'cache (get sym :capabilities)))
-          (should (memq 'media (get sym :capabilities))))
-      (put sym :capabilities nil))))
+          (should (memq 'media (get sym :capabilities)))
+          (should (equal (get sym :mime-types) '("image/png" "application/pdf"))))
+      (setplist sym nil))))
 
 (ert-deftest ogent-models-apply-gptel-props-noop-without-keys ()
   "Entries without the optional keys leave the symbol plist untouched."
@@ -232,6 +263,13 @@ accessor must return nil rather than any fabricated default."
                          "OpenAI GPT-5.5 - previous flagship reasoning and coding")))
       (setplist symbol old-symbol-plist)
       (setplist 'gpt-5 old-prototype-plist))))
+
+(ert-deftest ogent-models-shipped-openai-entries-keep-tools-on-stale-gptel ()
+  "Require explicit tool support for OpenAI ids without a prototype."
+  (dolist (entry ogent-model-registry)
+    (when (eq (plist-get entry :backend) 'gptel-openai)
+      (should (or (ogent-gptel--prototype-model (plist-get entry :id))
+                  (memq 'tool-use (plist-get entry :capabilities)))))))
 
 (ert-deftest ogent-models-shipped-anthropic-entries-declare-capabilities ()
   "Every shipped Anthropic entry declares media, tool-use, and cache.

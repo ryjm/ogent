@@ -640,8 +640,8 @@
                    (should (member "codex-cli" collection))
                    "codex")
                   ((string-match-p "Model" prompt)
-                   (should (member "gpt-5.4" collection))
-                   "gpt-5.4")
+                   (should (member "gpt-6.2-sol" collection))
+                   "gpt-6.2-sol")
                   (t (ert-fail (format "Unexpected completion: %s"
                                        prompt)))))))
       (ogent-armory-create-agent root))
@@ -701,7 +701,7 @@
         (should provider-call)
         (should (member "codex-cli" (cadr provider-call)))
         (should model-call)
-        (should (member "gpt-5.4" (cadr model-call))))
+        (should (member "gpt-6.2-sol" (cadr model-call))))
       (should (equal (plist-get (ogent-armory-read-agent root "architecture-steward")
                                 :role)
                      "Architecture")))))
@@ -737,8 +737,8 @@
                            (should (member "codex-cli" collection))
                            "codex")
                           ((string-match-p "Model" prompt)
-                           (should (member "gpt-5.4" collection))
-                           "gpt-5.4")
+                           (should (member "gpt-6.2-sol" collection))
+                           "gpt-6.2-sol")
                           (t (ert-fail
                               (format "Unexpected completion: %s"
                                       prompt)))))))
@@ -809,7 +809,7 @@
                      (should (member "codex-cli" collection))
                      "")
                     ((string-match-p "Model" prompt)
-                     (should (member "gpt-5.4" collection))
+                     (should (member "gpt-6.2-sol" collection))
                      "")
                     (t (ert-fail (format "Unexpected completion: %s"
                                          prompt)))))))
@@ -867,7 +867,7 @@
                            (should (member "codex-cli" collection))
                            "")
                           ((string-match-p "Model" prompt)
-                           (should (member "gpt-5.4" collection))
+                           (should (member "gpt-6.2-sol" collection))
                            "")
                           (t (ert-fail
                               (format "Unexpected completion: %s"

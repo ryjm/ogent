@@ -4,7 +4,7 @@
 ;; Makes an ogent prompt an executable Org Babel source block.  A block
 ;; like:
 ;;
-;;   #+begin_src ogent :model gpt-5.5 :context "@plan.org" :var topic="x"
+;;   #+begin_src ogent :model gpt-6.2-sol :context "@plan.org" :var topic="x"
 ;;   Summarize ${topic} using the attached plan.
 ;;   #+end_src
 ;;

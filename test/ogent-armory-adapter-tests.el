@@ -27,6 +27,23 @@
   (should (eq (ogent-armory-adapter-normalize-provider "cursor-agent")
               'cursor)))
 
+(ert-deftest ogent-armory-adapter-codex-offers-current-models-sol-first ()
+  "The Codex adapter offers current model ids and defaults to Sol."
+  (let ((models (ogent-armory-adapter-models
+                 (ogent-armory-adapter-get "codex-cli"))))
+    (should (equal (car models) "gpt-6.2-sol"))
+    (dolist (id '("gpt-6.3-astra" "gpt-6.1-terra" "gpt-6-luna"))
+      (should (member id models)))
+    ;; Retired from Codex with ChatGPT sign-in; no longer offered.
+    (dolist (id '("gpt-5.5" "gpt-5.4" "gpt-5.3-codex"))
+      (should-not (member id models)))))
+
+(ert-deftest ogent-armory-adapter-static-models-omit-superseded-opus ()
+  "No built-in adapter offers Claude Opus 5.5 under any id spelling."
+  (dolist (adapter (ogent-armory-adapter-list))
+    (dolist (model (plist-get adapter :models))
+      (should-not (string-match-p "opus-5[.-]5" model)))))
+
 (ert-deftest ogent-armory-adapter-models-use-fresh-provider-list ()
   "Model completion prefers adapter-provided live model ids."
   (unwind-protect

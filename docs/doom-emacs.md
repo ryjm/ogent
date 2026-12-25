@@ -113,7 +113,7 @@ Add to your `~/.doom.d/config.el`:
 
   :config
   ;; Optional: Set default model after gptel loads
-  ;; (setq ogent-default-model "claude-sonnet-4-6")
+  ;; (setq ogent-default-model "claude-sonnet-5-6")
   )
 ```
 

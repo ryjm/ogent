@@ -373,13 +373,16 @@ so risky tools are gated there too.
    (setq gptel-use-tools t)
    #+end_src
 
-3. Verify your model supports tools (any current family: =claude-fable-5=,
-   =claude-opus-5=, =claude-sonnet-5=, or =gpt-5.6=/=gpt-5.5=/=gpt-5.4=).
-   The =gpt-5.6= entries additionally ship
+3. Verify your model supports tools (any current family: =claude-fable-5-2=,
+   =claude-opus-5-6=, =claude-sonnet-5-6=, =claude-haiku-5-5=, or the
+   =gpt-6= models).  =gpt-6.3-astra=, =gpt-6.2-sol=, and =gpt-6.1-terra=
+   call tools through the Responses API only, so ogent stops a
+   tool-carrying request on a Chat Completions backend with an error that
+   names the fix.  =gpt-6-luna= and the =gpt-5.6= entries instead ship
    =:tools-request-params (:reasoning_effort "none")=: OpenAI's
-   =/v1/chat/completions= rejects a gpt-5.6 request carrying function
-   tools at any other reasoning effort, so ogent binds that override for
-   tool-carrying requests only.
+   =/v1/chat/completions= rejects their function tools at any other
+   reasoning effort, so ogent binds that override for tool-carrying
+   requests only.
 
 ** Tool execution fails
 

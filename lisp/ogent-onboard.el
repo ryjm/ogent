@@ -28,17 +28,18 @@
   :group 'ogent)
 
 (defconst ogent-onboard--anthropic-model-ids
-  '("claude-fable-5-1"
-    "claude-opus-5-5"
-    "claude-sonnet-5-5"
+  '("claude-fable-5-2"
+    "claude-opus-5-6"
+    "claude-sonnet-5-6"
     "claude-haiku-5-5")
   "Preferred Anthropic model ids for onboarding, in display order.
 Model metadata is resolved from `ogent-model-registry', the single
 source of truth for ids and descriptions.")
 
 (defconst ogent-onboard--openai-model-ids
-  '("gpt-6.1-sol"
-    "gpt-6-astra"
+  '("gpt-6.2-sol"
+    "gpt-6.3-astra"
+    "gpt-6.1-terra"
     "gpt-6-luna")
   "Preferred OpenAI model ids for onboarding, in display order.
 Model metadata is resolved from `ogent-model-registry', the single
@@ -270,7 +271,7 @@ choices in already-running Emacs sessions."
                           models))
          (choice (completing-read "Select default model: "
                                   (mapcar #'car choices)
-                                  nil t)))
+                                  nil t nil nil (caar choices))))
     (cdr (assoc choice choices))))
 
 ;;; API key configuration
@@ -435,9 +436,8 @@ MODEL-ID is accepted for future use but not currently verified."
   (when-let* ((model-id)
               (model (ogent-models-get model-id))
               (backend (ogent-gptel-resolve-backend model)))
-    (setq gptel-model model-id)
-    (when backend
-      (setq gptel-backend backend)))
+    (setq gptel-model (ogent-models-apply-gptel-props model)
+          gptel-backend backend))
   (message "Set %s as default model" model-id))
 
 ;;; Optional features

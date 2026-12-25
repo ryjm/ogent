@@ -18,17 +18,21 @@
   "Configuration for ogent model registry."
   :group 'ogent)
 
-(defcustom ogent-default-model "gpt-6.1-sol"
+(defcustom ogent-default-model "gpt-6.2-sol"
   "Default model identifier used when dispatching prompts."
   :type 'string
   :group 'ogent-models)
 
+(defconst ogent-models--image-mime-types
+  '("image/jpeg" "image/png" "image/gif" "image/webp")
+  "Image formats common to OpenAI and Anthropic vision requests.")
+
 (defcustom ogent-model-registry
   ;; :context-window values are grounded in provider documentation,
-  ;; retrieved 2026-10-08 for current models (older citations retained):
+  ;; retrieved 2026-12-24 for current models (older citations retained):
   ;; - OpenAI: developers.openai.com/api/docs/models/<id>
   ;; - Anthropic: platform.claude.com/docs/en/about-claude/models/overview
-  ;;   ("Latest models comparison" and past-models tables; 1M = 1,000,000)
+  ;;   ("Latest models" and "All models" tables; 1M = 1,000,000)
   ;; A model whose window is not documented must carry no
   ;; :context-window at all - never a guessed value.
   ;; :tools-request-params carries the gpt-5.6 chat/completions
@@ -42,25 +46,62 @@
   ;; GPT-6 Luna also requires
   ;; reasoning_effort "none" for Chat Completions function tools
   ;; (documented on its model page, retrieved 2026-10-08).
-  ;; Do not apply that override to GPT-6.1 Sol: it rejects "none"
-  ;; and requires Responses API for function tools.
-  '((:id "gpt-6-astra" :backend gptel-openai :endpoints (chat responses) :stream? t
+  ;; Do not apply that override to the other GPT-6 entries: they
+  ;; require the Responses API for function tools and declare
+  ;; :tools-endpoints (responses) instead.  Sources under
+  ;; developers.openai.com/api/docs/guides, retrieved 2026-12-24:
+  ;; - latest-model/gpt-6-astra: "GPT-6 Astra, GPT-6.1 Sol, and
+  ;;   GPT-6.1 Terra support Chat Completions, but tool calling
+  ;;   requires Responses".
+  ;; - latest-model/gpt-6.2-astra: "GPT-6.2 Astra and GPT-6.2 Sol
+  ;;   support Chat Completions, but tool calling requires Responses".
+  ;; - GPT-6.3 Astra: its model page offers reasoning efforts low
+  ;;   through max only, and migrate-to-responses says Chat
+  ;;   Completions "does not support tool calling with
+  ;;   reasoning_effort values other than none", so Responses is its
+  ;;   only documented tool-calling endpoint.
+  `((:id "gpt-6.3-astra" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
          :capabilities (media tool-use)
-         ;; https://developers.openai.com/api/docs/models/gpt-6-astra
-         :context-window 1050000
-         :description "OpenAI GPT-6 Astra - strongest reasoning and coding")
-    (:id "gpt-6.1-sol" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
-         :capabilities (media tool-use)
-         ;; https://developers.openai.com/api/docs/models/gpt-6.1-sol
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://developers.openai.com/api/docs/models/gpt-6.3-astra
          ;; Function tools require a gptel Responses API backend.
          :context-window 1050000
-         :description "OpenAI GPT-6.1 Sol - near-Astra intelligence at lower cost; Responses API for tools")
+         :description "OpenAI GPT-6.3 Astra - flagship reasoning and coding; Responses API for tools")
+    (:id "gpt-6.2-sol" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
+         :capabilities (media tool-use)
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://developers.openai.com/api/docs/models/gpt-6.2-sol
+         ;; Function tools require a gptel Responses API backend.
+         :context-window 1050000
+         :description "OpenAI GPT-6.2 Sol - everyday coding and agents at lower cost; Responses API for tools")
+    (:id "gpt-6.1-terra" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
+         :capabilities (media tool-use)
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://developers.openai.com/api/docs/models/gpt-6.1-terra
+         ;; Function tools require a gptel Responses API backend.
+         :context-window 1050000
+         :description "OpenAI GPT-6.1 Terra - fast visual reasoning and writing; Responses API for tools")
     (:id "gpt-6-luna" :backend gptel-openai :endpoints (chat responses) :stream? t
          :capabilities (media tool-use)
+         :mime-types ,ogent-models--image-mime-types
          ;; https://developers.openai.com/api/docs/models/gpt-6-luna
          :context-window 1050000
          :tools-request-params (:reasoning_effort "none")
          :description "OpenAI GPT-6 Luna - efficient high-volume tasks")
+    (:id "gpt-6-astra" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
+         :capabilities (media tool-use)
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://developers.openai.com/api/docs/models/gpt-6-astra
+         ;; Function tools require a gptel Responses API backend.
+         :context-window 1050000
+         :description "OpenAI GPT-6 Astra - previous-generation reasoning and coding; Responses API for tools")
+    (:id "gpt-6.1-sol" :backend gptel-openai :endpoints (chat responses) :tools-endpoints (responses) :stream? t
+         :capabilities (media tool-use)
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://developers.openai.com/api/docs/models/gpt-6.1-sol
+         ;; Function tools require a gptel Responses API backend.
+         :context-window 1050000
+         :description "OpenAI GPT-6.1 Sol - previous-generation Sol; Responses API for tools")
     (:id "gpt-5.6-sol" :backend gptel-openai :endpoints (chat responses) :stream? t
          :aliases ("gpt-5.6")
          ;; docs/models/gpt-5.6-sol: "1,050,000 context window"
@@ -94,68 +135,94 @@
          :context-window 400000
          :description "OpenAI GPT-5.4 mini - fast, cost-aware coding")
     (:id "gpt-5.4-nano" :backend gptel-openai :endpoints (chat responses) :stream? t
+         ;; Deprecated, shutdown 2027-04-01 (docs/deprecations).
          ;; docs/models/gpt-5.4-nano: "400,000 context window"
          :context-window 400000
          :description "OpenAI GPT-5.4 nano - low-cost high-volume tasks")
     (:id "gpt-5.3-codex" :backend gptel-openai :endpoints (responses) :stream? t
+         ;; Deprecated, shutdown 2027-04-01 (docs/deprecations).
          ;; docs/models/gpt-5.3-codex: "400,000 context window"
          :context-window 400000
          :description "OpenAI GPT-5.3-Codex - agentic coding")
     (:id "gpt-4.1" :backend gptel-openai :endpoints (chat responses) :stream? t
+         ;; Deprecated, shutdown 2027-01-14 (docs/deprecations).
          ;; docs/models/gpt-4.1: "1,047,576 context window"
          :context-window 1047576
          :description "OpenAI GPT-4.1 - non-reasoning long-context model")
     (:id "gpt-4o-mini" :backend gptel-openai :endpoints (chat responses) :stream? t
+         ;; Deprecated, shutdown 2027-01-14 (docs/deprecations).
          ;; docs/models/gpt-4o-mini: "128,000 context window"
          :context-window 128000
          :description "OpenAI GPT-4o mini - legacy fallback")
-    (:id "claude-fable-5-1" :backend gptel-anthropic :endpoints (messages) :stream? t
+    (:id "claude-fable-5-2" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; https://platform.claude.com/docs/en/models/overview: 1M tokens
          :context-window 1000000
-         :description "Anthropic Claude Fable 5.1 - demanding reasoning and long-horizon agents")
-    (:id "claude-opus-5-5" :backend gptel-anthropic :endpoints (messages) :stream? t
+         :description "Anthropic Claude Fable 5.2 - demanding reasoning and long-horizon agents")
+    (:id "claude-opus-5-6" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; https://platform.claude.com/docs/en/models/overview: 1M tokens
          :context-window 1000000
-         :description "Anthropic Claude Opus 5.5 - agentic coding and knowledge work")
-    (:id "claude-sonnet-5-5" :backend gptel-anthropic :endpoints (messages) :stream? t
+         :description "Anthropic Claude Opus 5.6 - long-running agentic coding and knowledge work")
+    (:id "claude-sonnet-5-6" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; https://platform.claude.com/docs/en/models/overview: 1M tokens
          :context-window 1000000
-         :description "Anthropic Claude Sonnet 5.5 - balanced speed and intelligence")
+         :description "Anthropic Claude Sonnet 5.6 - balanced speed and intelligence")
     (:id "claude-haiku-5-5" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; https://platform.claude.com/docs/en/models/overview: 1M tokens
          :context-window 1000000
          :description "Anthropic Claude Haiku 5.5 - fastest Claude for classification, extraction, and routing")
+    (:id "claude-fable-5-1" :backend gptel-anthropic :endpoints (messages) :stream? t
+         :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://platform.claude.com/docs/en/models/overview: 1M tokens
+         :context-window 1000000
+         :description "Anthropic Claude Fable 5.1 - previous-generation reasoning and long-horizon agents")
+    (:id "claude-sonnet-5-5" :backend gptel-anthropic :endpoints (messages) :stream? t
+         :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
+         ;; https://platform.claude.com/docs/en/models/overview: 1M tokens
+         :context-window 1000000
+         :description "Anthropic Claude Sonnet 5.5 - previous-generation speed and intelligence")
     (:id "claude-fable-5" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; models/overview latest-models table: "1M tokens"
          :context-window 1000000
          :description "Anthropic Claude Fable 5 - previous-generation long-running agents")
     (:id "claude-opus-5" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; models/overview latest-models table: "1M tokens"
          :context-window 1000000
          :description "Anthropic Claude Opus 5 - previous-generation agentic coding")
     (:id "claude-opus-4-8" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; models/overview latest-models table: "1M tokens"
          :context-window 1000000
          :description "Anthropic Claude Opus 4.8 - previous Opus generation")
     (:id "claude-sonnet-5" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; models/overview latest-models table: "1M tokens"
          :context-window 1000000
          :description "Anthropic Claude Sonnet 5 - previous-generation balanced model")
     (:id "claude-sonnet-4-6" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          ;; models/overview past-models table: "1M tokens"
          :context-window 1000000
          :description "Anthropic Claude Sonnet 4.6 - previous balanced Claude model")
     (:id "claude-haiku-4-5-20251001" :backend gptel-anthropic :endpoints (messages) :stream? t
          :capabilities (media tool-use cache)
+         :mime-types ,ogent-models--image-mime-types
          :aliases ("claude-haiku-4-5")
          ;; models/overview latest-models table: "200k tokens"
          :context-window 200000
@@ -170,9 +237,8 @@ Optional keys:
   :description    - human-readable description
   :request-params - plist of extra request parameters merged into the
                     HTTP request body for this model, e.g.
-                    (:reasoning_effort \"high\") for OpenAI or
-                    (:thinking (:type \"enabled\" :budget_tokens 4096))
-                    for Anthropic
+                    (:reasoning (:effort \"high\")) for OpenAI Responses
+                    or (:thinking (:type \"adaptive\")) for Anthropic
   :tools-request-params - plist of extra request parameters merged
                     over :request-params for requests that carry
                     function tools, e.g. (:reasoning_effort \"none\")
@@ -183,6 +249,7 @@ Optional keys:
                     onto the shared gptel model symbol
   :capabilities   - list of gptel capability symbols to add to the
                     model, e.g. (cache)
+  :mime-types     - media types to use when gptel has no list for the model
   :aliases        - list of alternative id strings that resolve to
                     this entry, e.g. (\"gpt-5.6\") for the official
                     OpenAI alias of gpt-5.6-sol
@@ -202,7 +269,7 @@ Optional keys:
                     no warning ever rests on a fabricated limit"
   :type '(repeat (plist :options (:id :backend :preset :stream? :description
                                       :request-params :tools-request-params
-                                      :capabilities :aliases
+                                      :capabilities :mime-types :aliases
                                       :request-timeout :max-retries
                                       :retry-base-delay :context-window)))
   :group 'ogent-models)
@@ -244,16 +311,17 @@ as unknown and never substitute a fabricated limit."
     (plist-get entry :context-window)))
 
 (defun ogent-models-apply-gptel-props (model)
-  "Copy MODEL's :request-params and :capabilities onto its gptel model symbol.
-gptel reads both from the interned symbol's plist (see
-`gptel--model-request-params' and `gptel--model-capable-p').
-Capabilities are unioned with any gptel already declares for the
-symbol, never replaced.  Returns the symbol."
+  "Apply MODEL's request parameters and capabilities to its gptel symbol.
+Merge capabilities and supply missing MIME types without replacing
+gptel's own list.  Return the symbol."
   (let ((sym (intern (plist-get model :id))))
     (when-let ((params (plist-get model :request-params)))
       (put sym :request-params params))
     (when-let ((caps (plist-get model :capabilities)))
       (put sym :capabilities (cl-union caps (get sym :capabilities))))
+    (when-let* ((types (plist-get model :mime-types))
+                ((not (plist-member (symbol-plist sym) :mime-types))))
+      (put sym :mime-types types))
     sym))
 
 (defun ogent-models-default ()
@@ -287,8 +355,8 @@ Falls back to the first registry entry if `ogent-default-model' is unset."
 
 (defcustom ogent-model-roles
   '((fast . "gpt-6-luna")
-    (deep . "claude-fable-5-1")
-    (edit . "gpt-6.1-sol")
+    (deep . "claude-fable-5-2")
+    (edit . "gpt-6.2-sol")
     (codemap . fast))
   "Alist mapping task roles to model designators.
 Each value is a model id string from `ogent-model-registry' or
@@ -304,7 +372,7 @@ entries with `ogent-project-model-roles' in `.ogent.el'."
 (defconst ogent-models-org-property "OGENT_MODEL"
   "Org property that pins the model for a subtree.
 The value is a model designator: a model id such as
-\"claude-fable-5\" or an \"@role\" reference such as \"@deep\".
+\"claude-fable-5-2\" or an \"@role\" reference such as \"@deep\".
 The property is inherited, so a file-level
 `#+PROPERTY: OGENT_MODEL ...' line applies to the whole file and
 deeper headings can override it.")
