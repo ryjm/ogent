@@ -59,7 +59,7 @@ Backends are created with gptel (or via `ogent-onboard`):
 ;; Example: OpenAI backend
 (setq gptel-backend
       (gptel-make-openai "OpenAI" :key "sk-..." :stream t))
-(setq gptel-model "gpt-6.2-sol")
+(ogent-model-switch "gpt-6.2-sol")
 ```
 
 `M-x ogent-onboard` is the recommended path. It will create backends and
@@ -83,9 +83,11 @@ not require provider login or an API key.
 | Anthropic | `claude-sonnet-5-6` | Speed and intelligence | 1,000,000 |
 | Anthropic | `claude-haiku-5-5` | Classification, extraction, routing | 1,000,000 |
 
-Older registry entries and aliases retain their original meaning for saved
-Org pins, sessions, and project configurations. Onboarding offers the current
-lineup as the preferred choices. Explicit user defaults and role assignments remain in effect.
+Replace saved Claude Opus 5.5 pins with `claude-opus-5-6`. An unregistered
+`OGENT_MODEL` falls through to the next layer, which can select a different
+provider. Check the effective model before sending. An explicit unknown
+Babel `:model` raises an error instead. Other retained IDs and aliases
+still resolve as before.
 
 OpenAI has [announced shutdown dates](https://developers.openai.com/api/docs/deprecations)
 for four older entries: `gpt-4.1` and `gpt-4o-mini` on 2027-01-14, and
@@ -96,7 +98,9 @@ tools require a gptel **Responses API** backend, as do the previous GPT-6 Astra
 and GPT-6.1 Sol; Chat Completions supports these models without tools. GPT-6
 Luna supports Chat Completions tools with `reasoning_effort: "none"`, which
 ogent applies only when tools are enabled on Chat Completions. Validation runs
-after presets.
+after presets. For GPT-6 reasoning requests, leave `gptel-temperature` nil.
+If your gptel defaults to 1.0, set it to nil to omit the parameter.
+
 Current and minimum supported gptel create a Responses backend for
 `api.openai.com`; custom compatible hosts may use Chat Completions.
 Responses-only models (`gpt-5.5-pro`, `gpt-5.3-codex`) receive an actionable
@@ -167,15 +171,11 @@ Presets can be applied in three ways:
 3. **Model registry**: set `:preset` on a model entry to apply a default
    preset whenever that model is used.
 
-Example model entry with preset:
-
-```elisp
-(:id "gpt-5.5" :backend gptel-openai :stream? t :preset ogent-explain)
-```
+For example, add `:preset ogent-explain` to a model's existing entry.
 
 ## Per-model request params & caching
 
-Two optional registry keys surface gptel's per-model machinery:
+The registry supports these per-model settings:
 
 - `:request-params`: a plist of extra parameters merged into the HTTP
   request body whenever that model is used. gptel reads it from the
@@ -183,10 +183,10 @@ Two optional registry keys surface gptel's per-model machinery:
   `ogent-models-apply-gptel-props`.
 - `:capabilities`: gptel capability symbols added (unioned, never
   replaced) to the model symbol. The shipped Anthropic entries declare
-  `(media tool-use cache)` so tool calling, image input, and prompt
-  caching keep working for model IDs newer than gptel's bundled tables
-  (an older gptel that predates a model would otherwise silently drop
-  tools from the request).
+  `(media tool-use cache)` for image input, tools, and prompt caching.
+- `:mime-types`: file types for models missing from gptel's catalog.
+  The shipped image lists cover JPEG, PNG, GIF, and WebP. If gptel already
+  defines a list, ogent keeps it.
 - `:tools-request-params`: a plist merged **over** `:request-params`, but
   only for Chat Completions requests that actually carry function tools. The shipped
   `gpt-5.6` entries use it for `(:reasoning_effort "none")`, because
@@ -197,16 +197,12 @@ Two optional registry keys surface gptel's per-model machinery:
   gptel model symbol, so a plain `gptel-send` outside ogent keeps the
   model's normal reasoning effort.
 
-```elisp
-;; OpenAI: raise reasoning effort for one model
-(:id "gpt-5.5-pro" :backend gptel-openai :stream? nil
- :endpoints (responses) :request-params (:reasoning (:effort "high")))
+Example `:request-params` values for existing entries:
 
-;; Anthropic: enable extended thinking with a token budget
-(:id "claude-opus-4-8" :backend gptel-anthropic :stream? t
- :capabilities (media tool-use cache)
- :request-params (:thinking (:type "enabled" :budget_tokens 4096)))
-```
+| Model and endpoint | Value |
+| --- | --- |
+| `gpt-6.2-sol` on Responses | `(:reasoning (:effort "high"))` |
+| `claude-opus-5-6` on Messages | `(:thinking (:type "adaptive"))` |
 
 Prompt caching itself is controlled by `ogent-gptel-cache`, which ogent
 binds to `gptel-cache` on every request. The default `t` caches the full
@@ -217,15 +213,13 @@ control; other backends ignore the setting.
 
 ## Example .dir-locals.el
 
-Project-specific configuration is handy for keeping model/preset choices
-consistent across a repo:
+Set a project default without replacing `ogent-model-registry`. Replacing
+the registry with abbreviated entries removes endpoint checks, capabilities,
+and context windows.
 
 ```elisp
 ((org-mode .
   ((ogent-default-model . "gpt-6.2-sol")
-   (ogent-model-registry .
-    ((:id "gpt-6.2-sol" :backend gptel-openai :stream? t :preset ogent-explain)
-     (:id "claude-fable-5-2" :backend gptel-anthropic :stream? t)))
    (ogent-preset-registry .
     ((:name my-summary
       :spec (:description "Team summary"

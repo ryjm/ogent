@@ -237,9 +237,8 @@ Optional keys:
   :description    - human-readable description
   :request-params - plist of extra request parameters merged into the
                     HTTP request body for this model, e.g.
-                    (:reasoning_effort \"high\") for OpenAI or
-                    (:thinking (:type \"enabled\" :budget_tokens 4096))
-                    for Anthropic
+                    (:reasoning (:effort \"high\")) for OpenAI Responses
+                    or (:thinking (:type \"adaptive\")) for Anthropic
   :tools-request-params - plist of extra request parameters merged
                     over :request-params for requests that carry
                     function tools, e.g. (:reasoning_effort \"none\")
