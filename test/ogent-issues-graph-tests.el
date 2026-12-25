@@ -318,25 +318,21 @@
         (should (string-match-p "\\[in_progress\\]" content))))))
 
 (ert-deftest ogent-issues-graph-test-insert-tree-max-depth ()
-  "Test that max depth is respected."
-  ;; Test that the max-depth variable is defined and affects rendering
-  ;; Note: The actual max-depth check uses cl-return-from which only works
-  ;; within its dynamic extent, so we test the variable's effect indirectly
-  (let ((ogent-issues-graph-max-depth 1))
-    (should (= 1 ogent-issues-graph-max-depth)))
-  ;; With default max-depth, deep chains should render
-  (let ((graph (ogent-issues-graph-build ogent-issues-graph-test--simple-issues))
-        (ogent-issues-graph-max-depth 10))
-    (with-temp-buffer
-      (ogent-issues-graph--insert-tree
-       graph "a" 0 ""
-       (make-hash-table :test 'equal)
-       t nil nil)
-      (let ((content (buffer-string)))
-        ;; All three nodes should be present with default depth
-        (should (string-match-p "\\ba\\b" content))
-        (should (string-match-p "\\bb\\b" content))
-        (should (string-match-p "\\bc\\b" content))))))
+  "Issues beyond the depth limit are replaced by a marker."
+  (let ((graph (ogent-issues-graph-build ogent-issues-graph-test--simple-issues)))
+    (cl-flet ((tree (max-depth)
+                (let ((ogent-issues-graph-max-depth max-depth))
+                  (with-temp-buffer
+                    (ogent-issues-graph--insert-tree
+                     graph "a" 0 "" (make-hash-table :test 'equal) t nil nil)
+                    (buffer-string)))))
+      (let ((full (tree 10))
+            (cut (tree 2)))
+        (should (string-match-p "\\bc\\b" full))
+        (should-not (string-match-p "max depth" full))
+        (should (string-match-p "\\bb\\b" cut))
+        (should-not (string-match-p "\\bc\\b" cut))
+        (should (string-match-p "\\.\\.\\. (max depth)" cut))))))
 
 (ert-deftest ogent-issues-graph-test-insert-tree-visited-tracking ()
   "Test that visited nodes are not re-expanded."
