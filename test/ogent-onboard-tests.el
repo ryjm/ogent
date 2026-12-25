@@ -224,13 +224,17 @@
       (should-not (plist-get (ogent-models-get "gpt-5.5-pro") :stream?)))))
 
 (ert-deftest ogent-onboard-set-default-model ()
-  "Setting default model updates ogent-default-model."
+  "Keep the ogent id as a string and give gptel a model symbol."
   (let ((ogent-default-model nil)
         (gptel-model nil)
-        (gptel-backend nil))
-    (ogent-onboard--set-default-model "claude-sonnet-4-6")
-    (should (equal ogent-default-model "claude-sonnet-4-6"))
-    (should (equal gptel-model "claude-sonnet-4-6"))))
+        (gptel-backend nil)
+        (old (copy-tree (symbol-plist 'claude-sonnet-5-6))))
+    (unwind-protect
+        (progn
+          (ogent-onboard--set-default-model "claude-sonnet-5-6")
+          (should (equal ogent-default-model "claude-sonnet-5-6"))
+          (should (eq gptel-model 'claude-sonnet-5-6)))
+      (setplist 'claude-sonnet-5-6 old))))
 
 (ert-deftest ogent-onboard-set-default-model-updates-active-gptel ()
   "Setting a known default model also updates active gptel bindings."
@@ -242,7 +246,7 @@
         (gptel-backend 'old-backend))
     (ogent-onboard--set-default-model "fresh-model")
     (should (equal ogent-default-model "fresh-model"))
-    (should (equal gptel-model "fresh-model"))
+    (should (eq gptel-model 'fresh-model))
     (should (eq gptel-backend 'fresh-backend))))
 
 (ert-deftest ogent-onboard-create-backend-anthropic-placeholder ()

@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'ogent-offline-boot)
+(require 'gptel-context)
 (require 'ogent-edit-diff)
 (require 'ogent-edit-log)
 (require 'ogent-mcp)
@@ -168,6 +169,36 @@
          (fsm (ogent-gptel-request "Fixture prompt" :dry-run t)))
     (json-parse-string (gptel--json-encode (plist-get (gptel-fsm-info fsm) :data))
                        :object-type 'plist)))
+
+(ert-deftest ogent-offline-onboard-image-on-unlisted-model ()
+  "Send an image immediately after selecting a model unknown to gptel."
+  (let* ((image "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+         (coding-system-for-write 'no-conversion)
+         (file (make-temp-file "ogent-image-" nil ".gif" (base64-decode-string image)))
+         (gptel--known-backends nil)
+         (ogent-default-model nil))
+    (unwind-protect
+        (dolist (choice '((openai . gpt-6.1-terra) (anthropic . claude-sonnet-5-6)))
+          (let* ((symbol (cdr choice))
+                 (id (symbol-name symbol))
+                 (old (symbol-plist symbol))
+                 (provider (ogent-onboard--provider-with-id
+                            (car choice) ogent-onboard--built-in-providers))
+                 (gptel-backend (ogent-onboard--create-backend provider "offline"))
+                 (gptel-model nil)
+                 (gptel-use-context 'user)
+                 (gptel-context nil))
+            (unwind-protect
+                (progn
+                  (setplist symbol nil)
+                  (ogent-onboard--set-default-model id)
+                  (gptel-add-file file)
+                  (let* ((fsm (ogent-gptel-request "Describe the image" :dry-run t))
+                         (body (plist-get (gptel-fsm-info fsm) :data)))
+                    (should (equal (plist-get body :model) id))
+                    (should (string-search image (gptel--json-encode body)))))
+              (setplist symbol old))))
+      (delete-file file))))
 
 (ert-deftest ogent-offline-openai-family-and-wire ()
   "Resolve the exact Responses object and preserve the selected wire model."

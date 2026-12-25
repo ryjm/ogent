@@ -209,13 +209,16 @@ accessor must return nil rather than any fabricated default."
     (unwind-protect
         (progn
           (put sym :capabilities '(media))
+          (put sym :mime-types '("image/png" "application/pdf"))
           (ogent-models-apply-gptel-props
            '(:id "ogent-test-model-caps"
                  :backend gptel-anthropic
-                 :capabilities (cache)))
+                 :capabilities (cache)
+                 :mime-types ("image/jpeg" "image/png")))
           (should (memq 'cache (get sym :capabilities)))
-          (should (memq 'media (get sym :capabilities))))
-      (put sym :capabilities nil))))
+          (should (memq 'media (get sym :capabilities)))
+          (should (equal (get sym :mime-types) '("image/png" "application/pdf"))))
+      (setplist sym nil))))
 
 (ert-deftest ogent-models-apply-gptel-props-noop-without-keys ()
   "Entries without the optional keys leave the symbol plist untouched."
@@ -262,10 +265,7 @@ accessor must return nil rather than any fabricated default."
       (setplist 'gpt-5 old-prototype-plist))))
 
 (ert-deftest ogent-models-shipped-openai-entries-keep-tools-on-stale-gptel ()
-  "Every shipped OpenAI entry stays tool-capable when gptel predates it.
-An id without a built-in gptel prototype inherits no capabilities, and
-gptel then silently drops tools from the request.  Such an entry must
-declare `tool-use' itself."
+  "Require explicit tool support for OpenAI ids without a prototype."
   (dolist (entry ogent-model-registry)
     (when (eq (plist-get entry :backend) 'gptel-openai)
       (should (or (ogent-gptel--prototype-model (plist-get entry :id))

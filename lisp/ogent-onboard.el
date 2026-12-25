@@ -436,9 +436,8 @@ MODEL-ID is accepted for future use but not currently verified."
   (when-let* ((model-id)
               (model (ogent-models-get model-id))
               (backend (ogent-gptel-resolve-backend model)))
-    (setq gptel-model model-id)
-    (when backend
-      (setq gptel-backend backend)))
+    (setq gptel-model (ogent-models-apply-gptel-props model)
+          gptel-backend backend))
   (message "Set %s as default model" model-id))
 
 ;;; Optional features
