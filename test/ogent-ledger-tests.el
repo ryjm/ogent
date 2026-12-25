@@ -65,6 +65,36 @@
       (should (equal (plist-get sanitized :marker)
                      (list :marker 2 :buffer (buffer-name)))))))
 
+(ert-deftest ogent-ledger-events-read-back-from-their-block ()
+  "Any event stays in one Org block and reads back as it was recorded."
+  (let* ((dir (ogent-test--provision-store-directory 'ledger))
+         (file (expand-file-name "ledger.org" dir))
+         (ogent-ledger-enabled t)
+         (ogent-ledger-file file)
+         (print-length 2)
+         (print-level 2)
+         (event (ogent-ledger-record
+                 'tool-start
+                 (list :command "cat <<E\n* heading\n#+end_src\nE"
+                       :pairs '((a . 1) (b "x" . 2))
+                       :deep '(1 (2 (3 (4))))
+                       :styled (propertize "text" 'face 'bold)))))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (org-mode)
+      (let ((blocks (org-element-map (org-element-parse-buffer) 'src-block
+                      (lambda (block) (org-element-property :value block)))))
+        (should (= (length blocks) 1))
+        (should (equal (read (car blocks)) event))))))
+
+(ert-deftest ogent-ledger-hash/ignores-presentation ()
+  "Text properties and printer settings do not change a hash."
+  (let ((hash (ogent-ledger-hash '("text" (1 (2 (3)))))))
+    (let ((print-length 1) (print-level 1) (print-escape-newlines t))
+      (should (equal (ogent-ledger-hash
+                      (list (propertize "text" 'face 'bold) '(1 (2 (3)))))
+                     hash)))))
+
 (ert-deftest ogent-ledger-live-executor-records-tool-events ()
   "The live tool executor writes start and finish events when enabled."
   (let* ((dir (ogent-test--provision-store-directory 'ledger))
