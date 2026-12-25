@@ -1105,5 +1105,22 @@
       (should (string-search "(lines 2-2)"
                              (ogent-context--format-source-context source))))))
 
+(ert-deftest ogent-context-pinned-file-limit-counts-characters ()
+  "Multibyte files are cut at whole characters, and the cut is announced."
+  (let ((file (make-temp-file "ogent-pin"))
+        (ogent-context-max-item-chars 100))
+    (unwind-protect
+        (cl-flet ((content (count)
+                    (let ((coding-system-for-write 'utf-8-unix))
+                      (with-temp-file file (insert (make-string count ?語))))
+                    (ogent-context--file-content file)))
+          (should (equal (content 100) (make-string 100 ?語)))
+          (dolist (count '(101 134 1000))
+            (let ((text (content count)))
+              (should (string-prefix-p (concat (make-string 100 ?語) "\n\n[ogent: truncated")
+                                       text))
+              (should (json-serialize text)))))
+      (delete-file file))))
+
 (provide 'ogent-context-tests)
 ;;; ogent-context-tests.el ends here

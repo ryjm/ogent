@@ -249,18 +249,20 @@ Otherwise, pin the buffer."
   "Return the number of valid pinned items."
   (length (ogent-pinned-items-valid)))
 
-(defun ogent-context--truncate-content (content label &optional total-length)
-  "Return CONTENT capped for LABEL and TOTAL-LENGTH.
-Use `ogent-context-max-item-chars' as the limit."
-  (let ((limit ogent-context-max-item-chars)
-        (size (or total-length (length content))))
+(defun ogent-context--truncate-content (content label &optional original-size)
+  "Return CONTENT capped for LABEL.
+Use `ogent-context-max-item-chars' as the limit.  ORIGINAL-SIZE describes
+the full size when CONTENT is only its beginning."
+  (let ((limit ogent-context-max-item-chars))
     (if (and (integerp limit)
              (> limit 0)
              (> (length content) limit))
         (concat
          (substring content 0 limit)
-         (format "\n\n[ogent: truncated %s; original %d chars, showing first %d]"
-                 label size limit))
+         (format "\n\n[ogent: truncated %s; original %s, showing first %d]"
+                 label
+                 (or original-size (format "%d chars" (length content)))
+                 limit))
       content)))
 
 (defun ogent-context--binary-file-p (path)
@@ -276,17 +278,19 @@ Use `ogent-context-max-item-chars' as the limit."
    ((ogent-context--binary-file-p path)
     (format "[ogent: binary file omitted: %s]" path))
    (t
-    (let* ((attrs (file-attributes path))
-           (size (file-attribute-size attrs))
-           (limit (and (integerp ogent-context-max-item-chars)
-                       (> ogent-context-max-item-chars 0)
-                       (1+ ogent-context-max-item-chars))))
+    (let ((size (file-attribute-size (file-attributes path)))
+          ;; The limit counts characters, which take up to four bytes each.
+          ;; Read one character more than it, so that truncation is noticed
+          ;; and also drops a character cut in half at the end of the read.
+          (bytes (and (integerp ogent-context-max-item-chars)
+                      (> ogent-context-max-item-chars 0)
+                      (* 4 (1+ ogent-context-max-item-chars)))))
       (with-temp-buffer
-        (insert-file-contents path nil 0 limit)
+        (insert-file-contents path nil 0 bytes)
         (ogent-context--truncate-content
          (buffer-string)
          (format "file %s" path)
-         size))))))
+         (and bytes (> size bytes) (format "%d bytes" size))))))))
 
 (defun ogent-pinned-item-content (item)
   "Get the content string for pinned ITEM."
