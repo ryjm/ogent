@@ -1067,5 +1067,43 @@
       (should (stringp annotation))
       (should (string= annotation "")))))
 
+(ert-deftest ogent-context-build-ignores-narrowing ()
+  "Narrowing to the subtree or its body does not change the context."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Parent\nabove\n** Child\nbody @other\n* Other\nelsewhere\n")
+    (search-backward "body")
+    (let* ((prompt (lambda ()
+                     (ogent-context-render-prompt
+                      "ask" (ogent-context-build-with-source (current-buffer)))))
+           (whole (funcall prompt)))
+      (should (string-search "Org Ancestors" whole))
+      (org-narrow-to-subtree)
+      (should (equal (funcall prompt) whole))
+      (narrow-to-region (point) (line-end-position))
+      (should (equal (funcall prompt) whole)))))
+
+(ert-deftest ogent-context-pinned-region-survives-narrowing ()
+  "A pinned region stays readable, and labeled by its own buffer's lines."
+  (with-temp-buffer
+    (insert "one\ntwo\nthree\n")
+    (let ((ogent-pinned-context nil)
+          (source (current-buffer)))
+      (narrow-to-region (point-min) (+ 3 (point-min)))
+      (with-temp-buffer
+        (ogent-pin-region 5 8 source))
+      (let ((item (car ogent-pinned-context)))
+        (should (equal (ogent-pinned-item-content item) "two"))
+        (should (string-suffix-p ":2-2" (ogent-pinned-item-label item)))))))
+
+(ert-deftest ogent-context-source-lines-outside-narrowing ()
+  "Rendering a stored source region returns after the source is narrowed."
+  (with-temp-buffer
+    (insert "one\ntwo\nthree\n")
+    (let ((source (ogent-context--build-source-context (current-buffer) 5 8)))
+      (narrow-to-region (point-min) (+ 3 (point-min)))
+      (should (string-search "(lines 2-2)"
+                             (ogent-context--format-source-context source))))))
+
 (provide 'ogent-context-tests)
 ;;; ogent-context-tests.el ends here

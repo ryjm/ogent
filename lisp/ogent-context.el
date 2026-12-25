@@ -94,10 +94,12 @@ list when building context payloads.")
   (pcase type
     ('file (file-name-nondirectory path))
     ('buffer (buffer-name buffer))
-    ('region (format "%s:%d-%d"
-                     (buffer-name buffer)
-                     (line-number-at-pos start)
-                     (line-number-at-pos end)))))
+    ('region (with-current-buffer buffer
+               (org-with-wide-buffer
+                (format "%s:%d-%d"
+                        (buffer-name)
+                        (line-number-at-pos start)
+                        (line-number-at-pos end)))))))
 
 ;;;###autoload
 (defun ogent-pin-file (path)
@@ -309,7 +311,7 @@ Use `ogent-context-max-item-chars' as the limit."
                   (marker-position start) (marker-position end))
          (with-current-buffer buf
            (ogent-context--truncate-content
-            (buffer-substring-no-properties start end)
+            (org-with-wide-buffer (buffer-substring-no-properties start end))
             (format "region %s" (buffer-name buf)))))))))
 
 (defun ogent-pinned-items-valid ()
@@ -375,8 +377,10 @@ If REGION-START and REGION-END are provided, include the selected region."
   "Return the line number for POSITION in SOURCE-CTX's buffer."
   (let ((buffer (ogent-source-context-buffer source-ctx)))
     (if (buffer-live-p buffer)
+        ;; Widen instead of passing ABSOLUTE to `line-number-at-pos', which
+        ;; never returns for a position outside the narrowed region.
         (with-current-buffer buffer
-          (line-number-at-pos position t))
+          (org-with-wide-buffer (line-number-at-pos position)))
       0)))
 
 (defun ogent-context--format-source-context (source-ctx)
@@ -746,9 +750,9 @@ If REGION-START and REGION-END are provided, include the selected region."
 (defun ogent-context--element-properties (element buffer)
   "Return an alist of properties for ELEMENT inside BUFFER."
   (with-current-buffer buffer
-    (save-excursion
-      (goto-char (org-element-property :begin element))
-      (org-entry-properties nil 'standard))))
+    (org-with-wide-buffer
+     (goto-char (org-element-property :begin element))
+     (org-entry-properties nil 'standard))))
 
 (defun ogent-context--node-from-element (element buffer)
   "Build an `ogent-context-node' from ELEMENT within BUFFER."
@@ -760,8 +764,9 @@ If REGION-START and REGION-END are provided, include the selected region."
          (contents-end (org-element-property :contents-end element))
          (content (when (and contents-start contents-end)
                     (with-current-buffer buffer
-                      (buffer-substring-no-properties
-                       contents-start contents-end))))
+                      (org-with-wide-buffer
+                       (buffer-substring-no-properties
+                        contents-start contents-end)))))
          (properties (ogent-context--element-properties element buffer))
          (id (or (cdr (assoc "OGENT_ID" properties))
                  (cdr (assoc "ID" properties))
@@ -922,13 +927,14 @@ All handles will be included in future context builds."
 ;;;###autoload
 (defun ogent-context-build (&optional point)
   "Build a structured context payload for the subtree at POINT.
-Returns a plist containing :root, :ancestors, :handles, and :dependencies."
+Returns a plist containing :root, :ancestors, :handles, and :dependencies.
+Ancestors are included even when the buffer is narrowed to the subtree."
   (ogent-context--ensure-org)
   (let* ((origin (or point (point)))
-         (element (save-excursion
-                    (goto-char origin)
-                    (org-back-to-heading t)
-                    (org-element-at-point)))
+         (element (org-with-wide-buffer
+                   (goto-char origin)
+                   (org-back-to-heading t)
+                   (org-element-at-point)))
          (node (ogent-context--node-from-element element (current-buffer)))
          (ancestors (mapcar (lambda (el)
                               (ogent-context--node-from-element el (current-buffer)))
