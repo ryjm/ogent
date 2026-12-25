@@ -271,7 +271,7 @@ choices in already-running Emacs sessions."
                           models))
          (choice (completing-read "Select default model: "
                                   (mapcar #'car choices)
-                                  nil t)))
+                                  nil t nil nil (caar choices))))
     (cdr (assoc choice choices))))
 
 ;;; API key configuration

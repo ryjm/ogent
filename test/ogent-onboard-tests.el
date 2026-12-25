@@ -139,9 +139,9 @@
                                       :description "Stale"))))
         (captured-choices nil))
     (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt choices &rest _)
+               (lambda (_prompt choices _pred _match _initial _history default)
                  (setq captured-choices choices)
-                 (car choices))))
+                 default)))
       (let ((model (ogent-onboard--select-model provider)))
         (should (equal (plist-get model :id) "gpt-6.2-sol"))
         (should (seq-some (lambda (choice)
@@ -332,11 +332,10 @@
 
 (ert-deftest ogent-onboard-select-model-interactive ()
   "Test model selection with simulated input."
-  (ogent-test-with-input "claude-sonnet-4-6 RET"
+  (ogent-test-with-input "claude-sonnet-5-6 TAB RET"
     (let* ((provider (car ogent-onboard-providers))
            (model (ogent-onboard--select-model provider)))
-      (should model)
-      (should (string-prefix-p "claude-sonnet-4-6" (plist-get model :id))))))
+      (should (equal "claude-sonnet-5-6" (plist-get model :id))))))
 
 ;;; Auth-source Integration Tests
 
