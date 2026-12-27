@@ -8,6 +8,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'org)
+(require 'org-src)
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
@@ -16,6 +17,7 @@
 (require 'ogent-armory-conversations)
 (require 'ogent-armory-runner)
 (require 'ogent-armory-schedule)
+(require 'ogent-file)
 (require 'ogent-ui-layout)
 (require 'ogent-ui-section)
 
@@ -156,7 +158,7 @@
     (format "%s" value)))
 
 (defun ogent-armory-actions--canonical (action)
-  "Return ACTION with canonical keys."
+  "Return only proposal fields from ACTION and require fresh approval."
   (let* ((type (ogent-armory-actions--type
                 (ogent-armory-actions--value action :type 'type "type")))
          (target (ogent-armory-actions--string-value
@@ -182,9 +184,7 @@
           :prompt prompt
           :cron cron
           :datetime datetime
-          :status (or (ogent-armory-actions--string-value
-                       action :status 'status "status")
-                      "pending")
+          :status "pending"
           :provider (ogent-armory-actions--string-value
                      action :provider 'provider "provider")
           :adapter (ogent-armory-actions--string-value
@@ -264,7 +264,7 @@
     actions))
 
 (defun ogent-armory-actions-dedupe (actions)
-  "Return ACTIONS with duplicate proposals removed."
+  "Return the first proposal for each action id in ACTIONS."
   (let ((seen (make-hash-table :test 'equal))
         deduped)
     (dolist (action actions)
@@ -353,17 +353,17 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
          (setq record (plist-put record :errors (nreverse errors)))
          (setq record (plist-put record :warnings (nreverse warnings)))
          (setq record (plist-put record :valid (null errors)))
-         (unless (plist-get record :status)
-           (setq record (plist-put record :status "pending")))
          record))
-     (ogent-armory-actions-dedupe actions))))
+     (ogent-armory-actions-dedupe
+      (mapcar #'ogent-armory-actions--canonical actions)))))
 
 (defun ogent-armory-actions--format-action (action)
   "Return ACTION as an Org heading."
   (concat
    (format "* %s %s\n"
            (upcase (or (plist-get action :status) "pending"))
-           (or (plist-get action :title) (plist-get action :id)))
+           (ogent-armory--property-value
+            (or (plist-get action :title) (plist-get action :id))))
    (ogent-armory--format-properties
     `(("OGENT_ACTION" . t)
       ("OGENT_ACTION_ID" . ,(plist-get action :id))
@@ -384,28 +384,14 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
       ("OGENT_WARNINGS" . ,(plist-get action :warnings))
       ("OGENT_DISPATCHED_ID" . ,(plist-get action :dispatched-id))))
    "\n"
-   (string-trim (or (plist-get action :prompt) ""))
+   (org-escape-code-in-string (string-trim (or (plist-get action :prompt) "")))
    "\n\n"))
-
-(defun ogent-armory-actions-store (directory conversation-id actions)
-  "Store ACTIONS under CONVERSATION-ID in DIRECTORY."
-  (let ((file (ogent-armory-actions-file directory conversation-id)))
-    (ogent-armory--write-file
-     file
-     (concat
-      (format "#+title: Actions for %s\n\n" conversation-id)
-      (mapconcat #'ogent-armory-actions--format-action actions "")))
-    (ogent-armory-conversation-update-properties
-     directory conversation-id
-     `(("OGENT_ACTIONS_PROPOSED_AT" .
-        ,(ogent-armory-actions--iso-now))))
-    file))
 
 (defun ogent-armory-actions-read (directory conversation-id)
   "Read action proposals under CONVERSATION-ID in DIRECTORY."
   (let ((file (ogent-armory-actions-file directory conversation-id))
         actions)
-    (when (file-readable-p file)
+    (when (file-exists-p file)
       (with-temp-buffer
         (insert-file-contents file)
         (ogent-armory--org-mode)
@@ -443,14 +429,68 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
                                (org-entry-get nil "OGENT_WARNINGS"))
                     :dispatched-id (ogent-armory--blank-to-nil
                                     (org-entry-get nil "OGENT_DISPATCHED_ID"))
-                    :prompt (ogent-armory--heading-body))
+                    :prompt (org-unescape-code-in-string (ogent-armory--heading-body)))
               actions))))
         (nreverse actions)))))
+
+(defun ogent-armory-actions--claimed-p (action)
+  "Return non-nil if ACTION has already entered dispatch."
+  (or (plist-get action :dispatched-id)
+      (member (plist-get action :status)
+              '("claimed" "launching" "launched" "dispatched" "failed"))))
+
+(defun ogent-armory-actions--update (root conversation-id transform)
+  "Apply TRANSFORM to the latest actions for CONVERSATION-ID under ROOT.
+Retry brief lock contention and release the lock before launching a tool.
+Return the existing list from TRANSFORM to skip writing."
+  (let ((file (ogent-armory-actions-file root conversation-id)))
+    (ogent-file-call-with-lock
+     file
+     (lambda ()
+       (let* ((current (ogent-armory-actions-read root conversation-id))
+              (updated (funcall transform current)))
+         (unless (eq current updated)
+           (ogent-armory-conversations--write-atomically
+            file
+            (concat (format "#+title: Actions for %s\n\n" conversation-id)
+                    (mapconcat #'ogent-armory-actions--format-action
+                               updated "")))))))))
+
+(defun ogent-armory-actions--proposal-key (action)
+  "Return the identifying fields of ACTION independent of its supplied id."
+  (list (plist-get action :type)
+        (plist-get action :target-agent)
+        (plist-get action :title)
+        (string-trim (or (plist-get action :prompt) ""))
+        (ogent-armory--blank-to-nil (plist-get action :cron))
+        (ogent-armory--blank-to-nil (plist-get action :datetime))))
+
+(defun ogent-armory-actions-store (directory conversation-id actions)
+  "Store ACTIONS under CONVERSATION-ID in DIRECTORY, preserving claims."
+  (ogent-armory-actions--update
+   directory conversation-id
+   (lambda (current)
+     ;; A lead can repeat the same proposal under a different explicit id.
+     (let ((claimed (seq-filter #'ogent-armory-actions--claimed-p current))
+           (keys (make-hash-table :test 'equal)))
+       (dolist (claim claimed)
+         (puthash (ogent-armory-actions--proposal-key claim) t keys))
+       (ogent-armory-actions-dedupe
+        (append
+         claimed
+         (seq-remove
+          (lambda (action)
+            (gethash (ogent-armory-actions--proposal-key action) keys))
+          actions))))))
+  (ogent-armory-conversation-update-properties
+   directory conversation-id
+   `(("OGENT_ACTIONS_PROPOSED_AT" . ,(ogent-armory-actions--iso-now))))
+  (ogent-armory-actions-file directory conversation-id))
 
 (defun ogent-armory-actions--set-status (actions status)
   "Return ACTIONS with STATUS."
   (mapcar (lambda (action)
-            (if (equal (plist-get action :status) "dispatched")
+            (if (ogent-armory-actions--claimed-p action)
                 action
               (plist-put (copy-sequence action) :status status)))
           actions))
@@ -459,7 +499,7 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
   "Return valid ACTIONS marked approved, preserving dispatched actions."
   (mapcar (lambda (action)
             (if (and (plist-get action :valid)
-                     (not (equal (plist-get action :status) "dispatched")))
+                     (not (ogent-armory-actions--claimed-p action)))
                 (plist-put (copy-sequence action) :status "approved")
               action))
           actions))
@@ -474,12 +514,13 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
     (intern (format "%s" value))))
 
 (defun ogent-armory-actions--launch (root conversation-id action triggering-agent)
-  "Dispatch launch ACTION under ROOT from CONVERSATION-ID."
+  "Launch ACTION for TRIGGERING-AGENT under ROOT from CONVERSATION-ID."
   (let* ((runtime-mode (ogent-armory-actions--runtime-symbol
                         (plist-get action :runtime-mode)))
          (plan (ogent-armory-runner-plan
                 root
                 (plist-get action :target-agent)
+                :conversation-id (plist-get action :dispatched-id)
                 :instruction (plist-get action :prompt)
                 :turn-content (plist-get action :prompt)
                 :conversation-title (plist-get action :title)
@@ -492,10 +533,7 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
                 :parent-task conversation-id
                 :triggering-agent triggering-agent
                 :spawn-depth 1)))
-    (ogent-armory-runner-start plan)
-    (plist-put (copy-sequence action)
-               :dispatched-id
-               (plist-get plan :conversation-id))))
+    (ogent-armory-runner-start plan)))
 
 (defun ogent-armory-actions--job-id (title)
   "Return a job id for TITLE."
@@ -503,27 +541,21 @@ TRIGGERING-AGENT supplies runtime inheritance and self-launch checks."
 
 (defun ogent-armory-actions--schedule-job (root conversation-id action)
   "Create a job from ACTION under ROOT and CONVERSATION-ID."
-  (let* ((agent (plist-get action :target-agent))
-         (job-id (ogent-armory-actions--job-id
-                  (or (plist-get action :title) "job")))
-         (_file (ogent-armory-write-job
-                 root agent
-                 (list :id job-id
-                       :name (plist-get action :title)
-                       :cron (plist-get action :cron)
-                       :enabled t
-                       :provider (plist-get action :provider)
-                       :model (plist-get action :model)
-                       :owner-task conversation-id)
-                 (plist-get action :prompt))))
-    (plist-put (copy-sequence action) :dispatched-id job-id)))
+  (ogent-armory-write-job
+   root (plist-get action :target-agent)
+   (list :id (plist-get action :dispatched-id)
+         :name (plist-get action :title)
+         :cron (plist-get action :cron)
+         :enabled t
+         :provider (plist-get action :provider)
+         :model (plist-get action :model)
+         :owner-task conversation-id)
+   (plist-get action :prompt)))
 
 (defun ogent-armory-actions--schedule-task (root conversation-id action triggering-agent)
   "Create a scheduled conversation from ACTION under ROOT for CONVERSATION-ID.
 TRIGGERING-AGENT is the dispatching agent."
-  (let* ((id (format "%s-%s"
-                     (format-time-string "%Y%m%dT%H%M%S")
-                     (substring (plist-get action :id) 0 8)))
+  (let* ((id (plist-get action :dispatched-id))
          (target (plist-get action :target-agent))
          (datetime (plist-get action :datetime))
          (schedule-key (ogent-armory-schedule-key
@@ -548,37 +580,65 @@ TRIGGERING-AGENT is the dispatching agent."
                        :spawn-depth 1))))
     (ogent-armory-conversation-append-turn
      root id "user" (plist-get action :prompt)
-     :ts (ogent-armory-actions--iso-now))
-    (plist-put (copy-sequence action) :dispatched-id id)))
+     :ts (ogent-armory-actions--iso-now))))
+
+(defun ogent-armory-actions--transition (root conversation-id action status)
+  "Move ACTION to STATUS under ROOT and CONVERSATION-ID if still current.
+Return the persisted action, or nil if another dispatch took it first."
+  (let (updated)
+    (ogent-armory-actions--update
+     root conversation-id
+     (lambda (current)
+       (let ((stored (cl-find (plist-get action :id) current
+                              :key (lambda (item) (plist-get item :id))
+                              :test #'equal)))
+         (if (not (and stored (plist-get stored :valid)
+                       (equal (plist-get stored :status) (plist-get action :status))
+                       (equal (plist-get stored :dispatched-id)
+                              (plist-get action :dispatched-id))))
+             current
+           (setq updated (copy-sequence stored))
+           (setf (plist-get updated :status) status)
+           (when (equal status "launching")
+             (setf (plist-get updated :dispatched-id)
+                   (if (eq (plist-get stored :type) 'schedule-job)
+                       (ogent-armory-actions--job-id (plist-get stored :title))
+                     (ogent-armory-runner--conversation-id))))
+           (cl-substitute updated stored current :test #'eq)))))
+    updated))
 
 (cl-defun ogent-armory-actions-dispatch
     (directory conversation-id actions &key triggering-agent)
-  "Dispatch approved ACTIONS under DIRECTORY for CONVERSATION-ID."
+  "Dispatch approved ACTIONS under DIRECTORY for CONVERSATION-ID.
+Use TRIGGERING-AGENT or the conversation agent as the source."
   (let* ((root (ogent-armory--directory directory))
          (conversation (ogent-armory-conversation-read root conversation-id))
-         (triggering-agent (or triggering-agent
-                               (plist-get conversation :agent)))
-         dispatched)
+         (source (or triggering-agent (plist-get conversation :agent))))
+    ;; Direct callers may pass a newly approved batch without storing it first.
+    (ogent-armory-actions--update root conversation-id
+                                  (lambda (current) (or current actions)))
     (dolist (action actions)
-      (if (and (plist-get action :valid)
-               (equal (plist-get action :status) "approved"))
-          (let ((updated
-                 (pcase (plist-get action :type)
-                   ('launch-task
-                    (ogent-armory-actions--launch
-                     root conversation-id action triggering-agent))
-                   ('schedule-job
-                    (ogent-armory-actions--schedule-job
-                     root conversation-id action))
-                   ('schedule-task
-                    (ogent-armory-actions--schedule-task
-                     root conversation-id action triggering-agent))
-                   (_ action))))
-            (push (plist-put updated :status "dispatched") dispatched))
-        (push action dispatched)))
-    (setq dispatched (nreverse dispatched))
-    (ogent-armory-actions-store root conversation-id dispatched)
-    dispatched))
+      (when-let* (((plist-get action :valid))
+                  ((equal (plist-get action :status) "approved"))
+                  ((not (ogent-armory-actions--claimed-p action)))
+                  (claim (ogent-armory-actions--transition
+                          root conversation-id action "launching")))
+        (condition-case err
+            (pcase (plist-get claim :type)
+              ('launch-task
+               (ogent-armory-actions--launch root conversation-id claim source))
+              ('schedule-job
+               (ogent-armory-actions--schedule-job root conversation-id claim))
+              ('schedule-task
+               (ogent-armory-actions--schedule-task root conversation-id claim source))
+              (_ (user-error "Unsupported Armory action: %s" (plist-get claim :type))))
+          (error
+           (ignore-errors
+             (ogent-armory-actions--transition
+              root conversation-id claim "failed"))
+           (signal (car err) (cdr err))))
+        (ogent-armory-actions--transition root conversation-id claim "dispatched")))
+    (ogent-armory-actions-read root conversation-id)))
 
 (defun ogent-armory-actions--entries ()
   "Return tabulated action entries for the current buffer."
@@ -673,8 +733,8 @@ TRIGGERING-AGENT is the dispatching agent."
                    ogent-armory-actions--conversation-id))
          (selected (seq-find (lambda (action) (equal (plist-get action :id) id)) actions))
          (_guard (progn
-                   (when (equal (plist-get selected :status) "dispatched")
-                     (user-error "This proposal has already been dispatched"))
+                   (when (ogent-armory-actions--claimed-p selected)
+                     (user-error "This proposal has already entered dispatch"))
                    (when (equal status "approved")
                      (unless (plist-get selected :valid)
                        (user-error "Invalid proposal; press RET to review its errors")))))
@@ -727,13 +787,14 @@ TRIGGERING-AGENT is the dispatching agent."
 (defun ogent-armory-actions-dispatch-buffer ()
   "Dispatch approved actions in this buffer."
   (interactive)
-  (ogent-armory-actions-dispatch
-   ogent-armory-actions--root
-   ogent-armory-actions--conversation-id
-   (ogent-armory-actions-read
-    ogent-armory-actions--root
-    ogent-armory-actions--conversation-id))
-  (ogent-armory-actions-refresh))
+  (unwind-protect
+      (ogent-armory-actions-dispatch
+       ogent-armory-actions--root
+       ogent-armory-actions--conversation-id
+       (ogent-armory-actions-read
+        ogent-armory-actions--root
+        ogent-armory-actions--conversation-id))
+    (ogent-armory-actions-refresh)))
 
 (defun ogent-armory-actions--evil-local-keys ()
   "Install local Evil keys for Armory actions."

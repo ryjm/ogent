@@ -9,6 +9,7 @@
 (require 'ogent-models)
 (require 'ogent-ui-toolcalls)
 (require 'inline-diff)
+(defvar ogent-tool-request-active-function)
 
 (defun ogent-ui-toolcalls-tests--break-ledger-file (file)
   "Make original ledger FILE unwritable and return its retained start copy."

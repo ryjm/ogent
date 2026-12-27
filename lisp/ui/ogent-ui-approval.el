@@ -9,6 +9,17 @@
 (require 'org)
 (require 'ogent-ui-layout)
 
+(defvar ogent-tool-request-active-function nil
+  "Hold the active request predicate, or nil for standalone tool calls.")
+
+(define-error 'ogent-tool-request-cancelled "Tool request cancelled")
+
+(defun ogent-ui-approval-check-active ()
+  "Signal cancellation if the current tool request is no longer active."
+  (when (and ogent-tool-request-active-function
+             (not (funcall ogent-tool-request-active-function)))
+    (signal 'ogent-tool-request-cancelled nil)))
+
 (defun ogent-ui-approval-read (tool-name preview allow-pattern)
   "Read an approval choice for TOOL-NAME with PREVIEW and ALLOW-PATTERN.
 Return a choice character.  Restore the original windows on decision or quit."
@@ -34,9 +45,11 @@ Return a choice character.  Restore the original windows on decision or quit."
           (switch-to-buffer buffer)
           (let (choice)
             (while (not (memq choice '(?y ?n ?a ?e)))
+              (ogent-ui-approval-check-active)
               (setq choice (read-char-choice
                             "Allow tool? y yes, n no, a always, e never; v/b scroll: "
                             '(?y ?n ?a ?e ?v ?b)))
+              (ogent-ui-approval-check-active)
               (pcase choice
                 (?v (ignore-errors (scroll-up-command)))
                 (?b (ignore-errors (scroll-down-command)))))

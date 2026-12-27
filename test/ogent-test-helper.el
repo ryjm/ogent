@@ -5,6 +5,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'ert)
 (require 'subr-x)
 (require 'org)
@@ -316,6 +317,31 @@ logged and recorded in `ogent-test--store-provision-log'."
     (push dir ogent-test--store-provision-log)
     (message "ogent-test: provisioned %s store at %s (retained)" kind dir)
     (file-name-as-directory dir)))
+
+(defun ogent-test--check-interrupted-write (file operation)
+  "Interrupt OPERATION during a write and check that FILE survives intact."
+  (let* ((target (file-truename file))
+         (dir (file-name-directory target))
+         (entries (directory-files dir))
+         (original (with-temp-buffer
+                     (insert-file-contents-literally target)
+                     (buffer-string)))
+         (write (symbol-function 'write-region))
+         partial modes)
+    (cl-letf (((symbol-function 'write-region)
+               (lambda (_start _end path &rest _)
+                 (setq partial path)
+                 (funcall write "partial" nil path nil 'silent)
+                 (setq modes (file-modes path))
+                 (signal 'file-error '("Interrupted write")))))
+      (funcall operation))
+    (should (equal (file-name-directory partial) dir))
+    (should (= 0 (logand modes #o077)))
+    (should-not (file-exists-p partial))
+    (should (equal (directory-files dir) entries))
+    (should (equal original (with-temp-buffer
+                              (insert-file-contents-literally target)
+                              (buffer-string))))))
 
 (defun ogent-test--call-with-real-store (kind thunk)
   "Call THUNK with an ephemeral KIND store enabled.

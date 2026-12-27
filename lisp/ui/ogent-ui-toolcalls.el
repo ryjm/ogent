@@ -24,6 +24,7 @@
 (defvar ogent-zen-mode)
 (defvar ogent-zen-tool-calls-inline)
 (defvar ogent-tools-project-root)
+(defvar ogent-tool-request-active-function)
 
 ;; Zen out-of-band tool recording (decoupled: declare + fboundp, never required).
 (declare-function ogent-zen--tool-record-active-p "ogent-zen-tools" ())
@@ -47,29 +48,41 @@
 (declare-function gptel-tool-async "ext:gptel-request" t t)
 (declare-function gptel-tool-args "ext:gptel-request" t t)
 
+(defun ogent-ui--tool-request-guard (request)
+  "Return a predicate tied to the active generation of REQUEST."
+  (let ((id (ogent-ui-request-id request)))
+    (lambda ()
+      (and (or (null id) (eq request (gethash id ogent-ui--request-table)))
+           (buffer-live-p (ogent-ui-request-buffer request))
+           (not (ogent-ui-request-closed request))
+           (memq (ogent-ui-request-status request) '(nil wait type tool))))))
+
 (defun ogent-ui--complete-pending-tools (pending)
   "Execute PENDING tools through their registered gptel wrappers.
-Invoke each result callback once, including denied and failed calls.
-Return nil; gptel owns protocol injection and subsequent model rounds."
-  (dolist (call pending)
-    (let* ((tool (car call))
-           (args (cadr call))
-           (callback (nth 2 call))
-           (finished nil)
-           (complete (lambda (result)
-                       (unless finished
-                         (setq finished t)
-                         (funcall callback result)))))
-      (unless (functionp callback) (error "Missing gptel tool result callback"))
-      (condition-case err
-          (let ((values (mapcar
-                         (lambda (arg)
-                           (plist-get args (intern (concat ":" (plist-get arg :name)))))
-                         (gptel-tool-args tool))))
-            (if (gptel-tool-async tool)
-                (apply (gptel-tool-function tool) complete values)
-              (funcall complete (apply (gptel-tool-function tool) values))))
-        (error (funcall complete (concat "Tool error: " (error-message-string err))))))))
+Deliver denied and failed calls once while the request is active.
+Drop stale callbacks because they resume the original model request."
+  (let ((active (bound-and-true-p ogent-tool-request-active-function)))
+    (while (and pending (or (not active) (funcall active)))
+      (let* ((call (pop pending))
+             (tool (car call))
+             (args (cadr call))
+             (callback (nth 2 call))
+             (finished nil)
+             (complete (lambda (result)
+                         (unless finished
+                           (setq finished t)
+                           (when (or (not active) (funcall active))
+                             (funcall callback result))))))
+        (unless (functionp callback) (error "Missing gptel tool result callback"))
+        (condition-case err
+            (let ((values (mapcar
+                           (lambda (arg)
+                             (plist-get args (intern (concat ":" (plist-get arg :name)))))
+                           (gptel-tool-args tool))))
+              (if (gptel-tool-async tool)
+                  (apply (gptel-tool-function tool) complete values)
+                (funcall complete (apply (gptel-tool-function tool) values))))
+          (error (funcall complete (concat "Tool error: " (error-message-string err)))))))))
 
 (defun ogent-ui--async-tool-p (tool-name)
   "Return non-nil if TOOL-NAME supports async streaming execution.
@@ -159,7 +172,13 @@ Uses the :async-function and :async-callback-style from the tool spec."
                                         (ogent-tool-execution-ledger-warning err)))))
                     (funcall base-callback type data)))))
           (ogent-tool-execution-record-start tool-call effects ledger-context)
-          (apply async-func (append arg-values (list callback))))
+          (condition-case err
+              (progn
+                (ogent-ui-approval-check-active)
+                (apply async-func (append arg-values (list callback))))
+            ((error quit)
+             (funcall callback 'error (error-message-string err))
+             (signal (car err) (cdr err)))))
       ;; Fallback: no async function found. ogent-ui--execute-tool records
       ;; its own ledger events.
       (let ((result (ogent-ui--execute-tool tool-name tool-args)))
@@ -177,15 +196,14 @@ Results are displayed in the buffer."
         (workspace-root (plist-get (ogent-ui-request-context request)
                                    :workspace-root)))
     (with-current-buffer buffer
-      (let ((ogent-tools-project-root workspace-root)
+      (let ((ogent-tool-request-active-function (ogent-ui--tool-request-guard request))
+            (ogent-tools-project-root workspace-root)
             (default-directory (or workspace-root default-directory)))
         (save-excursion
           (goto-char (or (ogent-ui-request-response-pos request) (point-max)))
-          (dolist (tool-call tool-calls)
-            ;; Debug: log the raw tool-call structure
-            (when (bound-and-true-p ogent-ui-debug-stream-completion)
-              (message "[ogent-debug] tool-call raw: %S" tool-call))
-            (let* ((raw-tool-name (plist-get tool-call :name))
+          (while (and tool-calls (funcall ogent-tool-request-active-function))
+            (let* ((tool-call (pop tool-calls))
+                   (raw-tool-name (plist-get tool-call :name))
                    (tool-name (ogent-tool--name-string raw-tool-name))
                    ;; gptel normalizes to :args, but check
                    ;; :input/:arguments as fallback.
@@ -201,9 +219,12 @@ Results are displayed in the buffer."
                              (when-let ((spec (ogent-tool-spec-get
                                                (ogent-tool--name-symbol tool-name))))
                                (ogent-tool-contract-values spec tool-args))
-                             (ogent-tool-approval-check tool-name tool-args))
+                             (prog1 (ogent-tool-approval-check tool-name tool-args)
+                               (ogent-ui-approval-check-active)))
+                         (ogent-tool-request-cancelled 'cancelled)
                          (error (list 'invalid (error-message-string err))))))
                   (pcase approval
+                    ('cancelled (setq tool-calls nil))
                     (`(invalid ,detail)
                      (ogent-ui--insert-tool-block tool-name tool-args
                                                   (concat "Tool error: " detail)))
@@ -230,10 +251,7 @@ Results are displayed in the buffer."
                     (`denied
                      (ogent-ui--insert-tool-block
                       tool-name tool-args
-                      "[Tool execution denied by user]")))))))))))
-
-
-  )
+                      "[Tool execution denied by user]"))))))))))))
 
 (defun ogent-ui--tool-ledger-effects (name)
   "Return the declared :effects for tool NAME, or nil."
@@ -274,9 +292,9 @@ the inspectable tool-call history that powers `ogent-debug-replay-tool'."
                                           (append (plist-get spec :args)
                                                   (plist-get spec :result-args)))
                              spec))
-                   (arg-values (ogent-ui--extract-tool-args schema args))
-                   (value (apply func arg-values)))
-              (setq result value))
+                   (arg-values (ogent-ui--extract-tool-args schema args)))
+              (ogent-ui-approval-check-active)
+              (setq result (apply func arg-values)))
           (error (setq execution-error err)))
         (let* ((duration (float-time (time-subtract (current-time) start)))
                (failure (if execution-error

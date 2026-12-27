@@ -362,7 +362,8 @@
                 :refresh-token "my-refresh"
                 :expires-at (- (floor (float-time)) 100)))
          (ogent-anthropic-oauth--mode 'max)
-         (ogent-anthropic-oauth--token-file "/dev/null")
+         (ogent-anthropic-oauth--token-file
+          (expand-file-name "tokens.el" (ogent-test--provision-store-directory 'anthropic-oauth)))
          (refresh-called nil))
     (cl-letf (((symbol-function 'ogent-anthropic-oauth--refresh-token)
                (lambda (rt)
@@ -656,30 +657,124 @@
         (ogent-anthropic-oauth--mode 'console))
     (should (equal (ogent-anthropic-oauth--ensure-valid-token) "sk-test123"))))
 
-(ert-deftest ogent-oauth-test-ensure-valid-token-refresh-clears-on-failure ()
-  "Test that refresh failure clears tokens."
-  (let ((ogent-anthropic-oauth--tokens
-         (list :mode 'max :type 'auth/oauth :api-key "old-token"
-               :refresh-token "bad-refresh"
-               :expires-at (- (floor (float-time)) 100)))
-        (ogent-anthropic-oauth--mode 'max)
-        (ogent-anthropic-oauth--token-file nil)
-        (last-msg nil))
-    (cl-letf (((symbol-function 'ogent-anthropic-oauth--refresh-token)
-               (lambda (_) (error "Refresh failed")))
-              ((symbol-function 'ogent-anthropic-oauth--find-existing-token-file)
-               (lambda () nil))
-              ((symbol-function 'ogent-anthropic-oauth--clear-tokens)
-               (lambda ()
-                 (setq ogent-anthropic-oauth--tokens nil
-                       ogent-anthropic-oauth--mode nil)))
-              ((symbol-function 'message)
-               (lambda (fmt &rest args)
-                 (setq last-msg (apply #'format fmt args)))))
-      (ogent-anthropic-oauth--ensure-valid-token)
-      ;; Tokens should be cleared after refresh failure
+(ert-deftest ogent-oauth-test-refresh-clears-only-rejected-tokens ()
+  "Retain credentials after a transient error and clear a rejected grant."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--mode 'max)
+         (tokens '(:type auth/oauth :api-key "expired" :refresh-token "original"
+                         :expires-at 0))
+         (ogent-anthropic-oauth--tokens tokens))
+    (ogent-anthropic-oauth--save-tokens tokens)
+    (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+               (lambda (&rest _) (error "Connection timed out"))))
+      (should-not (ogent-anthropic-oauth--ensure-valid-token))
+      (should (equal tokens ogent-anthropic-oauth--tokens))
+      (should (equal tokens (ogent-anthropic-oauth--restore-tokens))))
+    (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+               (lambda (&rest _) '(:error "invalid_grant"))))
+      (should-not (ogent-anthropic-oauth--ensure-valid-token))
       (should-not ogent-anthropic-oauth--tokens)
-      (should (string-match-p "refresh failed" last-msg)))))
+      (should-not ogent-anthropic-oauth--mode)
+      (should-not (file-exists-p ogent-anthropic-oauth--token-file)))))
+
+(ert-deftest ogent-oauth-test-rejection-adopts-disk-rotation ()
+  "Keep a newer grant saved by another session during a refresh."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--mode 'max)
+         (ogent-anthropic-oauth--tokens
+          '(:type auth/oauth :api-key "old" :refresh-token "first" :expires-at 0))
+         (new '(:mode max :type auth/oauth :api-key "new"
+                      :refresh-token "second" :expires-at 9999999999))
+         sent)
+    (ogent-anthropic-oauth--save-tokens ogent-anthropic-oauth--tokens)
+    (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+               (lambda (_url _method _headers data)
+                 (push (plist-get data :refresh_token) sent)
+                 (ogent-anthropic-oauth--save-tokens new)
+                 '(:error "invalid_grant"))))
+      (should (equal (ogent-anthropic-oauth--ensure-valid-token) "new")))
+    (should (equal sent '("first")))
+    (should (equal ogent-anthropic-oauth--tokens new))
+    (should (equal (ogent-anthropic-oauth--restore-tokens) new))))
+
+(ert-deftest ogent-oauth-test-rejection-keeps-memory-rotation ()
+  "Keep a nested refresh even when the disk still holds the old grant."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--mode 'max)
+         (old '(:type auth/oauth :api-key "old" :refresh-token "first" :expires-at 0))
+         (ogent-anthropic-oauth--tokens old)
+         (new '(:type auth/oauth :api-key "new" :refresh-token "second"
+                      :expires-at 9999999999)))
+    (ogent-anthropic-oauth--save-tokens old)
+    (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+               (lambda (&rest _)
+                 (setq ogent-anthropic-oauth--tokens new)
+                 '(:error "invalid_grant"))))
+      (should (equal (ogent-anthropic-oauth--ensure-valid-token) "new")))
+    (should (eq ogent-anthropic-oauth--tokens new))
+    (should (equal (ogent-anthropic-oauth--restore-tokens) old))))
+
+(ert-deftest ogent-oauth-test-rejection-bounds-expired-replacements ()
+  "Retry an expired replacement once and retain further rotations."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--mode 'max)
+         (ogent-anthropic-oauth--tokens
+          '(:mode max :type auth/oauth :refresh-token "first" :expires-at 0))
+         (rotations '("second" "third"))
+         sent)
+    (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+               (lambda (_url _method _headers data)
+                 (push (plist-get data :refresh_token) sent)
+                 (ogent-anthropic-oauth--save-tokens
+                  (list :mode 'max :type 'auth/oauth :api-key "expired"
+                        :refresh-token (pop rotations) :expires-at 0))
+                 '(:error "invalid_grant"))))
+      (should-not (ogent-anthropic-oauth--ensure-valid-token)))
+    (should (equal sent '("second" "first")))
+    (should (equal (plist-get ogent-anthropic-oauth--tokens :refresh-token) "third"))
+    (should (equal (ogent-anthropic-oauth--restore-tokens) ogent-anthropic-oauth--tokens))))
+
+(ert-deftest ogent-oauth-test-refresh-survives-save-failure ()
+  "Keep rotated tokens usable in memory and the old file intact on failure."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--mode 'max)
+         (ogent-anthropic-oauth--pending-save nil)
+         (tokens '(:type auth/oauth :api-key "expired" :refresh-token "original"
+                         :expires-at 0))
+         (ogent-anthropic-oauth--tokens tokens))
+    (ogent-anthropic-oauth--save-tokens tokens)
+    (should (= (file-modes ogent-anthropic-oauth--token-file) #o600))
+    (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+               (lambda (&rest _) '(:access_token "current" :refresh_token "rotated"))))
+      (ogent-test--check-interrupted-write
+       ogent-anthropic-oauth--token-file
+       (lambda ()
+         (should (equal (ogent-anthropic-oauth--ensure-valid-token) "current")))))
+    (should (equal (plist-get ogent-anthropic-oauth--tokens :refresh-token) "rotated"))
+    (should (eq ogent-anthropic-oauth--mode 'max))
+    (should (equal tokens (ogent-anthropic-oauth--restore-tokens)))
+    (should (equal (ogent-anthropic-oauth--ensure-valid-token) "current"))
+    (should (equal (ogent-anthropic-oauth--restore-tokens) ogent-anthropic-oauth--tokens))
+    (should-not ogent-anthropic-oauth--pending-save)))
+
+(ert-deftest ogent-oauth-test-pending-save-respects-newer-grant ()
+  "Adopt another session's rotation instead of retrying a stale write."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--mode 'max)
+         (ogent-anthropic-oauth--tokens
+          '(:type auth/oauth :api-key "unsaved" :refresh-token "second"))
+         (ogent-anthropic-oauth--pending-save (cons ogent-anthropic-oauth--tokens "first"))
+         (new '(:mode max :type auth/oauth :api-key "new" :refresh-token "third")))
+    (ogent-anthropic-oauth--save-tokens new)
+    (should (equal (ogent-anthropic-oauth--ensure-valid-token) "new"))
+    (should (equal (ogent-anthropic-oauth--restore-tokens) new))
+    (should-not ogent-anthropic-oauth--pending-save)))
 
 ;;; Get Headers Tests
 
@@ -856,12 +951,12 @@
       (should-not (plist-get received-data :state)))))
 
 (ert-deftest ogent-oauth-test-refresh-token-default-expires ()
-  "Test refresh-token defaults expires-in to 3600."
+  "Keep the prior refresh token and default expiry when both are omitted."
   (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
              (lambda (_url _method _headers _data)
-               (list :access_token "new-tok"
-                     :refresh_token "new-ref"))))
+               (list :access_token "new-tok"))))
     (let ((result (ogent-anthropic-oauth--refresh-token "old-ref")))
+      (should (equal (plist-get result :refresh-token) "old-ref"))
       (should (numberp (plist-get result :expires-at)))
       ;; Should be roughly now + 3600 (default)
       (should (> (plist-get result :expires-at) (floor (float-time)))))))

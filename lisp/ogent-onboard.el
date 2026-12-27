@@ -9,6 +9,7 @@
 (require 'auth-source)
 (require 'cl-lib)
 (require 'subr-x)
+(require 'ogent-file)
 (require 'ogent-gptel)
 (require 'ogent-models)
 
@@ -124,15 +125,17 @@ Each provider can have :auth-type of `oauth' or `api-key'."
             (funcall secret)
           secret)))))
 
-(defun ogent-onboard--save-api-key (host key)
-  "Save API KEY for HOST to auth-source (typically ~/.authinfo.gpg)."
-  (let* ((gpg-file (expand-file-name "~/.authinfo.gpg"))
-         (plain-file (expand-file-name "~/.authinfo"))
-         (target (cond
-                  ((file-exists-p gpg-file) gpg-file)
-                  ((file-exists-p plain-file) plain-file)
-                  (t plain-file)))
-         (entry (format "machine %s login apikey password %s" host key)))
+(defun ogent-onboard--authinfo-file ()
+  "Return the preferred authinfo path, retaining any encryption suffix."
+  (let ((encrypted (expand-file-name "~/.authinfo.gpg")))
+    (if (or (file-exists-p encrypted) (file-symlink-p encrypted))
+        encrypted
+      (file-truename (expand-file-name "~/.authinfo")))))
+
+(defun ogent-onboard--save-api-key (host key &optional file)
+  "Save API KEY for HOST to FILE or the preferred authinfo file."
+  (let ((target (or file (ogent-onboard--authinfo-file)))
+        (entry (format "machine %s login apikey password %s" host key)))
     ;; For encrypted files, we need to read, append, and rewrite
     (with-temp-buffer
       (when (file-exists-p target)
@@ -140,7 +143,7 @@ Each provider can have :auth-type of `oauth' or `api-key'."
       (goto-char (point-max))
       (unless (bolp) (insert "\n"))
       (insert entry "\n")
-      (write-region (point-min) (point-max) target))
+      (ogent-file-write-atomically target))
     (message "Saved API key to %s" target)
     t))
 
@@ -276,7 +279,8 @@ choices in already-running Emacs sessions."
 ;;; API key configuration
 
 (defun ogent-onboard--configure-api-key (provider)
-  "Configure API key for PROVIDER.  Return the key or nil."
+  "Configure an API key for PROVIDER.
+Return the key, nil, or (KEY . FILE) when persistence was requested."
   (let* ((host (plist-get provider :host))
          (env-var (plist-get provider :env-var))
          (name (plist-get provider :name))
@@ -289,15 +293,15 @@ choices in already-running Emacs sessions."
       (ogent-onboard--prompt-for-key provider))))
 
 (defun ogent-onboard--prompt-for-key (provider)
-  "Prompt user to enter API key for PROVIDER."
+  "Read a key for PROVIDER and defer any requested save until setup succeeds."
   (let* ((name (plist-get provider :name))
-         (host (plist-get provider :host))
          (key (read-passwd (format "Enter %s API key: " name))))
     (when (and key (not (string-empty-p key)))
-      (when (y-or-n-p "Save to ~/.authinfo.gpg for future sessions? ")
-        (ogent-onboard--save-api-key host key)
-        (message "Saved API key to auth-source"))
-      key)))
+      (let ((file (ogent-onboard--authinfo-file)))
+        (if (y-or-n-p (format "Save to %s for future sessions? "
+                              (abbreviate-file-name file)))
+            (cons key file)
+          key)))))
 
 ;;; OAuth configuration
 
@@ -514,48 +518,40 @@ message.  Return the summary buffer when shown, nil otherwise."
 
 (defun ogent-onboard--run-provider-setup (provider)
   "Run the onboarding flow for PROVIDER."
-  (let* ((auth-type (plist-get provider :auth-type))
-         (api-key nil)
-         (auth-success nil))
-
-    ;; Configure authentication based on type
-    (cond
-     ((eq auth-type 'oauth)
-      (setq auth-success (ogent-onboard--configure-oauth provider))
-      (setq api-key (ogent-onboard--oauth-api-key provider)))
-     (t
-      (setq api-key (ogent-onboard--configure-api-key provider))
-      (setq auth-success api-key)))
-
-    (unless auth-success
+  (let* ((model (ogent-onboard--select-model provider))
+         (model-id (plist-get model :id))
+         (oauth (eq (plist-get provider :auth-type) 'oauth))
+         (credential (if oauth
+                         (ogent-onboard--configure-oauth provider)
+                       (ogent-onboard--configure-api-key provider)))
+         (api-key (cond
+                   (oauth (ogent-onboard--oauth-api-key provider))
+                   ((consp credential) (car credential))
+                   (t credential))))
+    (unless credential
       (user-error "Authentication is required to continue"))
-
-    (let* ((model (ogent-onboard--select-model provider))
-           (model-id (plist-get model :id)))
-      ;; Verify
-      (if (ogent-onboard--verify-connection provider api-key model-id)
-          (progn
-            ;; Add to registry
-            (ogent-onboard--add-to-registry provider model)
-            ;; Set as default
-            (when (y-or-n-p (format "Set %s as your default model? " model-id))
-              (ogent-onboard--set-default-model model-id))
-            ;; Refresh dispatcher
-            (when (fboundp 'ogent-ui-refresh-dispatch)
-              (ogent-ui-refresh-dispatch))
-            ;; Optional features (skippable; never blocks the wizard)
-            (ogent-onboard--optional-features-step)
-            (message "Setup complete! You can now use ogent with %s."
-                     (plist-get provider :name)))
-        (message "Setup incomplete - please check your authentication and try again")))))
+    (if (ogent-onboard--verify-connection provider api-key model-id)
+        (let ((set-default (y-or-n-p (format "Set %s as your default model? " model-id))))
+          (when (and (not oauth) (consp credential))
+            (ogent-onboard--save-api-key (plist-get provider :host) api-key
+                                         (cdr credential)))
+          (ogent-onboard--add-to-registry provider model)
+          (when set-default
+            (ogent-onboard--set-default-model model-id))
+          (when (fboundp 'ogent-ui-refresh-dispatch)
+            (ogent-ui-refresh-dispatch))
+          (ogent-onboard--optional-features-step)
+          (message "Setup complete! You can now use ogent with %s."
+                   (plist-get provider :name)))
+      (message "Setup incomplete - please check your authentication and try again"))))
 
 ;;;###autoload (autoload 'ogent-onboard "ogent" nil t)
 (defun ogent-onboard ()
-  "Interactive setup wizard for ogent model providers.
-Guides you through:
+  "Set up an ogent model provider interactively.
+The wizard guides you through:
 1. Selecting a provider (Anthropic, OpenAI, etc.)
-2. Configuring authentication (OAuth or API key)
-3. Choosing a default model
+2. Choosing a model
+3. Configuring authentication (OAuth or API key)
 4. Verifying the connection works
 5. Discovering optional features (capture templates, org-ql views,
    conversation export, native gptel adapter)"

@@ -10,6 +10,7 @@
 (require 'ogent-armory-actions)
 (require 'ogent-ui)
 (require 'ogent-tool-approval)
+(defvar ogent-tool-request-active-function)
 
 (ert-deftest ogent-ui-workflows-attachments-stay-out-of-draft-payload ()
   "Attach two files, keep typing and submit repeatedly without losing context."
@@ -133,6 +134,60 @@
   (cl-letf (((symbol-function 'ogent-ui-approval-read)
              (lambda (&rest _) (signal 'quit nil))))
     (should (eq (ogent-tool--prompt-approval "write-file" '(:content "Draft")) 'deny))))
+
+(ert-deftest ogent-ui-workflows-cancellation-during-tool-approval ()
+  "Drop a cancelled tool call and its callback despite an affirmative answer."
+  (dolist (format '(text json))
+    (dolist (async '(nil t))
+      (with-temp-buffer
+        (org-mode)
+        (let* ((ogent-ui--request-table (make-hash-table :test #'equal))
+               (ogent-ui-request-timeout nil)
+               (request (make-ogent-ui-request :id "pending" :buffer (current-buffer)
+                                               :status 'wait))
+               (ogent-tool-require-approval t)
+               (ogent-tool-allow-list nil)
+               (ogent-tool--denied-tools nil)
+               (called nil)
+               (spec (list :name 'probe :confirm t :async async :args nil
+                           :function (lambda (&rest _) (setq called t))))
+               (ogent-tool-registry (list spec))
+               (tool (ogent-tool-execution-wrapper spec format))
+               (answers nil)
+               (pending (list tool nil (lambda (answer) (push answer answers)))))
+          (puthash "pending" request ogent-ui--request-table)
+          (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+                    ((symbol-function 'gptel-tool-async) (lambda (_) async))
+                    ((symbol-function 'gptel-tool-function) #'identity)
+                    ((symbol-function 'read-char-choice)
+                     (lambda (&rest _)
+                       (if async
+                           (puthash "pending" (copy-ogent-ui-request request)
+                                    ogent-ui--request-table)
+                         (setf (ogent-ui-request-closed request) t))
+                       ?y)))
+            (funcall (ogent-ui--make-callback "pending") (list 'tool-call pending) nil))
+          (should-not called)
+          (should-not answers))))))
+
+(ert-deftest ogent-ui-workflows-stale-approval-cannot-start-a-tool ()
+  "Recheck request ownership even if the approval function returns approved."
+  (with-temp-buffer
+    (let* ((ogent-ui--request-table (make-hash-table :test #'equal))
+           (request (make-ogent-ui-request :id "old" :buffer (current-buffer)))
+           (ogent-tool-request-active-function (ogent-ui--tool-request-guard request))
+           (called nil)
+           (spec (list :name 'probe :args nil :confirm t
+                       :function (lambda () (setq called t))))
+           (ogent-tool-registry (list spec)))
+      (puthash "old" request ogent-ui--request-table)
+      (cl-letf (((symbol-function 'ogent-tool-approval-check)
+                 (lambda (&rest _)
+                   (remhash "old" ogent-ui--request-table)
+                   'approved)))
+        (should (string-match-p "cancelled"
+                                (funcall (ogent-tool-execution-wrapper spec 'text)))))
+      (should-not called))))
 
 (ert-deftest ogent-ui-workflows-cancellation-is-not-an-error ()
   "Keep partial output and cancelled status without opening error history."

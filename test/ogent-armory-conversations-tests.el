@@ -65,6 +65,33 @@
       (should (= (plist-get conversation :board-order) 7))
       (should-not (plist-get conversation :muted)))))
 
+(ert-deftest ogent-armory-conversation-interrupted-rewrites ()
+  "Preserve the index and event history when a rewrite is interrupted."
+  (ogent-armory-conversations-test-with-temp-dir dir
+    (let ((index (ogent-armory-conversation-create
+                  dir '(:id "task" :agent "editor" :title "Draft" :status "idle")))
+          (events (ogent-armory-conversation-events-file dir "task")))
+      (set-file-modes index #o640)
+      (set-file-modes events #o640)
+      (ogent-armory-conversation-update-properties
+       dir "task" '(("OGENT_STATUS" . "running")))
+      (ogent-armory-conversation-append-event dir "task" "started")
+      (should (= (file-modes index) #o640))
+      (should (= (file-modes events) #o640))
+      (ogent-test--check-interrupted-write
+       index (lambda ()
+               (should-error (ogent-armory-conversation-update-properties
+                              dir "task" '(("OGENT_STATUS" . "done")))
+                             :type 'file-error)))
+      (ogent-test--check-interrupted-write
+       events (lambda ()
+                (should-error (ogent-armory-conversation-append-event
+                               dir "task" "finished")
+                              :type 'file-error)))
+      (should (equal (plist-get (ogent-armory-conversation-read dir "task") :status)
+                     "running"))
+      (should (= 1 (length (ogent-armory-conversation-read-events dir "task")))))))
+
 (ert-deftest ogent-armory-conversation-appends-turns-and-events ()
   "Conversation turns and events append as first-class Org records."
   (ogent-armory-conversations-test-with-temp-dir dir

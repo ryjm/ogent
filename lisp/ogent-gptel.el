@@ -21,6 +21,7 @@
 (defvar gptel--request-params)
 (defvar gptel-org-convert-response)
 (defvar ogent-tools-project-root)
+(defvar ogent-tool-request-active-function)
 (declare-function gptel-tool-function "ext:gptel-request" t t)
 (declare-function gptel--fsm-transition "ext:gptel-request")
 (declare-function gptel-abort "ext:gptel-request")
@@ -241,10 +242,32 @@ headers before gptel can spawn a transport child."
         (setq result (plist-put result key (pop overrides)))))
     result))
 
+(defun ogent-gptel--guarded-tool (function async active)
+  "Adapt FUNCTION to gptel callback delivery while ACTIVE, respecting ASYNC.
+Use a callback even for synchronous tools so gptel cannot inject a
+late result into the request or advance its state after cancellation."
+  (lambda (callback &rest values)
+    (let* (finished
+           (complete (lambda (result)
+                       (unless finished
+                         (setq finished t)
+                         (when (funcall active)
+                           (funcall callback result))))))
+      (when (funcall active)
+        (condition-case err
+            (if async
+                (apply function complete values)
+              (funcall complete (apply function values)))
+          (error
+           (if finished
+               (signal (car err) (cdr err))
+             (funcall complete (concat "Tool error: " (error-message-string err))))))))))
+
 (defun ogent-gptel--workspace-tools (tools)
   "Copy TOOLS with their execution bound to the request's workspace."
   (let ((root (or (and (boundp 'ogent-tools-project-root) ogent-tools-project-root)
-                  default-directory)))
+                  default-directory))
+        (active (bound-and-true-p ogent-tool-request-active-function)))
     (mapcar
      (lambda (tool)
        (if (not (and (fboundp 'gptel-tool-function)
@@ -252,9 +275,15 @@ headers before gptel can spawn a transport child."
            tool
          (let ((copy (copy-sequence tool))
                (function (gptel-tool-function tool)))
+           (when active
+             (let ((slot (cl-struct-slot-offset 'gptel-tool 'async)))
+               (setq function (ogent-gptel--guarded-tool function (aref tool slot) active))
+               (aset copy slot t)))
            (aset copy (cl-struct-slot-offset 'gptel-tool 'function)
                  (lambda (&rest values)
                    (let ((ogent-tools-project-root root)
+                         (ogent-tool-request-active-function
+                          (or active (bound-and-true-p ogent-tool-request-active-function)))
                          (default-directory root))
                      (apply function values))))
            copy)))

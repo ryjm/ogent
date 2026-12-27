@@ -185,6 +185,7 @@ Return `approve', `deny', `always', or `never'."
   "Return approval decision for TOOL-NAME with TOOL-ARGS.
 Return `approved' or `denied', or `required' when NO-PROMPT prevents
 an interactive approval question.  Apply the same policy in either mode."
+  (ogent-ui-approval-check-active)
   (let ((tool-symbol (ogent-tool--name-symbol tool-name)))
     (cond
      ((not tool-symbol) 'denied)
@@ -200,6 +201,7 @@ an interactive approval question.  Apply the same policy in either mode."
       'approved)
      (no-prompt 'required)
      (t (let ((response (ogent-tool--prompt-approval tool-name tool-args)))
+          (ogent-ui-approval-check-active)
           (pcase response
             ('approve 'approved)
             ('deny 'denied)

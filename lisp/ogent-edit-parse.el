@@ -8,6 +8,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'subr-x)
 (require 'ogent-edit-format)
 
 ;;; Parsing
@@ -175,23 +176,37 @@ in that case."
 
 ;;; Validation
 
+(defun ogent-edit--search-matches (text)
+  "Return advancing literal matches of nonempty TEXT in the current buffer."
+  (unless (string-empty-p text)
+    (save-excursion
+      (goto-char (point-min))
+      (let ((case-fold-search nil)
+            (previous (point)) matches)
+        (while (and (search-forward text nil t)
+                    (> (point) previous)
+                    (< (match-beginning 0) (match-end 0)))
+          (push (cons (match-beginning 0) (match-end 0)) matches)
+          (setq previous (point)))
+        matches))))
+
 (defun ogent-edit-validate (edit)
   "Validate EDIT against its source buffer.
-Sets start-pos/end-pos on success, or status='error on failure.
-Returns the modified EDIT struct."
+Set positions on success or record a validation error on EDIT."
   (let* ((buf (ogent-edit-source-buffer edit))
          (old-text (ogent-edit-old-text edit))
-         (matches nil))
-    (when (and buf (buffer-live-p buf))
-      (with-current-buffer buf
-        (save-excursion
-          (goto-char (point-min))
-          (while (search-forward old-text nil t)
-            (push (cons (match-beginning 0) (match-end 0)) matches)))))
+         (matches (when (buffer-live-p buf)
+                    (with-current-buffer buf
+                      (ogent-edit--search-matches old-text)))))
     (pcase (length matches)
       (0
-       (setf (ogent-edit-status edit) 'error
-             (ogent-edit-error-message edit) "SEARCH text not found in source"))
+       (setf (ogent-edit-start-pos edit) nil
+             (ogent-edit-end-pos edit) nil
+             (ogent-edit-status edit) 'error
+             (ogent-edit-error-message edit)
+             (if (string-empty-p old-text)
+                 "SEARCH text must not be empty"
+               "SEARCH text not found in source")))
       (1
        (setf (ogent-edit-start-pos edit) (caar matches)
              (ogent-edit-end-pos edit) (cdar matches)))

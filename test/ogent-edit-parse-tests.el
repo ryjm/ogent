@@ -234,6 +234,25 @@ d
 
 ;;; Validation Tests
 
+(ert-deftest ogent-edit-parse/validate-empty-search ()
+  "Reject empty SEARCH text from either parser before starting a search."
+  (with-temp-buffer
+    (insert "source")
+    (let ((edits (append (ogent-edit-parse-response
+                          "<<<<<<< SEARCH\n\n=======\nnew\n>>>>>>> REPLACE"
+                          (current-buffer))
+                         (ogent-edit-parse-structured-response
+                          "[{\"search\":\"\",\"replace\":\"new\"}]"
+                          (current-buffer)))))
+      (should (= 2 (length edits)))
+      (dolist (edit edits)
+        (cl-letf (((symbol-function 'search-forward)
+                   (lambda (&rest _) (ert-fail "Empty search attempted"))))
+          (ogent-edit-validate edit))
+        (should (ogent-edit-error-p edit))
+        (should (string-match-p "SEARCH.*empty" (ogent-edit-error-message edit)))
+        (should-not (ogent-edit-start-pos edit))))))
+
 (ert-deftest ogent-edit-parse/validate-unique-match ()
   "Validation succeeds for unique match."
   (let ((source-buffer (get-buffer-create "*validate-unique*")))

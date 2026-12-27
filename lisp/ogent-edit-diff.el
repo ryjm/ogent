@@ -540,6 +540,13 @@ Reject overlapping ranges before committing newly anchored positions."
     (dolist (edit edits)
       (when (memq (ogent-edit-status edit) '(accepted rejected resolved superseded))
         (user-error "Edit %s is already resolved" (ogent-edit-id edit)))
+      ;; Workbench insertions have a live anchor.  A SEARCH block cannot
+      ;; establish an insertion point from empty text.
+      (when (and (string-empty-p (ogent-edit-old-text edit))
+                 (not (and (markerp (ogent-edit-source-marker edit))
+                           (eq (marker-buffer (ogent-edit-source-marker edit))
+                               (ogent-edit-source-buffer edit)))))
+        (user-error "SEARCH text must not be empty"))
       (let ((buffer (ogent-edit-source-buffer edit))
             (copy (copy-ogent-edit edit)))
         (unless (buffer-live-p buffer) (user-error "Source buffer no longer exists"))

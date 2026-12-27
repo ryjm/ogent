@@ -10,6 +10,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'ogent-armory)
+(require 'ogent-file)
 
 (defgroup ogent-armory-conversations nil
   "Org-native Armory conversation records."
@@ -266,29 +267,37 @@
         ("OGENT_ACTIONS_PROPOSED_AT" . ,(plist-get conversation :actions-proposed-at))))
      "\n")))
 
+(defun ogent-armory-conversations--write-atomically (file &optional content)
+  "Replace FILE with CONTENT or the current buffer and invalidate its cache."
+  (make-directory (file-name-directory file) t)
+  (if content
+      (with-temp-buffer
+        (insert content)
+        (ogent-file-write-atomically file))
+    (ogent-file-write-atomically file))
+  (ogent-armory--invalidate-cache-for-file file))
+
 (defun ogent-armory-conversation-create (directory conversation)
   "Create CONVERSATION under DIRECTORY and return its index path.
 CONVERSATION is a plist.  When `:id' is absent, generate one."
   (let* ((id (or (plist-get conversation :id)
                  (ogent-armory-conversations--new-id)))
          (conversation (plist-put (copy-sequence conversation) :id id))
-         (conversation-dir (ogent-armory-conversation-directory directory id))
          (file (ogent-armory-conversation-file directory id)))
     (make-directory (ogent-armory-conversation-turns-directory directory id) t)
     (make-directory (ogent-armory-conversation-attachments-directory
                      directory id)
                     t)
-    (ogent-armory--write-file-if-missing
-     (ogent-armory-conversation-artifacts-file directory id)
-     "#+title: Artifacts\n\n* Artifacts\n")
-    (ogent-armory--write-file-if-missing
-     (ogent-armory-conversation-events-file directory id)
-     "#+title: Events\n\n* Events\n")
-    (ogent-armory--write-file-if-missing
-     (ogent-armory-conversation-session-file directory id)
-     "#+title: Session\n\n* Session\n")
-    (make-directory conversation-dir t)
-    (ogent-armory--write-file
+    (dolist (entry (list (cons (ogent-armory-conversation-artifacts-file directory id)
+                               "Artifacts")
+                         (cons (ogent-armory-conversation-events-file directory id)
+                               "Events")
+                         (cons (ogent-armory-conversation-session-file directory id)
+                               "Session")))
+      (unless (file-exists-p (car entry))
+        (ogent-armory-conversations--write-atomically
+         (car entry) (format "#+title: %s\n\n* %s\n" (cdr entry) (cdr entry)))))
+    (ogent-armory-conversations--write-atomically
      file
      (ogent-armory-conversations--format-index conversation))
     file))
@@ -549,7 +558,7 @@ Use AGENT, STATUS, and TRIGGER to filter conversations."
               (ogent-armory-conversations--update-property-drawer
                drawer-start drawer-end properties))
           (ogent-armory-conversations--insert-property-drawer properties))
-        (write-region (point-min) (point-max) file nil 'silent)))))
+        (ogent-armory-conversations--write-atomically file)))))
 
 (defun ogent-armory-conversation-update-properties
     (directory conversation-id properties)
@@ -619,7 +628,7 @@ PROPERTIES is an alist of Org property names to values."
          (ts (or ts (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t)))
          (file (ogent-armory-conversations--turn-file
                 directory conversation-id turn role)))
-    (ogent-armory--write-file
+    (ogent-armory-conversations--write-atomically
      file
      (concat
       (format "#+title: %s turn %d\n\n" (capitalize role) turn)
@@ -741,12 +750,10 @@ PROPERTIES is an alist of Org property names to values."
                                                events))
                         0))))
          (ts (or ts (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t))))
-    (unless (file-exists-p events-file)
-      (ogent-armory--write-file
-       events-file
-       "#+title: Events\n\n* Events\n"))
     (with-temp-buffer
-      (insert-file-contents events-file)
+      (if (file-exists-p events-file)
+          (insert-file-contents events-file)
+        (insert "#+title: Events\n\n* Events\n"))
       (goto-char (point-max))
       (unless (bolp)
         (insert "\n"))
@@ -761,7 +768,7 @@ PROPERTIES is an alist of Org property names to values."
        "\n")
       (when payload
         (insert (string-trim-right payload) "\n"))
-      (write-region (point-min) (point-max) events-file nil 'silent))
+      (ogent-armory-conversations--write-atomically events-file))
     events-file))
 
 (defun ogent-armory-conversation-read-events (directory conversation-id)
