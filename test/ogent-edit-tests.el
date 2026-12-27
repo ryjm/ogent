@@ -1355,6 +1355,66 @@ model the request never reached - and the entry's :capabilities and
 
 ;;; Coverage Expansion Tests for ogent-edit.el
 
+(ert-deftest ogent-edit-concurrent-requests-keep-separate-responses ()
+  "Apply interleaved responses only to their respective source buffers."
+  (let ((root (ogent-test--provision-store-directory 'edit))
+        (ogent-edit-auto-apply t)
+        (ogent-edit-log-to-companion nil)
+        (ogent-edit-use-structured-output nil)
+        (ogent-edit--pending-request nil)
+        (ogent-edit--streaming-response "")
+        (prefix "<<<<<<< SEARCH\nsame\n=======\n")
+        callbacks)
+    (cl-letf (((symbol-function 'ogent-edit--ensure-gptel) #'ignore)
+              ((symbol-function 'ogent-edit--request-model)
+               (lambda () '(:id "test-model" :backend test)))
+              ((symbol-function 'ogent-gptel-resolve-backend) (lambda (_) 'test))
+              ((symbol-function 'ogent-gptel-request)
+               (lambda (_prompt &rest args) (push (plist-get args :callback) callbacks)))
+              ((symbol-function 'ogent-edit--record-analytics-completion) #'ignore)
+              ((symbol-function 'pop-to-buffer) #'ignore))
+      (with-temp-buffer
+        (insert "same")
+        (setq-local buffer-file-name (expand-file-name "first.txt" root))
+        (ogent-request-edit "First")
+        (let ((first (car callbacks)))
+          (funcall first (concat prefix "one") '(:status "streaming"))
+          (with-temp-buffer
+            (insert "same")
+            (setq-local buffer-file-name (expand-file-name "second.txt" root))
+            (ogent-request-edit "Second")
+            (let ((second (car callbacks)))
+              (funcall second (concat prefix "two") '(:status "streaming"))
+              (funcall first "\n>>>>>>> REPLACE" '(:done t))
+              (should (equal (buffer-string) "same"))
+              (funcall second "\n>>>>>>> REPLACE" '(:done t))
+              (should (equal (buffer-string) "two"))))
+          (should (equal (buffer-string) "one")))))))
+
+(ert-deftest ogent-edit-late-error-retries-original-request ()
+  "Keep the failed request's source, prompt and recovery counters."
+  (with-temp-buffer
+    (let* ((source (current-buffer))
+           (request (list :source-buffer source :prompt "First" :model "first"
+                          :backend 'test :attempt 1 :tried '("previous")))
+           (callback (ogent-edit--request-callback request))
+           (ogent-edit--pending-request '(:model "second" :prompt "Second"))
+           context retry)
+      (cl-letf (((symbol-function 'ogent-provider-handle-error)
+                 (lambda (info) (setq context info)))
+                ((symbol-function 'ogent-request-edit)
+                 (lambda (prompt &rest _)
+                   (setq retry (list (current-buffer) prompt ogent-edit--fallback-state)))))
+        (with-temp-buffer
+          (funcall callback nil '(:error "rate limit"))
+          (should (equal (plist-get context :model) "first"))
+          (should (equal (plist-get context :attempt) 1))
+          (should (equal (plist-get context :tried) '("previous")))
+          (funcall (plist-get context :dispatch) "next" '(:attempt 2 :tried ("first")))
+          (should (equal retry (list source "First"
+                                     '(:model-id "next" :attempt 2 :tried ("first")))))
+          (should (equal (plist-get ogent-edit--pending-request :model) "second")))))))
+
 (ert-deftest ogent-edit-make-callback-accumulates-streaming ()
   "The streaming callback accumulates text during streaming."
   (let ((ogent-edit--streaming-response "")
@@ -1483,6 +1543,35 @@ model the request never reached - and the entry's :capabilities and
               (with-current-buffer source-buffer
                 (should (string= (buffer-string) "111\nBBB\n333"))))))
       (kill-buffer source-buffer))))
+
+(ert-deftest ogent-edit-auto-apply-all-refuses-overlap ()
+  "Refuse overlapping replacements before either can consume unrelated text."
+  (with-temp-buffer
+    (insert "abcdef!")
+    (let* ((source (current-buffer))
+           (edits (list (make-ogent-edit :source-buffer source :status 'pending
+                                         :old-text "abcd" :new-text "X")
+                        (make-ogent-edit :source-buffer source :status 'pending
+                                         :old-text "cdef" :new-text "Y"))))
+      (ogent-edit-validate-all edits)
+      (should-error (ogent-edit-auto-apply-all edits) :type 'user-error)
+      (should (equal (buffer-string) "abcdef!"))
+      (should (cl-every #'ogent-edit-pending-p edits)))))
+
+(ert-deftest ogent-edit-auto-apply-all-reanchors-bottom-up ()
+  "Re-anchor adjacent edits and apply a length-changing pair bottom-up."
+  (with-temp-buffer
+    (insert "abcdef!")
+    (let* ((source (current-buffer))
+           (edits (list (make-ogent-edit :source-buffer source :status 'pending
+                                         :old-text "abc" :new-text "longer")
+                        (make-ogent-edit :source-buffer source :status 'pending
+                                         :old-text "def" :new-text "Y"))))
+      (ogent-edit-validate-all edits)
+      (goto-char (point-min))
+      (insert "prefix ")
+      (should (= 2 (ogent-edit-auto-apply-all edits)))
+      (should (equal (buffer-string) "prefix longerY!")))))
 
 (ert-deftest ogent-edit-auto-apply-all-returns-zero-for-empty ()
   "Auto-apply-all returns 0 for empty list."

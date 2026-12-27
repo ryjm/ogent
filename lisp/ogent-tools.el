@@ -966,6 +966,37 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
 
 ;;; Tool: Write File
 
+(defun ogent-tools--write-atomically (path content)
+  "Write CONTENT to a sibling of PATH and rename it over the target.
+Follow symbolic links.  For remote files, atomicity depends on the
+file handler's rename operation."
+  (let* ((target (if (file-symlink-p path) (file-truename path) path))
+         (modes (file-modes target)))
+    ;; Renaming requires directory access and can bypass file permissions.
+    (unless (and (or (not (file-exists-p target)) (file-regular-p target))
+                 (file-writable-p target))
+      (user-error "Cannot replace file: %s" path))
+    (let ((temp (make-temp-file
+                 (expand-file-name ".ogent-" (file-name-directory target))
+                 nil (file-name-extension path t))))
+      (unwind-protect
+          (progn
+            ;; Never bypass a filename-specific transformation on write.
+            (unless (eq (find-file-name-handler path 'write-region)
+                        (find-file-name-handler temp 'write-region))
+              (user-error "Cannot stage a write with the file handler for %s" path))
+            (with-temp-buffer
+              (insert content)
+              (let ((coding-system-for-write
+                     (or coding-system-for-write
+                         (cdr (find-operation-coding-system
+                               'write-region nil nil path nil 0 nil)))))
+                (write-region nil nil temp nil 0)))
+            (set-file-modes temp (or modes (logand #o666 (default-file-modes))))
+            (rename-file temp target t)
+            (setq temp nil))
+        (when temp (delete-file temp))))))
+
 (defun ogent-tool--write-file (file-path content)
   "Write CONTENT to FILE-PATH, overwriting if exists."
   (unless (and (stringp file-path) (not (string-empty-p file-path)))
@@ -975,8 +1006,7 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
   (let ((path (ogent-tools--resolve-path file-path)))
     ;; Create parent directories if needed
     (make-directory (file-name-directory path) t)
-    (with-temp-file path
-      (insert content))
+    (ogent-tools--write-atomically path content)
     (format "Wrote %d characters to %s" (length content) path)))
 
 ;;; Tool: Edit File
@@ -1028,8 +1058,7 @@ If REPLACE-ALL is non-nil, replace all occurrences."
           (setq new-content (replace-match new-string t t content)
                 count 1)
         (user-error "Old_string not found in file: %s; read_file before retrying" path)))
-    (with-temp-file path
-      (insert new-content))
+    (ogent-tools--write-atomically path new-content)
     (format "Replaced %d occurrence(s) in %s" count path)))
 
 ;;; Default Tool Definitions
