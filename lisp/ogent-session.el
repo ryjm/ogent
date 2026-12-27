@@ -214,55 +214,50 @@ The result is an alist mapping upper-case keyword names to values."
   (setq-local ogent-persist--roam-id (plist-get metadata :roam-id)))
 
 (defun ogent-persist--generate-filename (&optional custom-name)
-  "Generate a session filename.
-If CUSTOM-NAME is provided, use it; otherwise generate from current time."
-  (let ((name (or custom-name
-                  (format-time-string ogent-session-name-format))))
-    (expand-file-name (concat name ".org") ogent-session-directory)))
+  "Generate a session filename using CUSTOM-NAME or a timestamp and suffix."
+  (let* ((name (or custom-name (format-time-string ogent-session-name-format)))
+         (leaf (concat "./" (file-name-nondirectory name)
+                       (if custom-name ".org" "-")))
+         (base (expand-file-name leaf ogent-session-directory)))
+    (if custom-name base (concat (make-temp-name base) ".org"))))
 
 ;;;###autoload
 (defun ogent-session-save (&optional filename)
   "Save the current session buffer to a file.
-If FILENAME is provided, use it; otherwise generate a timestamped name.
+Use FILENAME or the existing session path.  Generate a name on first save.
 The session is saved with metadata as Org file-level keywords.
 Returns the path to the saved file."
   (interactive)
   (unless (derived-mode-p 'org-mode)
     (user-error "Current buffer is not in org-mode"))
   (ogent-persist--ensure-directory)
-  
-  (let* ((metadata (ogent-persist--extract-metadata))
-         (file (or filename
-                   (when ogent-persist--file-path
-                     (expand-file-name ogent-persist--file-path))
-                   (ogent-persist--generate-filename)))
-         (content (buffer-substring-no-properties (point-min) (point-max))))
-    
-    ;; Update buffer-local metadata
-    (ogent-persist--apply-metadata metadata)
-    (setq-local ogent-persist--file-path file)
-    
-    ;; Write to file with metadata header
+  (let* ((path (or filename ogent-persist--file-path))
+         (file (if path (expand-file-name path)
+                 (ogent-persist--generate-filename)))
+         metadata content)
+    (save-restriction
+      (widen)
+      (setq metadata (ogent-persist--extract-metadata)
+            content (buffer-substring-no-properties (point-min) (point-max))))
     (with-temp-buffer
-      ;; First, insert content and strip old metadata
       (insert content)
       (ogent-persist--strip-metadata-preamble)
-      
-      ;; Now insert fresh metadata at the beginning
       (goto-char (point-min))
       (insert (ogent-persist--format-metadata-header metadata))
-      
-      ;; Write to file
-      (write-region (point-min) (point-max) file nil 'silent))
-    
+      ;; Claim a generated path exclusively, even across Emacs processes.
+      (write-region (point-min) (point-max) file nil 'silent nil
+                    (unless path 'excl)))
+    (ogent-persist--apply-metadata metadata)
+    (setq-local ogent-persist--file-path file)
+    (when (or (null buffer-file-name) (file-equal-p buffer-file-name file))
+      (set-buffer-modified-p nil))
     (message "Session saved to %s" file)
     file))
 
 ;;;###autoload
 (defun ogent-session-load (filename)
-  "Load a saved session from FILENAME.
-Creates a new Org buffer with the session content and restores metadata.
-Returns the newly created buffer."
+  "Load a saved session from FILENAME and return its Org buffer.
+Reuse a matching session buffer only if it is unmodified."
   (interactive
    (list (read-file-name "Load session: "
                          ogent-session-directory
@@ -274,12 +269,20 @@ Returns the newly created buffer."
   (unless (file-exists-p filename)
     (user-error "Session file does not exist: %s" filename))
   
-  (let* ((content (with-temp-buffer
+  (let* ((filename (expand-file-name filename))
+         (content (with-temp-buffer
                     (insert-file-contents filename)
                     (buffer-string)))
          (buffer-name (format "*ogent-session: %s*"
                               (file-name-base filename)))
-         (buffer (get-buffer-create buffer-name)))
+         (existing (get-buffer buffer-name))
+         (buffer (if (and existing
+                          (not (buffer-modified-p existing))
+                          (equal filename
+                                 (buffer-local-value 'ogent-persist--file-path
+                                                     existing)))
+                     existing
+                   (generate-new-buffer buffer-name))))
     
     (with-current-buffer buffer
       (org-mode)
@@ -291,6 +294,7 @@ Returns the newly created buffer."
       (when-let ((metadata (ogent-persist--parse-metadata-from-buffer)))
         (ogent-persist--apply-metadata metadata))
       (setq-local ogent-persist--file-path filename)
+      (set-buffer-modified-p nil)
       
       ;; Move point to end of buffer (typical for conversation)
       (goto-char (point-max)))

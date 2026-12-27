@@ -106,7 +106,7 @@ Rules:
   "System prompt instructions for structured (JSON) edit mode.")
 
 (defvar ogent-edit--pending-request nil
-  "Plist storing context for the current edit request.")
+  "Latest edit request, locally bound to the responding request in callbacks.")
 
 (defvar ogent-edit--streaming-response ""
   "Accumulated response text during streaming.")
@@ -249,6 +249,16 @@ Resolves the `edit' model role at point, so an inherited
             (ogent-edit--process-response ogent-edit--streaming-response)
           (error (message "Edit processing error: %s" (error-message-string err))))
         (setq ogent-edit--streaming-response ""))))))
+
+(defun ogent-edit--request-callback (request)
+  "Return a callback that binds REQUEST with private streaming state."
+  (let ((callback (ogent-edit--make-callback))
+        (response ""))
+    (lambda (text info)
+      (let ((ogent-edit--pending-request request)
+            (ogent-edit--streaming-response response))
+        (prog1 (funcall callback text info)
+          (setq response ogent-edit--streaming-response))))))
 
 (defun ogent-edit--make-target (scope start end)
   "Return a quick edit target plist.
@@ -693,22 +703,22 @@ when response arrives."
          (model-id (plist-get model :id))
          (backend (ogent-gptel-resolve-backend model))
          (structured (and ogent-edit-use-structured-output
-                          (ogent-edit--backend-schema-support-p backend))))
+                          (ogent-edit--backend-schema-support-p backend)))
+         (request (list :source-buffer source-buffer
+                        :region-start region-start
+                        :region-end region-end
+                        :model model-id
+                        :backend (or (plist-get model :backend) backend)
+                        :prompt user-prompt
+                        :structured structured
+                        :attempt (or (plist-get ogent-edit--fallback-state :attempt) 0)
+                        :tried (plist-get ogent-edit--fallback-state :tried)))
+         (callback (ogent-edit--request-callback request)))
     (when ogent-edit-log-to-companion
       (ogent-companion-get-or-create source-buffer))
-    ;; Store context for callback
-    (setq ogent-edit--pending-request
-          (list :source-buffer source-buffer
-                :region-start region-start
-                :region-end region-end
-                :model model-id
-                :backend (or (plist-get model :backend) backend)
-                :prompt user-prompt
-                :structured structured
-                :attempt (or (plist-get ogent-edit--fallback-state :attempt) 0)
-                :tried (plist-get ogent-edit--fallback-state :tried)))
-    ;; Reset streaming accumulator
-    (setq ogent-edit--streaming-response "")
+    ;; Keep the latest request available to callers outside the callback.
+    (setq ogent-edit--pending-request request
+          ogent-edit--streaming-response "")
     ;; Send the request via gptel
     (message "Sending edit request to %s..." model-id)
     ;; Surface the ogent registry to gptel before `gptel--sanitize-model'
@@ -730,13 +740,10 @@ when response arrives."
                              ogent-edit-structured-system-prompt
                            ogent-edit-system-prompt)
                  :stream (ogent-edit--model-stream-p model)
-                 :callback (ogent-edit--make-callback)
+                 :callback callback
                  (when structured
                    (list :schema (ogent-edit--structured-schema-copy)))))
-      (error
-       (let ((error-message (error-message-string err)))
-         (message "Edit request failed: %s" error-message)
-         (ogent-edit--handle-provider-error error-message))))))
+      (error (funcall callback nil (list :error (error-message-string err)))))))
 
 ;;;###autoload
 (defun ogent-quick-edit (instruction &optional whole-buffer)
@@ -842,18 +849,21 @@ Returns t on success, nil on failure."
         t))))
 
 (defun ogent-edit-auto-apply-all (edits)
-  "Directly apply all valid EDITS without user confirmation.
-Applies in reverse position order to preserve positions.
-Returns count of successfully applied edits."
-  (let* ((valid-edits (ogent-edit-filter-valid edits))
-         ;; Sort by position descending to apply from end to start
-         (sorted (sort (copy-sequence valid-edits)
-                       (lambda (a b)
-                         (> (ogent-edit-start-pos a)
-                            (ogent-edit-start-pos b)))))
-         (count 0))
-    (dolist (edit sorted)
-      (when (ogent-edit-auto-apply-edit edit)
+  "Apply valid pending EDITS bottom-up and return the number applied.
+Re-anchor stale proposals and reject overlaps before changing any buffer."
+  (let ((pending (cl-remove-if-not #'ogent-edit-pending-p
+                                   (ogent-edit-filter-valid edits)))
+        (count 0))
+    (dolist (group (ogent-edit-diff--preflight pending))
+      (with-current-buffer (car group)
+        (save-restriction
+          (widen)
+          (undo-boundary)
+          (atomic-change-group
+            (dolist (edit (cdr group)) (ogent-edit-diff--replace edit)))
+          (undo-boundary)))
+      (dolist (edit (cdr group))
+        (ogent-edit-diff--resolve edit 'accepted)
         (cl-incf count)))
     count))
 

@@ -108,6 +108,116 @@
       (when (buffer-live-p loaded-buffer)
         (kill-buffer loaded-buffer)))))
 
+(ert-deftest ogent-persist-save-narrowed-session ()
+  "Save the entire transcript and title without changing the restriction."
+  (let ((ogent-session-directory (ogent-test--provision-store-directory 'session)))
+    (with-temp-buffer
+      (org-mode)
+      (insert "#+title: Whole session\n\n* Before\n* Middle\n* After\n")
+      (forward-line -2)
+      (narrow-to-region (point) (line-end-position))
+      (let ((file (ogent-session-save)))
+        (should (equal (buffer-string) "* Middle"))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (should (equal (ogent-persist--preamble-value "title") "Whole session"))
+          (should (string-suffix-p "* Before\n* Middle\n* After\n" (buffer-string))))))))
+
+(ert-deftest ogent-persist-first-saves-use-distinct-paths ()
+  "Keep separate files for identical timestamps and reuse each saved path."
+  (let ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+        (ogent-session-name-format "same-second")
+        first second)
+    (with-temp-buffer
+      (org-mode)
+      (insert "* First\n")
+      (setq first (ogent-session-save))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Second\n")
+        (setq second (ogent-session-save)))
+      (should-not (equal first second))
+      (insert "Updated\n")
+      (should (equal first (ogent-session-save))))
+    (with-temp-buffer
+      (insert-file-contents first)
+      (should (string-suffix-p "* First\nUpdated\n" (buffer-string))))
+    (with-temp-buffer
+      (insert-file-contents second)
+      (should (string-suffix-p "* Second\n" (buffer-string))))))
+
+(ert-deftest ogent-persist-filenames-stay-in-session-directory ()
+  "Keep path components and dot names from escaping the session directory."
+  (let ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+        (ogent-session-name-format ".."))
+    (dolist (name '(nil ".." "../other" "/absolute"))
+      (let ((file (ogent-persist--generate-filename name)))
+        (should (equal (file-name-directory file) ogent-session-directory))
+        (should (string-suffix-p ".org" file))))))
+
+(ert-deftest ogent-persist-first-save-refuses-occupied-path ()
+  "Leave an occupied generated path untouched and unclaimed."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (file (expand-file-name "taken.org" ogent-session-directory)))
+    (with-temp-file file (insert "original"))
+    (with-temp-buffer
+      (org-mode)
+      (cl-letf (((symbol-function 'ogent-persist--generate-filename)
+                 (lambda () file)))
+        (should-error (ogent-session-save) :type 'file-already-exists))
+      (should-not ogent-persist--file-path)
+      (insert-file-contents file)
+      (should (equal (buffer-string) "original")))))
+
+(ert-deftest ogent-persist-load-protects-live-sessions ()
+  "Reuse only a clean buffer for the same file, even with equal basenames."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (file (make-temp-file (expand-file-name "load-" ogent-session-directory)
+                               nil ".org" "original"))
+         (other (expand-file-name (file-name-nondirectory file)
+                                  (ogent-test--provision-store-directory 'session)))
+         original different reloaded)
+    (with-temp-file other (insert "different"))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (setq original (ogent-session-load file))
+            (should (eq original (ogent-session-load file)))
+            (setq different (ogent-session-load other))
+            (should-not (eq original different))
+            (should (equal (buffer-string) "different"))
+            (with-current-buffer original (insert " unsaved"))
+            (setq reloaded (ogent-session-load file))
+            (should (eq reloaded (current-buffer)))
+            (should (equal (buffer-string) "original"))
+            (with-current-buffer original
+              (should (buffer-modified-p))
+              (should (equal (buffer-string) "original unsaved"))))
+        (dolist (buffer (list original different reloaded))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
+(ert-deftest ogent-persist-load-reuses-saved-session ()
+  "Reuse the same session buffer after editing and saving it."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (file (make-temp-file (expand-file-name "load-" ogent-session-directory)
+                               nil ".org" "original"))
+         original reloaded)
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (setq original (ogent-session-load file))
+            (with-current-buffer original
+              (insert " edited")
+              (should (buffer-modified-p))
+              (ogent-session-save)
+              (should-not (buffer-modified-p)))
+            (setq reloaded (ogent-session-load file))
+            (should (eq original reloaded))
+            (should (string-suffix-p "original edited" (buffer-string))))
+        (dolist (buffer (list original reloaded))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))
+        (delete-file file)))))
+
 (ert-deftest ogent-persist-tracks-models ()
   "Model tracking adds unique models to session list."
   (let ((buffer (get-buffer-create "*test-models*")))

@@ -597,25 +597,37 @@ The plist contains :id, :name, :status, :args, and :result."
 
 (defun ogent-tool-rerun ()
   "Re-execute the tool at point with its current arguments.
-If the args have been edited in the drawer, uses the edited values."
+Propose file edits for review after the drawer, keeping its prior result."
   (interactive)
   (let ((tool-info (ogent-tool-at-point)))
     (unless tool-info
       (user-error "No tool at point"))
-    (let* ((name (plist-get tool-info :name))
+    (let* ((name (ogent-tool--name-string (plist-get tool-info :name)))
            (args (ogent-tool--parse-args-at-point))
            (args (or args (plist-get tool-info :args))))
-      (message "Re-running %s..." name)
-      (let ((result (ogent-ui--execute-tool (symbol-name name) args)))
-        ;; Find drawer boundaries and replace
-        (ogent-tool--replace-result-at-point result)
-        (message "Re-ran %s" name)))))
+      (if (ogent-ui--is-edit-tool-p name)
+          (save-excursion
+            (beginning-of-line)
+            (unless (and (re-search-forward "^:END:$" nil t)
+                         (equal (get-text-property (match-beginning 0) 'ogent-tool-id)
+                                (plist-get tool-info :id)))
+              (user-error "Cannot locate the end of this tool drawer"))
+            (forward-line 1)
+            (unless (eq (ogent-tool-approval-check name args) 'approved)
+              (user-error "Tool execution denied"))
+            (unless (bolp) (insert "\n"))
+            (ogent-ui--show-diff-for-tool name args))
+        (message "Re-running %s..." name)
+        (let ((result (ogent-ui--execute-tool name args)))
+          (ogent-tool--replace-result-at-point result)
+          (message "Re-ran %s" name))))))
 
 (defun ogent-tool--parse-args-at-point ()
   "Parse the args src block in the current tool drawer.
 Returns the parsed plist, or nil if parsing fails."
   (save-excursion
-    ;; Find the drawer start
+    ;; Include this drawer when point is on its opening line.
+    (end-of-line)
     (when (re-search-backward "^:TOOL:$" nil t)
       ;; Find args block
       (when (re-search-forward "#\\+begin_src.*:args" nil t)
@@ -630,7 +642,7 @@ Returns the parsed plist, or nil if parsing fails."
 (defun ogent-tool--replace-result-at-point (new-result)
   "Replace the result in the current tool drawer with NEW-RESULT."
   (save-excursion
-    ;; Find drawer boundaries
+    (end-of-line)
     (when (re-search-backward "^:TOOL:$" nil t)
       (let ((drawer-start (point)))
         ;; Find and replace result block content
@@ -906,7 +918,7 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
         (setq end (point))
         (put-text-property marker end 'ogent-diff-id diff-id)
         (put-text-property marker end 'keymap ogent-diff-mode-map)))
-    marker))
+    (copy-marker marker t)))
 
 (defun ogent-ui--update-diff-status (diff-id new-status)
   "Update the status of diff DIFF-ID to NEW-STATUS in the buffer."
@@ -1066,12 +1078,18 @@ Returns a generated diff-id for tracking."
     (nreverse diffs)))
 
 (defun ogent-accept-all-diffs ()
-  "Accept all pending diffs in the current buffer."
+  "Accept pending diffs whose review blocks remain in the current buffer."
   (interactive)
   (let ((count 0))
     (maphash (lambda (diff-id info)
-               (when (and (memq (plist-get info :status) '(pending error))
-                          (eq (plist-get info :buffer) (current-buffer)))
+               (when-let* ((marker (plist-get info :marker))
+                           ((memq (plist-get info :status) '(pending error)))
+                           ((eq (plist-get info :buffer) (current-buffer)))
+                           ((markerp marker))
+                           ((eq (marker-buffer marker) (current-buffer)))
+                           ((<= (point-min) marker))
+                           ((< marker (point-max)))
+                           ((equal (get-text-property marker 'ogent-diff-id) diff-id)))
                  (when (ogent-ui--apply-diff diff-id info)
                    (cl-incf count))))
              ogent-ui--pending-diffs)
