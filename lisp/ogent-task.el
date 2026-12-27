@@ -35,12 +35,16 @@ checks as not run.  Commands execute asynchronously in the task worktree."
 (defvar-local ogent-task-patch--file nil
   "Task record associated with this patch buffer.")
 
+(defvar-local ogent-task-patch--record nil
+  "Task record and digest of the patch displayed in this reader.")
+
 (defvar ogent-task--active (make-hash-table :test #'equal)
   "Live task records, including their process and source marker.")
 
 (defconst ogent-task--fields
   '(:id :title :workspace :worktree :baseline :root :agent :model :adapter
-	:conversation :status :check :checks :check-exit :source :source-id)
+        :conversation :status :check :checks :check-exit :source :source-id
+        :patch-digest)
   "Durable string-valued task fields stored in Org properties.")
 
 (defun ogent-task--property (key)
@@ -275,9 +279,21 @@ properties when present.  With no Armory, use the selected native model."
   "Save RECORD's proposed patch relative to its initial snapshot."
   (let ((worktree (plist-get record :worktree)))
     (ogent-task--git worktree "add" "--all")
-    (with-temp-file (ogent-task--file record "patch.diff")
-      (insert (ogent-task--git worktree "diff" "--cached" "--binary"
-                               (plist-get record :baseline))))))
+    (let* ((patch (ogent-task--git worktree "diff" "--cached" "--binary"
+                                   (plist-get record :baseline)))
+           (bytes (encode-coding-string patch 'utf-8-unix))
+           (coding-system-for-write 'no-conversion))
+      (write-region bytes nil (ogent-task--file record "patch.diff") nil 'silent)
+      (plist-put record :patch-digest (secure-hash 'sha256 bytes)))))
+
+(defun ogent-task--patch-bytes (record)
+  "Return the literal patch bytes for RECORD, or nil if missing."
+  (let ((file (ogent-task--file record "patch.diff")))
+    (when (file-regular-p file)
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally file)
+        (buffer-string)))))
 
 (defun ogent-task--complete (record)
   "Collect RECORD's patch and publish its final review state."
@@ -426,18 +442,56 @@ properties when present.  With no Armory, use the selected native model."
       (save-buffer))
     record))
 
+(defun ogent-task--verified-patch (record expected-digest)
+  "Check RECORD and EXPECTED-DIGEST against the patch and return its bytes."
+  (let* ((bytes (or (ogent-task--patch-bytes record)
+                    (user-error "Task patch.diff is missing")))
+         (digest (secure-hash 'sha256 bytes))
+         (recorded (plist-get record :patch-digest))
+         (review (or ogent-task-patch--record
+                     (cl-loop for buffer in (buffer-list)
+                              for view = (buffer-local-value 'ogent-task-patch--record buffer)
+                              when (equal (plist-get view :file) (plist-get record :file))
+                              return view)))
+         (reviewed (plist-get review :review-digest)))
+    (when (string-empty-p bytes)
+      (user-error "This task has no proposed file changes"))
+    (when (string-empty-p (or recorded "")) (setq recorded nil))
+    (unless (or expected-digest recorded reviewed)
+      (user-error "Review the task patch before applying it"))
+    (when review
+      (dolist (key '(:id :file :workspace :baseline))
+        (unless (equal (plist-get review key) (plist-get record key))
+          (user-error "Task target changed; refresh the review"))))
+    (dolist (expected (list expected-digest recorded reviewed))
+      (when (and expected (not (equal expected digest)))
+        (user-error "Task patch.diff changed; refresh and review it again")))
+    bytes))
+
+(defun ogent-task--apply-bytes (workspace bytes &rest args)
+  "Run Git apply in WORKSPACE with verified BYTES and ARGS."
+  (with-temp-buffer
+    (let ((default-directory (file-name-as-directory workspace))
+          (coding-system-for-write 'no-conversion))
+      (unless (zerop (apply #'call-process-region bytes nil "git" nil t nil "apply" args))
+        (user-error "Task Git operation failed: %s" (string-trim (buffer-string))))
+      (buffer-string))))
+
 ;;;###autoload
-(defun ogent-task-apply ()
-  "Apply the reviewed task patch after checking disk and unsaved buffers."
+(defun ogent-task-apply (&optional expected-digest)
+  "Apply the reviewed patch after checking its optional EXPECTED-DIGEST."
   (interactive)
   (let* ((record (ogent-task--read (ogent-task--current-file)))
          (workspace (plist-get record :workspace))
-         (patch (ogent-task--file record "patch.diff"))
-         (paths (split-string (ogent-task--git workspace "apply" "--numstat" "-z" patch)
-                              "\0" t))
-         buffers)
+         bytes paths buffers)
     (when (member (plist-get record :status) '("running" "checking" "applied" "cancelled" "rejected"))
       (user-error "Task is %s; no patch can be applied" (plist-get record :status)))
+    (unless (and workspace (file-name-absolute-p workspace)
+                 (not (file-remote-p workspace)) (file-directory-p workspace))
+      (user-error "Task workspace is unavailable: %s" workspace))
+    (setq bytes (ogent-task--verified-patch record expected-digest)
+          paths (split-string (ogent-task--apply-bytes workspace bytes "--numstat" "-z")
+                              "\0" t))
     (unless paths (user-error "This task has no proposed file changes"))
     (dolist (row paths)
       (unless (string-match "\t[^\t]*\t" row) (user-error "Unsupported patch file record"))
@@ -446,8 +500,8 @@ properties when present.  With no Armory, use the selected native model."
           (when (buffer-modified-p buffer)
             (user-error "Save or undo changes in %s before applying this patch" (buffer-name buffer)))
           (push buffer buffers))))
-    (ogent-task--git workspace "apply" "--check" "--binary" patch)
-    (ogent-task--git workspace "apply" "--binary" patch)
+    (ogent-task--apply-bytes workspace bytes "--check" "--binary")
+    (ogent-task--apply-bytes workspace bytes "--binary")
     (dolist (buffer buffers)
       (with-current-buffer buffer (revert-buffer t t)))
     (plist-put record :status "applied")

@@ -8,6 +8,7 @@
 (require 'ogent-test-helper)
 (require 'ogent-models)
 (require 'ogent-ui-toolcalls)
+(require 'inline-diff)
 
 (defun ogent-ui-toolcalls-tests--break-ledger-file (file)
   "Make original ledger FILE unwritable and return its retained start copy."
@@ -151,6 +152,218 @@
             (should-not (file-exists-p (expand-file-name "future.org" other)))
             (should-not (file-exists-p (expand-file-name "future.org" origin)))))))))
 
+(defmacro ogent-ui-toolcalls-tests--with-target (&rest body)
+  "Run BODY with an isolated file target and review buffer."
+  (declare (indent 0) (debug t))
+  `(let* ((root (ogent-test--provision-store-directory 'tools))
+          (file (expand-file-name "target.txt" root))
+          (ogent-tool-registry (copy-tree ogent-tools-default-registry))
+          (ogent-tool-require-approval nil)
+          (ogent-ledger-enabled nil)
+          (ogent-ui-edit-preview-style 'diff-block)
+          (ogent-ui--pending-diffs (make-hash-table :test 'equal)))
+     (with-temp-buffer
+       (org-mode)
+       ,@body)))
+
+(defun ogent-ui-toolcalls-tests--refused (id reason)
+  "Check that accepting ID fails for REASON before the tool runs."
+  (let ((info (gethash id ogent-ui--pending-diffs)) executed)
+    (goto-char (plist-get info :marker))
+    (cl-letf (((symbol-function 'ogent-ui--execute-tool)
+               (lambda (&rest _) (setq executed t))))
+      (should-not (ogent-diff-accept)))
+    (should-not executed)
+    (should (eq (plist-get info :status) 'error))
+    (should (string-match-p reason (plist-get info :result)))
+    (should (search-forward "Status: [ERROR" nil t))))
+
+(ert-deftest ogent-ui-toolcalls-write-refuses-changed-or-deleted-target ()
+  "Reject byte changes and deletion even when retrying the same proposal."
+  (ogent-ui-toolcalls-tests--with-target
+    (write-region "old\n" nil file nil 'silent)
+    (let ((id (ogent-ui--show-diff-for-tool
+               "write-file" (list :file_path file :content "new"))))
+      (write-region "OLD\n" nil file nil 'silent)
+      (ogent-ui-toolcalls-tests--refused id "changed")
+      (delete-file file)
+      (ogent-ui-toolcalls-tests--refused id "changed")
+      (should-not (file-exists-p file)))))
+
+(ert-deftest ogent-ui-toolcalls-write-refuses-competing-creation ()
+  "Distinguish a missing file from an empty file created during review."
+  (ogent-ui-toolcalls-tests--with-target
+    (let ((id (ogent-ui--show-diff-for-tool
+               "write-file" (list :file_path file :content "proposal"))))
+      (with-temp-file file)
+      (ogent-ui-toolcalls-tests--refused id "changed")
+      (should (zerop (file-attribute-size (file-attributes file)))))))
+
+(ert-deftest ogent-ui-toolcalls-write-rechecks-before-rename ()
+  "Preserve an intervening edit made while staging the reviewed write."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "old"))
+    (let ((id (ogent-ui--show-diff-for-tool
+               "write-file" (list :file_path file :content "proposal")))
+          (write (symbol-function 'write-region))
+          staged)
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'write-region)
+                 (lambda (start end path &rest args)
+                   (prog1 (apply write start end path args)
+                     (when (string-prefix-p ".ogent-" (file-name-nondirectory path))
+                       (setq staged path)
+                       (funcall write "intervening" nil file nil 'silent))))))
+        (should-not (ogent-diff-accept)))
+      (should (eq (plist-get (gethash id ogent-ui--pending-diffs) :status) 'error))
+      (should staged)
+      (should-not (file-exists-p staged))
+      (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                     "intervening")))))
+
+(ert-deftest ogent-ui-toolcalls-reviewed-state-only-guards-its-target ()
+  "Allow an unrelated atomic update while reviewing a new file."
+  (ogent-ui-toolcalls-tests--with-target
+    (let ((other (expand-file-name "other.txt" root))
+          (execute (symbol-function 'ogent-ui--execute-tool)))
+      (with-temp-file other (insert "old"))
+      (ogent-ui--show-diff-for-tool "write-file" (list :file_path file :content "new"))
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'ogent-ui--execute-tool)
+                 (lambda (name args)
+                   (ogent-tools--write-atomically other "updated")
+                   (funcall execute name args))))
+        (should (ogent-diff-accept)))
+      (should (equal "updated" (with-temp-buffer (insert-file-contents other) (buffer-string))))
+      (should (equal "new" (with-temp-buffer (insert-file-contents file) (buffer-string)))))))
+
+(ert-deftest ogent-ui-toolcalls-write-protects-unsaved-buffer ()
+  "Refuse dirty targets both before review and at acceptance."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "old"))
+    (let* ((args (list :file_path file :content "proposal"))
+           (id (ogent-ui--show-diff-for-tool "write-file" args))
+           (buffer (find-file-noselect file)))
+      (unwind-protect
+          (progn
+            (with-current-buffer buffer (goto-char (point-max)) (insert " draft"))
+            (ogent-ui-toolcalls-tests--refused id "Unsaved")
+            (should-error (ogent-ui--show-diff-for-tool "write-file" args) :type 'user-error)
+            (should (equal (with-current-buffer buffer (buffer-string)) "old draft"))
+            (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) "old")))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)))))
+
+(ert-deftest ogent-ui-toolcalls-accept-all-skips-stale-replace-all ()
+  "Preserve new matches while applying an independent fresh proposal."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "match"))
+    (let* ((other (expand-file-name "other.txt" root))
+           (stale (ogent-ui--show-diff-for-tool
+                   "edit-file" (list :file_path file :old_string "match"
+                                     :new_string "edited" :replace_all t)))
+           (fresh (ogent-ui--show-diff-for-tool
+                   "write-file" (list :file_path other :content "ok"))))
+      (with-temp-file file (insert "match match"))
+      (ogent-accept-all-diffs)
+      (should (eq (plist-get (gethash stale ogent-ui--pending-diffs) :status) 'error))
+      (should (eq (plist-get (gethash fresh ogent-ui--pending-diffs) :status) 'applied))
+      (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                     "match match"))
+      (should (equal (with-temp-buffer (insert-file-contents other) (buffer-string)) "ok")))))
+
+(ert-deftest ogent-ui-toolcalls-accept-unchanged-edit ()
+  "Apply the reviewed replacement when disk and visiting buffers are clean."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "old old"))
+    (let ((id (ogent-ui--show-diff-for-tool
+               "edit-file" (list :file_path file :old_string "old"
+                                 :new_string "new" :replace_all t))))
+      (goto-char (point-min))
+      (should (ogent-diff-accept))
+      (should (eq (plist-get (gethash id ogent-ui--pending-diffs) :status) 'applied))
+      (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                     "new new")))))
+
+(ert-deftest ogent-ui-toolcalls-inline-refuses-stale-file ()
+  "Reject an intervening disk edit even if the original match still exists."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "old\n"))
+    (let ((ogent-ui-edit-preview-style 'inline-diff)
+          (source (find-file-noselect file)))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (ogent-ui--show-diff-for-tool
+               "edit-file" (list :file_path file :old_string "old" :new_string "new"))
+              (with-temp-file file (insert "old\nextra\n"))
+              (with-current-buffer source
+                (should (equal "old\n" (buffer-string)))
+                (should-not (buffer-modified-p))
+                (should-error (inline-diff-accept-all) :type 'user-error)
+                (should inline-diff-mode)
+                (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+                  (inline-diff-reject-all))
+                (should-not inline-diff-mode)
+                (should-not (buffer-modified-p)))
+              (should (equal "old\nextra\n"
+                             (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+          (kill-buffer source))))))
+
+(ert-deftest ogent-ui-toolcalls-inline-write-protects-new-file-and-draft ()
+  "Preserve a competing creation and unsaved text on inline acceptance."
+  (ogent-ui-toolcalls-tests--with-target
+    (let ((ogent-ui-edit-preview-style 'inline-diff)
+          (source (find-file-noselect file)))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (ogent-ui--show-diff-for-tool "write-file" (list :file_path file :content "new"))
+              (with-current-buffer source
+                (should-not (buffer-modified-p))
+                (insert "draft")
+                (should-error (inline-diff-accept-all) :type 'user-error)
+                (should (equal "draft" (buffer-string)))
+                (should-not (file-exists-p file))
+                (erase-buffer)
+                (set-buffer-modified-p nil)
+                (with-temp-file file (insert "other"))
+                (should-error (inline-diff-accept-all) :type 'user-error)
+                (should (equal "other"
+                               (with-temp-buffer (insert-file-contents file) (buffer-string))))))
+          (with-current-buffer source (set-buffer-modified-p nil))
+          (kill-buffer source))))))
+
+(ert-deftest ogent-ui-toolcalls-inline-accept-keeps-source-clean ()
+  "Apply successive inline proposals without dirtying the visiting buffer."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "old old\n"))
+    (let ((ogent-ui-edit-preview-style 'inline-diff)
+          (source (find-file-noselect file))
+          (replacement (copy-sequence "new")))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (ogent-ui--show-diff-for-tool
+               "edit-file" (list :file_path file :old_string "old"
+                                 :new_string replacement :replace_all t))
+              (aset replacement 0 ?X)
+              (with-current-buffer source
+                (should (equal "old old\n" (buffer-string)))
+                (should-not (buffer-modified-p))
+                (should inline-diff--overlays)
+                (call-interactively (key-binding (kbd "C-c C-c")))
+                (should (equal "new new\n" (buffer-string)))
+                (should-not (buffer-modified-p))
+                (should-not inline-diff-mode))
+              (ogent-ui--show-diff-for-tool "write-file" (list :file_path file :content "next\n"))
+              (with-current-buffer source
+                (inline-diff-accept-all)
+                (should (equal "next\n" (buffer-string)))
+                (should-not (buffer-modified-p)))
+              (should (equal "next\n" (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+          (kill-buffer source))))))
+
 (ert-deftest ogent-ui-toolcalls-accept-all-skips-deleted-block ()
   "Apply only the remaining proposal when its marker moves onto a deleted one."
   (let* ((root (ogent-test--provision-store-directory 'tools))
@@ -215,20 +428,43 @@
           (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
                          "before")))))))
 
+(ert-deftest ogent-ui-toolcalls-rerun-dispatches-write-alias ()
+  "Dispatch an aliased drawer write for review without creating the file."
+  (ogent-ui-toolcalls-tests--with-target
+    (let ((dispatch (symbol-function 'ogent-tool-execution-call)) called)
+      (ogent-ui--insert-tool-drawer "write" (list :file_path file :content "new") "old")
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'ogent-tool-execution-call)
+                 (lambda (name args callback prompt)
+                   (setq called (list name prompt))
+                   (funcall dispatch name args callback prompt))))
+        (ogent-tool-rerun))
+      (should (equal called '("write-file" t)))
+      (should (= 1 (length (ogent-ui-pending-diffs))))
+      (should-not (file-exists-p file)))))
+
 (ert-deftest ogent-ui-toolcalls-rerun-updates-non-edit-result ()
-  "Keep direct execution and result replacement for non-edit tools."
-  (with-temp-buffer
-    (org-mode)
-    (ogent-ui--insert-tool-drawer "read-file" '(:file_path "example") "stale")
+  "Replace the result of an approved read with its new text."
+  (ogent-ui-toolcalls-tests--with-target
+    (with-temp-file file (insert "updated\n"))
+    (ogent-ui--insert-tool-drawer "read-file" (list :file_path file) "stale")
     (goto-char (point-min))
-    (cl-letf (((symbol-function 'ogent-ui--execute-tool)
-               (lambda (name args)
-                 (should (equal name "read-file"))
-                 (should (equal args '(:file_path "example")))
-                 "updated")))
-      (ogent-tool-rerun))
+    (ogent-tool-rerun)
     (should (search-forward "updated" nil t))
     (should-not (string-match-p "stale" (buffer-string)))))
+
+(ert-deftest ogent-ui-toolcalls-rerun-denied-shell-keeps-drawer ()
+  "Deny a shell alias before executing it or replacing the drawer result."
+  (ogent-ui-toolcalls-tests--with-target
+    (let ((ogent-tool-require-approval t)
+          (ogent-tool--denied-tools '("bash")))
+      (ogent-ui--insert-tool-drawer
+       "shell" (list :command (concat "touch " (shell-quote-argument file))) "previous")
+      (goto-char (point-min))
+      (let ((drawer (buffer-string)))
+        (should-error (ogent-tool-rerun) :type 'user-error)
+        (should (equal drawer (buffer-string)))
+        (should-not (file-exists-p file))))))
 
 (provide 'ogent-ui-toolcalls-tests)
 ;;; ogent-ui-toolcalls-tests.el ends here

@@ -596,6 +596,102 @@
       (should (equal (plist-get (ogent-debug-last-tool) :result) result))
       (should-not (plist-get (ogent-debug-last-tool) :structured)))))
 
+(ert-deftest ogent-debug-legacy-replay-proposes-writes-and-edits ()
+  "Dispatch legacy writes and edits for review without touching disk."
+  (let* ((root (ogent-test--provision-store-directory 'debug))
+         (file (expand-file-name "review.txt" root))
+         (ogent-tool-registry (copy-tree ogent-tools-default-registry))
+         (ogent-tool-require-approval nil)
+         (ogent-ui-edit-preview-style 'diff-block)
+         (ogent-ui--pending-diffs (make-hash-table :test 'equal))
+         (ogent-debug-tool-history nil)
+         (dispatch (symbol-function 'ogent-tool-execution-call))
+         calls)
+    (with-temp-file file (insert "old"))
+    (let ((previous (get-buffer "*ogent-replay*")))
+      (save-window-excursion
+        (unwind-protect
+            (cl-letf (((symbol-function 'ogent-tool-execution-call)
+                       (lambda (name &rest args)
+                         (push name calls)
+                         (apply dispatch name args))))
+              (dolist (name '(write-file edit_file))
+                (let ((args (append (list :file_path file)
+                                    (if (eq name 'write-file)
+                                        '(:content "new")
+                                      '(:old_string "old" :new_string "new")))))
+                  (ogent-debug-replay-tool (list :name name :args args))))
+              (should (equal (reverse calls) '(write-file edit_file)))
+              (should (= 2 (length (ogent-ui-pending-diffs))))
+              (should-not ogent-debug-tool-history)
+              (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) "old")))
+          (unless previous
+            (when-let ((review (get-buffer "*ogent-replay*")))
+              (kill-buffer review))))))))
+
+(ert-deftest ogent-debug-replay-from-writable-target ()
+  "Keep the writable file buffer clean when replaying an edit to that file."
+  (let* ((root (ogent-test--provision-store-directory 'debug))
+         (file (expand-file-name "source.txt" root))
+         (ogent-tool-registry (copy-tree ogent-tools-default-registry))
+         (ogent-tool-require-approval nil)
+         (ogent-ui-edit-preview-style 'diff-block)
+         (ogent-ui--pending-diffs (make-hash-table :test 'equal))
+         (previous (get-buffer "*ogent-replay*")))
+    (with-temp-file file (insert "old\n"))
+    (save-window-excursion
+      (let ((source (find-file-noselect file)))
+        (unwind-protect
+            (progn
+              (switch-to-buffer source)
+              (should-not buffer-read-only)
+              (goto-char 2)
+              (ogent-debug-replay-tool
+               (list :name 'edit-file
+                     :args (list :file_path file :old_string "old" :new_string "new")))
+              (should (eq (current-buffer) (get-buffer "*ogent-replay*")))
+              (should (ogent-ui--diff-at-point))
+              (with-current-buffer source
+                (should (equal "old\n" (buffer-string)))
+                (should (= 2 (point)))
+                (should-not (buffer-modified-p)))
+              (should (equal "old\n" (with-temp-buffer (insert-file-contents file) (buffer-string))))
+              (should (ogent-diff-accept))
+              (should (equal "new\n" (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+          (with-current-buffer source (set-buffer-modified-p nil))
+          (kill-buffer source)
+          (unless previous
+            (when-let ((review (get-buffer "*ogent-replay*")))
+              (kill-buffer review))))))))
+
+(ert-deftest ogent-debug-replay-from-read-only-history ()
+  "Open an actionable proposal outside the read-only history buffer."
+  (let* ((root (ogent-test--provision-store-directory 'debug))
+         (file (expand-file-name "new.txt" root))
+         (ogent-tool-registry (copy-tree ogent-tools-default-registry))
+         (ogent-tool-require-approval nil)
+         (ogent-ui-edit-preview-style 'diff-block)
+         (ogent-ui--pending-diffs (make-hash-table :test 'equal))
+         (ogent-debug-tool-history nil)
+         (previous (get-buffer "*ogent-replay*")))
+    (save-window-excursion
+      (unwind-protect
+          (with-temp-buffer
+            (insert "## [time] write-file\nID: replay\n")
+            (goto-char (point-min))
+            (ogent-tool-history-mode)
+            (ogent-debug-log-tool-call
+             (list :name 'write-file :id "replay" :args (list :file_path file :content "ok"))
+             "old" 0)
+            (ogent-tool-history-replay-at-point)
+            (should-not (file-exists-p file))
+            (should-not buffer-read-only)
+            (should (ogent-diff-accept))
+            (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) "ok")))
+        (unless previous
+          (when-let ((review (get-buffer "*ogent-replay*")))
+            (kill-buffer review)))))))
+
 (ert-deftest ogent-debug-test-structured-read-replay-retains-column ()
   "Replay structured read arguments through the SDK without losing columns."
   (let* ((root (ogent-test--provision-store-directory 'debug))

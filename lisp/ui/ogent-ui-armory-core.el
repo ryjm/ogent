@@ -462,13 +462,17 @@ When AGENT is non-nil, narrow to that agent."
     (user-error "No Armory file at point"))
   (find-file path))
 
+(defun ogent-armory-ui--canonical-conversation-id (path)
+  "Return the conversation ID from canonical PATH, even if deleted."
+  (save-match-data
+    (when (and path
+               (string-match "/\\.agents/\\.conversations/\\([^/]+\\)/index\\.org\\'" path))
+      (match-string 1 path))))
+
 (defun ogent-armory-ui--canonical-conversation-path-p (path)
   "Return non-nil when PATH is a canonical conversation index."
-  (and path
+  (and (ogent-armory-ui--canonical-conversation-id path)
        (file-readable-p path)
-       (string-equal (file-name-nondirectory path) "index.org")
-       (string-match-p "/\\.agents/\\.conversations/[^/]+/index\\.org\\'"
-                       path)
        (with-temp-buffer
          (insert-file-contents path nil 0 4096)
          (goto-char (point-min))
@@ -523,10 +527,38 @@ TURNS is the turn list; return content for turns matching ROLE."
       (ogent-armory-ui--canonical-conversation-detail root path)
     (ogent-armory-session-detail path)))
 
-(defun ogent-armory-ui--canonical-conversation-id (path)
-  "Return the canonical conversation id from PATH."
-  (file-name-nondirectory
-   (directory-file-name (file-name-directory path))))
+(defun ogent-armory-ui--retry-session (root item)
+  "Retry session ITEM under ROOT in its assigned workspace."
+  (let* ((path (plist-get item :path))
+         (canonical (or (plist-get item :conversation-id)
+                        (ogent-armory-ui--canonical-conversation-id path)))
+         ;; Home, agent and task rows carry only a path and routing fields.
+         (session (if (and path (not canonical))
+                      (ogent-armory-read-session-file path)
+                    item))
+         (id (or canonical (plist-get session :conversation-id)))
+         (conversation (if id
+                           (or (ogent-armory-conversation-read root id)
+                               (user-error "Armory conversation not found: %s" id))
+                         session))
+         (worktree (ogent-armory-runner--task-worktree conversation))
+         (agent (plist-get item :agent))
+         (job (plist-get item :job-id)))
+    (when (and (not worktree)
+               (or (ogent-armory-runner--task-worktree session)
+                   (ogent-armory-runner--task-worktree item)))
+      (user-error "Missing task worktree in conversation %s" id))
+    (cond
+     (worktree
+      (unless id (user-error "Missing task conversation ID"))
+      (let ((plan (ogent-armory-runner-plan
+                   root agent :conversation-id id :workspace worktree
+                   :trigger "org-todo"
+                   :instruction (read-string "Instruction: "))))
+        (when (ogent-armory-runner--confirm plan)
+          (ogent-armory-runner-start plan))))
+     (job (ogent-armory-run-job root agent job))
+     (t (ogent-armory-run-agent root agent (read-string "Instruction: "))))))
 
 (defun ogent-armory-ui--iso-now ()
   "Return the current time as a UTC timestamp."

@@ -8,6 +8,7 @@
 (require 'ogent-test-helper)
 (require 'ogent-task)
 (require 'ogent-ui-task)
+(require 'ogent-ui-armory-conversations)
 
 (defmacro ogent-task-tests--with-repo (&rest body)
   "Run BODY in an isolated repository with a fixture coding agent."
@@ -113,6 +114,83 @@
 	(should-error (ogent-task-apply) :type 'user-error)
 	(should (equal "old\n" (ogent-task-tests--contents path)))))))
 
+(ert-deftest ogent-task-apply-rejects-changed-or-missing-patch ()
+  "Refuse a substituted valid patch and missing bytes before invoking Git."
+  (ogent-task-tests--with-repo
+    (let* ((record (ogent-task-delegate "coder" repo))
+           (patch (ogent-task--file record "patch.diff"))
+           invoked)
+      (ogent-task-tests--wait record)
+      (should (equal (plist-get (ogent-task--read (plist-get record :file)) :patch-digest)
+                     (secure-hash 'sha256 (ogent-task--patch-bytes record))))
+      (with-temp-buffer
+        (insert-file-contents patch)
+        (search-forward "+new\n")
+        (replace-match "+bad\n" t t)
+        (write-region nil nil patch nil 'silent))
+      (cl-letf (((symbol-function 'ogent-task--apply-bytes)
+                 (lambda (&rest _) (setq invoked t) "")))
+        (should-error (ogent-task-apply) :type 'user-error)
+        (delete-file patch)
+        (should-error (ogent-task-apply) :type 'user-error))
+      (should-not invoked)
+      (should (equal "ready" (plist-get (ogent-task--read (plist-get record :file)) :status)))
+      (should (equal "old\n" (ogent-task-tests--contents (expand-file-name "value.txt" repo))))
+      (should-not (file-exists-p (expand-file-name "added.txt" repo))))))
+
+(ert-deftest ogent-task-apply-checks-explicit-digest ()
+  "Require the supplied digest to match the recorded patch before applying."
+  (ogent-task-tests--with-repo
+    (let* ((record (ogent-task-delegate "coder" repo))
+           (path (expand-file-name "value.txt" repo)))
+      (ogent-task-tests--wait record)
+      (should-error (ogent-task-apply (secure-hash 'sha256 "different")) :type 'user-error)
+      (should (equal "old\n" (ogent-task-tests--contents path)))
+      (ogent-task-apply (secure-hash 'sha256 (ogent-task--patch-bytes record)))
+      (should (equal "new\n" (ogent-task-tests--contents path))))))
+
+(ert-deftest ogent-task-empty-patch-has-no-changes ()
+  "Report an empty patch consistently from the source and the reader."
+  (ogent-task-tests--with-repo
+    (with-temp-file ogent-armory-codex-executable
+      (insert "#!/bin/sh\ncat >/dev/null\n"))
+    (let ((record (ogent-task-delegate "coder" repo))
+          (reason "This task has no proposed file changes"))
+      (ogent-task-tests--wait record)
+      (should (equal "" (ogent-task--patch-bytes record)))
+      (should (equal reason (error-message-string (should-error (ogent-task-apply)
+                                                                :type 'user-error))))
+      (with-temp-buffer
+        (ogent-task-patch-mode)
+        (setq-local ogent-task-patch--file (plist-get record :file))
+        (ogent-task-patch-refresh)
+        (should (string-match-p "no file changes" (buffer-string)))
+        (should (equal (plist-get ogent-task-patch--record :review-digest)
+                       (plist-get record :patch-digest)))
+        (should (equal reason (error-message-string
+                               (should-error (ogent-task-patch-apply) :type 'user-error))))))))
+
+(ert-deftest ogent-task-apply-requires-refresh-after-revision ()
+  "Keep the first review pinned while a revision replaces the saved patch."
+  (ogent-task-tests--with-repo
+    (let ((record (ogent-task-delegate "coder" repo))
+          (path (expand-file-name "value.txt" repo)))
+      (ogent-task-tests--wait record)
+      (with-temp-buffer
+        (ogent-task-patch-mode)
+        (setq-local ogent-task-patch--file (plist-get record :file))
+        (ogent-task-patch-refresh)
+        (ogent-task-tests--wait (ogent-task-revise "Better please"))
+        (should (string-match-p (regexp-quote "+new") (buffer-string)))
+        (should-error (ogent-task-patch-apply) :type 'user-error)
+        (should-error (ogent-task-apply) :type 'user-error)
+        (with-current-buffer source (should-error (ogent-task-apply) :type 'user-error))
+        (should (equal "old\n" (ogent-task-tests--contents path)))
+        (ogent-task-patch-refresh)
+        (should (string-match-p (regexp-quote "+better") (buffer-string)))
+        (ogent-task-patch-apply)
+        (should (equal "better\n" (ogent-task-tests--contents path)))))))
+
 (ert-deftest ogent-task-failed-checks-and-no-checks-are-distinct ()
   "Actual nonzero verification output is retained and never described as success."
   (ogent-task-tests--with-repo
@@ -190,6 +268,98 @@
       (should (equal (file-name-as-directory worktree) (plist-get plan :workspace)))
       (should (member (file-name-as-directory worktree) (plist-get plan :args)))
       (should (string-match-p (regexp-quote worktree) (plist-get plan :prompt))))))
+
+(ert-deftest ogent-task-conversation-continue-and-retry-keep-worktree ()
+  "Use the persisted worktree for continuation, retry and direct replanning."
+  (ogent-task-tests--with-repo
+    (let* ((record (ogent-task-delegate "coder" repo))
+           (id (plist-get record :conversation))
+           (worktree (file-name-as-directory (plist-get record :worktree)))
+           (file (ogent-armory-conversation-file root id))
+           plans)
+      (ogent-task-tests--wait record)
+      (should (equal worktree (plist-get (ogent-armory-conversation-read root id)
+                                         :task-worktree)))
+      (with-temp-buffer
+        (ogent-armory-conversation-mode)
+        (setq-local ogent-armory-conversation--root root
+                    ogent-armory-conversation--file file)
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Try again"))
+                  ((symbol-function 'ogent-armory-runner-start)
+                   (lambda (plan) (push plan plans))))
+          (ogent-armory-conversation-continue "Continue")
+          (ogent-armory-conversation-retry)
+          (ogent-armory-ui--retry-session root (list :agent "coder" :path file))))
+      (should (= 3 (length plans)))
+      (push (ogent-armory-runner-plan root "coder" :conversation-id id :workspace repo)
+            plans)
+      (dolist (plan plans)
+        (should (equal id (plist-get plan :conversation-id)))
+        (should (equal worktree (plist-get plan :workspace)))
+        (should (equal "org-todo" (plist-get plan :trigger)))
+        (should (string-match-p (regexp-quote worktree) (plist-get plan :prompt))))
+      (should (equal "old\n" (ogent-task-tests--contents (expand-file-name "value.txt" repo)))))))
+
+(ert-deftest ogent-task-conversation-refuses-missing-worktree ()
+  "Block task retries and continuations after the worktree disappears."
+  (ogent-task-tests--with-repo
+    (let* ((record (ogent-task-delegate "coder" repo))
+           (id (plist-get record :conversation))
+           (file (ogent-armory-conversation-file root id))
+           started)
+      (ogent-task-tests--wait record)
+      (let ((plan (ogent-armory-runner-plan root "coder" :conversation-id id)))
+        (ogent-task--git repo "worktree" "remove" "--force" (plist-get record :worktree))
+        (should-error (ogent-armory-runner-start plan) :type 'user-error))
+      (with-temp-buffer
+        (setq-local ogent-armory-conversation--root root
+                    ogent-armory-conversation--file file)
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Try again"))
+                  ((symbol-function 'ogent-armory-runner-start)
+                   (lambda (_plan) (setq started t))))
+          (should-error (ogent-armory-conversation-continue "Continue") :type 'user-error)
+          (should-error (ogent-armory-conversation-retry) :type 'user-error)
+          (should-error (ogent-armory-runner-plan root "coder" :conversation-id id)
+                        :type 'user-error)
+          (make-directory (plist-get record :worktree))
+          (should-error (ogent-armory-conversation-retry) :type 'user-error)
+          (ogent-armory-conversation-update-properties
+           root id '(("OGENT_TASK_WORKTREE" . "")))
+          (should-error (ogent-armory-conversation-retry) :type 'user-error)
+          (should-not started)))
+      (should (equal "old\n" (ogent-task-tests--contents (expand-file-name "value.txt" repo)))))))
+
+(ert-deftest ogent-task-retry-refuses-missing-conversation ()
+  "Refuse a missing conversation even when the reader returns nil."
+  (let* ((root (ogent-test--provision-store-directory 'task))
+         (item '(:conversation-id "missing" :agent "coder" :job-id "job"))
+         started)
+    (cl-letf (((symbol-function 'ogent-armory-run-job)
+               (lambda (&rest _) (setq started t))))
+      (should-error (ogent-armory-ui--retry-session root item) :type 'user-error)
+      (cl-letf (((symbol-function 'ogent-armory-conversation-read) #'ignore))
+        (should-error (ogent-armory-ui--retry-session root item) :type 'user-error))
+      (should-not started))))
+
+(ert-deftest ogent-task-retry-reads-legacy-task-provenance ()
+  "Refuse a legacy task without a conversation ID even from a sparse row."
+  (let* ((root (ogent-test--provision-store-directory 'task))
+         (path (expand-file-name "session.org" root))
+         (worktree (expand-file-name "worktree" root))
+         (row (list :agent "coder" :job-id "job" :path path))
+         started)
+    (make-directory worktree)
+    (with-temp-file (expand-file-name ".git" worktree))
+    (with-temp-file path
+      (insert "* FAILED Task\n:PROPERTIES:\n:OGENT_AGENT: coder\n"
+              ":OGENT_TRIGGER: org-todo\n:OGENT_TASK_WORKTREE: " worktree "\n:END:\n"))
+    (let ((session (ogent-armory-read-session-file path)))
+      (should (equal "org-todo" (plist-get session :trigger)))
+      (should (equal worktree (plist-get session :task-worktree))))
+    (cl-letf (((symbol-function 'ogent-armory-run-job)
+               (lambda (&rest _) (setq started t))))
+      (should-error (ogent-armory-ui--retry-session root row) :type 'user-error)
+      (should-not started))))
 
 (ert-deftest ogent-task-patch-actions-update-state-and-full-check-reader-returns ()
   "Review exposes real check output and applying immediately updates available actions."

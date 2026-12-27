@@ -474,6 +474,16 @@ when the conversation does not exist or holds no session id."
                          (equal stored-adapter adapter-id)))
             session-id))))))
 
+(defun ogent-armory-runner--task-worktree (record)
+  "Return the required task worktree of RECORD, or nil for ordinary entries."
+  (let ((path (plist-get record :task-worktree)))
+    (when (or path (equal (plist-get record :trigger) "org-todo"))
+      (unless (and path (file-name-absolute-p path) (not (file-remote-p path))
+                   (not (file-symlink-p (directory-file-name path)))
+                   (file-regular-p (expand-file-name ".git" path)))
+        (user-error "Task worktree is unavailable: %s" (or path "no recorded path")))
+      (file-name-as-directory path))))
+
 (cl-defun ogent-armory-runner-plan
     (directory agent-slug
                &key job-id instruction conversation-id conversation-title
@@ -505,14 +515,23 @@ JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt."
                          (ogent-armory-runner--blank-to-nil
                           (plist-get agent :provider))))))
          (provider-symbol (plist-get adapter :provider-symbol))
-         (workspace (if workspace
-                        (file-name-as-directory (expand-file-name workspace))
-                      (ogent-armory-runner--workspace
-                       root
-                       (if (and job (plist-get job :workspace))
-                           (plist-put (copy-sequence agent)
-                                      :workspace (plist-get job :workspace))
-                         agent))))
+         (conversation
+          (when (and conversation-id
+                     (file-exists-p (ogent-armory-conversation-file root conversation-id)))
+            (ogent-armory-conversation-read root conversation-id)))
+         (task-worktree
+          (or (ogent-armory-runner--task-worktree conversation)
+              (when (equal trigger "org-todo")
+                (ogent-armory-runner--task-worktree
+                 (list :trigger trigger :task-worktree workspace)))))
+         (workspace (or task-worktree
+                        (and workspace (file-name-as-directory (expand-file-name workspace)))
+                        (ogent-armory-runner--workspace
+                         root
+                         (if (and job (plist-get job :workspace))
+                             (plist-put (copy-sequence agent)
+                                        :workspace (plist-get job :workspace))
+                           agent))))
          (model (or (ogent-armory-runner--blank-to-nil model)
                     (ogent-armory-runner--effective agent job :model)
                     (ogent-armory-runner--setting
@@ -573,13 +592,14 @@ JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt."
            :stdin (plist-get invocation :stdin)
            :root root
            :workspace workspace
+           :task-worktree task-worktree
            :agent agent
            :job job
            :conversation-id conversation-id
            :resume-session-id resume-session-id
            :conversation-title conversation-title
            :turn-content turn-content
-           :trigger trigger
+           :trigger (if task-worktree "org-todo" trigger)
            :model model
            :effort effort
            :runtime-mode (plist-get invocation :runtime-mode)
@@ -744,6 +764,7 @@ JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt."
            ("OGENT_EXIT_CODE" . "")
            ("OGENT_DURATION" . "")
            ("OGENT_TRIGGER" . ,trigger)
+           ("OGENT_TASK_WORKTREE" . ,(plist-get plan :task-worktree))
            ("OGENT_ADAPTER" . ,(plist-get plan :adapter-id))
            ("OGENT_RUNTIME_MODE" .
             ,(symbol-name (or (plist-get plan :runtime-mode) 'native)))
@@ -767,6 +788,7 @@ JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt."
               :agent (plist-get agent :slug)
               :title (ogent-armory-runner--conversation-title plan)
               :trigger trigger
+              :task-worktree (plist-get plan :task-worktree)
               :status "running"
               :started started
               :last-activity started
@@ -961,6 +983,9 @@ STDERR-BUFFER attached."
 A plan on the in-process gptel adapter never spawns a subprocess: it
 is dispatched to `ogent-armory-native-start', which returns the
 native run state plist instead of a process."
+  (when-let ((worktree (ogent-armory-runner--task-worktree plan)))
+    (unless (equal worktree (plist-get plan :workspace))
+      (user-error "Task workspace changed before dispatch")))
   (if (equal (plist-get (plist-get plan :adapter) :adapter-type)
              "gptel_native")
       (progn

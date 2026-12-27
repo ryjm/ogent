@@ -346,15 +346,7 @@ With FORCE non-nil, invalidate cached Armory data before fetching."
         (plist-get item :agent)
         (plist-get item :job-id)))
       ('session
-       (if-let ((job-id (plist-get item :job-id)))
-           (ogent-armory-run-job
-            ogent-armory-home--root
-            (plist-get item :agent)
-            job-id)
-         (ogent-armory-run-agent
-          ogent-armory-home--root
-          (plist-get item :agent)
-          (read-string "Instruction: "))))
+       (ogent-armory-ui--retry-session ogent-armory-home--root item))
       ('agent
        (ogent-armory-run-agent
         ogent-armory-home--root

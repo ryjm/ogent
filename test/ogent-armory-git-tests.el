@@ -75,6 +75,56 @@
                      (insert-file-contents page)
                      (buffer-string)))))))
 
+(ert-deftest ogent-armory-git-restore-refuses-confirmation-races ()
+  "Protect edits, deletion and competing creation during confirmation."
+  (ogent-armory-git-test-with-temp-dir root
+    (let ((page (ogent-armory-git-test--seed root)) restored)
+      (dolist (change '(edit delete create))
+        (cl-letf (((symbol-function 'yes-or-no-p)
+                   (lambda (_prompt)
+                     (if (eq change 'delete)
+                         (delete-file page)
+                       (with-temp-file page (insert (symbol-name change))))
+                     t))
+                  ((symbol-function 'ogent-armory-git--call)
+                   (lambda (&rest _) (setq restored t))))
+          (should-error (ogent-armory-git-restore-page page) :type 'user-error)
+          (should-not restored)
+          (if (eq change 'delete)
+              (should-not (file-exists-p page))
+            (should (equal (with-temp-buffer (insert-file-contents page) (buffer-string))
+                           (symbol-name change)))))))))
+
+(ert-deftest ogent-armory-git-restore-protects-unsaved-edits ()
+  "Refuse restoration if a visiting buffer changes during confirmation."
+  (ogent-armory-git-test-with-temp-dir root
+    (let* ((page (ogent-armory-git-test--seed root))
+           (buffer (find-file-noselect page)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'yes-or-no-p)
+                     (lambda (_prompt)
+                       (with-current-buffer buffer (insert "Draft"))
+                       t)))
+            (should-error (ogent-armory-git-restore-page page) :type 'user-error)
+            (should (buffer-modified-p buffer))
+            (should-error (ogent-armory-git-restore-page page t) :type 'user-error))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)))))
+
+(ert-deftest ogent-armory-git-restore-confirmed-unchanged-page ()
+  "Restore a tracked page when its contents stay unchanged at the prompt."
+  (ogent-armory-git-test-with-temp-dir root
+    (let* ((page (ogent-armory-git-test--seed root))
+           (before (with-temp-buffer (insert-file-contents page) (buffer-string)))
+           prompted)
+      (with-temp-file page (insert "Discard me"))
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt) (setq prompted t))))
+        (should (equal (ogent-armory-git-restore-page page) "plan.org")))
+      (should prompted)
+      (should (equal (with-temp-buffer (insert-file-contents page) (buffer-string))
+                     before)))))
+
 (ert-deftest ogent-armory-git-commit-stages-selected-files ()
   "Armory git commit stages selected files and records the commit."
   (ogent-armory-git-test-with-temp-dir root

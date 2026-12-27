@@ -106,6 +106,9 @@ Each record is a plist with:
   "Original text snapshots for reversible inline diffs.
 Each entry is a plist with :beg marker, :end marker, and :old-text.")
 
+(defvar-local inline-diff--apply-function nil
+  "Function to apply a deferred preview before clearing its overlays.")
+
 ;;; Snapshot tracking
 
 (defun inline-diff--clear-snapshots ()
@@ -272,7 +275,8 @@ PROPS is additional overlay properties."
   (let ((ov (make-overlay beg end nil t nil)))
     (overlay-put ov 'inline-diff t)
     (overlay-put ov 'inline-diff-type type)
-    (overlay-put ov 'evaporate t)
+    (unless (= beg end)
+      (overlay-put ov 'evaporate t))
     (overlay-put ov 'face (pcase type
                             ('added 'inline-diff-added)
                             ('removed 'inline-diff-removed)
@@ -297,6 +301,49 @@ The text is shown but not actually in the buffer."
     ov))
 
 ;;; Main API
+
+(defun inline-diff--preview-region (beg end text)
+  "Preview replacing the region from BEG to END with TEXT using overlays."
+  (let* ((old (inline-diff--tokenize (buffer-substring-no-properties beg end)))
+         (new (inline-diff--tokenize text))
+         (changes (inline-diff--compute-changes old new))
+         (pos beg))
+    (while changes
+      (let ((change (pop changes)))
+        (if (eq (car change) :add)
+            ;; Keep consecutive additions in order at a single position.
+            (let ((tokens (list (car (nth (cadr change) new)))))
+              (while (eq (caar changes) :add)
+                (push (car (nth (cadr (pop changes)) new)) tokens))
+              (let ((added (propertize (apply #'concat (nreverse tokens))
+                                       'face 'inline-diff-added)))
+                (inline-diff--create-overlay pos pos 'added (list 'before-string added))
+                (push (list :type 'added :start pos :end pos :new-text added)
+                      inline-diff--change-list)))
+          (let* ((token (car (nth (cadr change) old)))
+                 (next (+ pos (length token))))
+            (when (eq (car change) :remove)
+              (inline-diff--create-overlay pos next 'removed)
+              (push (list :type 'removed :start pos :end next :old-text token)
+                    inline-diff--change-list))
+            (setq pos next)))))))
+
+(defun inline-diff-preview (replacements apply-function)
+  "Show REPLACEMENTS without changing buffer text until APPLY-FUNCTION is called.
+Supply (BEG END TEXT) triples in ascending order.  Signal an error from
+APPLY-FUNCTION to keep the preview available for rejection."
+  (when (or inline-diff--apply-function inline-diff--snapshots)
+    (user-error "Resolve the current inline diff first"))
+  (condition-case err
+      (progn
+        (dolist (replacement replacements)
+          (apply #'inline-diff--preview-region replacement))
+        (setq inline-diff--change-list (nreverse inline-diff--change-list)
+              inline-diff--apply-function apply-function)
+        (inline-diff-mode 1))
+    (error
+     (inline-diff-clear)
+     (signal (car err) (cdr err)))))
 
 ;;;###autoload
 (defun inline-diff-words-region (beg end old-text &optional append)
@@ -401,6 +448,7 @@ When KEEP-SNAPSHOTS is non-nil, keep restoration snapshots."
     (when (overlay-buffer ov)
       (delete-overlay ov)))
   (unless keep-snapshots
+    (setq inline-diff--apply-function nil)
     (inline-diff--clear-snapshots))
   (setq inline-diff--overlays nil
         inline-diff--change-list nil
@@ -447,8 +495,10 @@ When KEEP-SNAPSHOTS is non-nil, keep restoration snapshots."
 ;;; Accept/Reject
 
 (defun inline-diff-accept-all ()
-  "Accept every proposed edit (keep buffer as-is, remove overlays)."
+  "Accept every proposed edit, applying any deferred preview first."
   (interactive)
+  (when inline-diff--apply-function
+    (funcall inline-diff--apply-function))
   (inline-diff-clear)
   (run-hooks 'inline-diff-accept-hook)
   (inline-diff-mode -1)

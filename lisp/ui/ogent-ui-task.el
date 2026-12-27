@@ -10,9 +10,6 @@
 (require 'ogent-ui-layout)
 (require 'ogent-ui-section)
 
-(defvar-local ogent-task-patch--record nil
-  "Durable record currently displayed in this reader.")
-
 (defvar ogent-task-patch-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-c") #'ogent-task-patch-apply)
@@ -62,13 +59,14 @@
   "Refresh the task patch while retaining its selected hunk and viewport."
   (interactive)
   (let* ((record (ogent-task--read ogent-task-patch--file))
-         (patch (ogent-task--file record "patch.diff"))
-         (has-patch (and (file-readable-p patch)
-                         (> (file-attribute-size (file-attributes patch)) 0)))
+         (bytes (ogent-task--patch-bytes record))
+         (has-patch (not (string-empty-p (or bytes ""))))
          (inhibit-read-only t))
     (ogent-ui-layout-preserve-location 'ogent-task-location
       (erase-buffer)
-      (setq ogent-task-patch--record record)
+      (setq-local ogent-task-patch--record
+                  (plist-put record :review-digest
+                             (if bytes (secure-hash 'sha256 bytes) :absent)))
       (ogent-task-patch--insert-summary record has-patch)
       (insert "\n" (propertize
                     (if (and has-patch (member (plist-get record :status) '("running" "checking")))
@@ -77,7 +75,7 @@
                     'font-lock-face 'ogent-theme-section-heading))
       (if has-patch
           (let ((start (point)))
-            (insert-file-contents patch)
+            (insert (decode-coding-string bytes 'utf-8-unix))
             (ogent-task-patch--mark-locations start))
         (insert (if (member (plist-get record :status) '("running" "checking"))
                     "Work is still running. Refresh to inspect the result.\n"
@@ -178,7 +176,8 @@
 (defun ogent-task-patch-apply ()
   "Apply the complete task patch and show its updated review state."
   (interactive)
-  (ogent-task-patch--act #'ogent-task-apply))
+  (ogent-task-apply (plist-get ogent-task-patch--record :review-digest))
+  (ogent-task-patch-refresh))
 
 (defun ogent-task-patch-reject ()
   "Reject the task patch and show its updated review state."

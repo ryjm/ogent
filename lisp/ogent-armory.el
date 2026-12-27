@@ -829,6 +829,12 @@ When AGENT-SLUG is non-nil, use it as a fallback for missing metadata."
       (list :id (file-name-base file)
             :name name
             :agent agent
+            :conversation-id (ogent-armory--blank-to-nil
+                              (org-entry-get nil "OGENT_CONVERSATION_ID"))
+            :trigger (ogent-armory--blank-to-nil
+                      (org-entry-get nil "OGENT_TRIGGER"))
+            :task-worktree (ogent-armory--blank-to-nil
+                            (org-entry-get nil "OGENT_TASK_WORKTREE"))
             :provider (ogent-armory--blank-to-nil
                        (org-entry-get nil "OGENT_PROVIDER"))
             :model (ogent-armory--blank-to-nil

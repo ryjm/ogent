@@ -24,7 +24,6 @@
 (defvar ogent-zen-mode)
 (defvar ogent-zen-tool-calls-inline)
 (defvar ogent-tools-project-root)
-(defvar ogent-edit-display-method)
 
 ;; Zen out-of-band tool recording (decoupled: declare + fboundp, never required).
 (declare-function ogent-zen--tool-record-active-p "ogent-zen-tools" ())
@@ -36,8 +35,7 @@
 (declare-function org-fold-region "org-fold" (from to flag &optional spec))
 
 ;; Inline-edit display (loaded lazily by the edit subsystem).
-(declare-function ogent-edit-display-all "ogent-edit-display")
-(declare-function ogent-edit-inline-diff-available-p "ogent-edit-display")
+(declare-function inline-diff-preview "inline-diff" (replacements apply-function))
 
 ;; Tool execution helpers from sibling subsystems.
 (declare-function ogent-tool-spec-get "ogent-models" (name))
@@ -613,13 +611,16 @@ Propose file edits for review after the drawer, keeping its prior result."
                                 (plist-get tool-info :id)))
               (user-error "Cannot locate the end of this tool drawer"))
             (forward-line 1)
-            (unless (eq (ogent-tool-approval-check name args) 'approved)
-              (user-error "Tool execution denied"))
-            (unless (bolp) (insert "\n"))
-            (ogent-ui--show-diff-for-tool name args))
+            (atomic-change-group
+              (unless (bolp) (insert "\n"))
+              (let ((result (ogent-tool-execution-call name args nil t)))
+                (unless (equal (plist-get result :status) "proposed")
+                  (user-error "%s" (plist-get (plist-get result :error) :message))))))
         (message "Re-running %s..." name)
-        (let ((result (ogent-ui--execute-tool name args)))
-          (ogent-tool--replace-result-at-point result)
+        (let ((result (ogent-tool-execution-call name args nil t t)))
+          (unless (equal (plist-get result :status) "ok")
+            (user-error "%s" (plist-get (plist-get result :error) :message)))
+          (ogent-tool--replace-result-at-point (plist-get (plist-get result :data) :value))
           (message "Re-ran %s" name))))))
 
 (defun ogent-tool--parse-args-at-point ()
@@ -674,10 +675,8 @@ When set to `inline-diff', display inline diff previews in the source buffer."
 
 (defun ogent-ui--inline-diff-available-p ()
   "Return non-nil if inline diff preview is available."
-  (and (require 'ogent-edit-display nil 'noerror)
-       (or (and (fboundp 'ogent-edit-inline-diff-available-p)
-                (ogent-edit-inline-diff-available-p))
-           (require 'inline-diff nil 'noerror))))
+  (and (require 'inline-diff nil 'noerror)
+       (fboundp 'inline-diff-preview)))
 
 (defun ogent-ui--tool-edit-occurrences (buffer old-string)
   "Return list of (START . END) occurrences of OLD-STRING in BUFFER."
@@ -758,7 +757,7 @@ When set to `inline-diff', display inline diff previews in the source buffer."
 (defvar ogent-ui--pending-diffs (make-hash-table :test 'equal)
   "Hash table mapping diff-id to pending diff info plists.
 Each entry contains: :id, :file-path, :diff-text, :tool-name,
-:tool-args, :buffer, :marker, :status.")
+:file-state, :tool-args, :buffer, :marker, :status.")
 
 (defvar ogent-ui--diff-seq 0
   "Sequence number for generating unique diff IDs.")
@@ -941,28 +940,48 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
                        (status-text (pcase new-status
                                       ('applied "Status: [APPLIED]")
                                       ('rejected "Status: [REJECTED]")
-                                      ('error "Status: [ERROR - Press 'a' to retry, 'r' to reject]")
+                                      ('error
+                                       (format "Status: [ERROR - %s]"
+                                               (plist-get diff-info :reason)))
                                       (_ "Status: [PENDING]"))))
                   (delete-region start end)
                   (goto-char start)
                   (insert status-text)
+                  (add-text-properties
+                   start (point) (list 'ogent-diff-id diff-id 'keymap ogent-diff-mode-map))
                   (add-face-text-property start (point) status-face))))))))))
 
 (defun ogent-ui--diff-at-point ()
   "Return the diff-id at point, or nil."
   (get-text-property (point) 'ogent-diff-id))
 
+(defun ogent-ui--execute-reviewed-edit (proposal)
+  "Execute PROPOSAL only while its reviewed file state still matches."
+  (let ((path (plist-get proposal :file-path))
+        (state (plist-get proposal :file-state)))
+    (unless state
+      (user-error "Missing file snapshot; review the edit again"))
+    (ogent-tools-check-file-state path state)
+    (let ((ogent-tools--reviewed-state (cons path state)))
+      (ogent-ui--execute-tool (plist-get proposal :tool-name)
+                              (plist-get proposal :tool-args)))))
+
 (defun ogent-ui--apply-diff (diff-id diff-info)
   "Execute DIFF-INFO for DIFF-ID and return non-nil only on success."
-  (let* ((result (ogent-ui--execute-tool (plist-get diff-info :tool-name)
-					 (plist-get diff-info :tool-args)))
-         (status (if (eq (ogent-ui--tool-result-status result) 'error) 'error 'applied)))
+  (let* ((result
+          (condition-case err
+              (ogent-ui--execute-reviewed-edit diff-info)
+            (error (concat "Tool error: " (error-message-string err)))))
+         (status (if (eq (ogent-ui--tool-result-status result) 'error) 'error 'applied))
+         (line (car (split-string (format "%s" result) "\n")))
+         (summary (truncate-string-to-width
+                   (string-remove-prefix "Tool error: " line) 60 nil nil "...")))
     (plist-put diff-info :status status)
     (plist-put diff-info :result result)
+    (plist-put diff-info :reason (and (eq status 'error) summary))
     (puthash diff-id diff-info ogent-ui--pending-diffs)
     (ogent-ui--update-diff-status diff-id status)
-    (message "%s: %s" (if (eq status 'applied) "Applied" "Edit failed")
-             (truncate-string-to-width (format "%s" result) 60 nil nil "..."))
+    (message "%s: %s" (if (eq status 'applied) "Applied" "Edit failed") summary)
     (eq status 'applied)))
 
 (defun ogent-diff-accept ()
@@ -995,78 +1014,87 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
   "Return non-nil if TOOL-NAME is a file editing tool."
   (member tool-name '("write-file" "edit-file")))
 
+(defun ogent-ui--edit-proposal (tool-name tool-args)
+  "Freeze TOOL-NAME and TOOL-ARGS with an absolute path and file snapshot."
+  (let* ((spec (or (ogent-tool-spec-get tool-name)
+                   (seq-find (lambda (entry)
+                               (equal tool-name (symbol-name (plist-get entry :name))))
+                             ogent-tools-default-registry)))
+         (values (ogent-tool-execution-copy-data
+                  (ogent-tool-contract-values spec tool-args)))
+         (path (ogent-tools--resolve-path (car values))))
+    (setcar values path)
+    (list :id (ogent-ui--next-diff-id)
+          :file-path path
+          :file-state (ogent-tools-file-state path)
+          :tool-name tool-name
+          :tool-args (cl-loop for arg in (plist-get spec :args) for value in values
+                              append (list (intern (concat ":" (plist-get arg :name))) value)))))
+
 (defun ogent-ui--show-diff-for-tool (tool-name tool-args)
   "Show a diff preview for TOOL-NAME with TOOL-ARGS.
-Returns the diff-id if a diff was created, nil otherwise."
+Return the diff ID if a diff was created, nil otherwise."
   (if (and (eq ogent-ui-edit-preview-style 'inline-diff)
            (ogent-ui--inline-diff-available-p))
       (ogent-ui--show-inline-diff-for-tool tool-name tool-args)
     (when (eq ogent-ui-edit-preview-style 'inline-diff)
       (message "Inline diff not available; falling back to diff block preview."))
-    (let* ((diff-id (ogent-ui--next-diff-id))
-           (spec (or (ogent-tool-spec-get tool-name)
-                     (seq-find (lambda (entry)
-                                 (equal tool-name (symbol-name (plist-get entry :name))))
-                               ogent-tools-default-registry)))
-           (values (ogent-tool-contract-values spec tool-args))
-           (file-path (ogent-tools--resolve-path (car values)))
-           diff-text)
-      ;; Keep the reviewed target stable if the buffer's project root changes.
-      (setq tool-args (cl-loop for arg in (plist-get spec :args) for value in values
-                               append (list (intern (concat ":" (plist-get arg :name))) value)))
-      (setq tool-args (plist-put tool-args :file_path file-path))
-      (unless file-path
-        (error "No file path in tool args"))
-      ;; Generate diff based on tool type
-      (setq diff-text
+    (let* ((proposal (ogent-ui--edit-proposal tool-name tool-args))
+           (diff-id (plist-get proposal :id))
+           (file-path (plist-get proposal :file-path))
+           (args (plist-get proposal :tool-args))
+           (diff-text
             (pcase tool-name
-              ("write-file"
-               (ogent-ui--generate-diff file-path (nth 1 values)))
+              ("write-file" (ogent-ui--generate-diff file-path (plist-get args :content)))
               ("edit-file"
-               (ogent-ui--generate-diff file-path nil (nth 1 values)
-                                        (nth 2 values) (nth 3 values)))
-              (_ (error "Unknown edit tool: %s" tool-name))))
-      ;; Insert the diff block
+               (ogent-ui--generate-diff file-path nil (plist-get args :old_string)
+                                        (plist-get args :new_string)
+                                        (plist-get args :replace_all)))
+              (_ (error "Unknown edit tool: %s" tool-name)))))
+      (ogent-tools-check-file-state file-path (plist-get proposal :file-state))
       (let ((marker (ogent-ui--insert-diff-block diff-id file-path diff-text 'pending)))
-        ;; Store pending diff info
         (puthash diff-id
-                 (list :id diff-id
-                       :file-path file-path
-                       :diff-text diff-text
-                       :tool-name tool-name
-                       :tool-args tool-args
-                       :buffer (current-buffer)
-                       :marker marker
-                       :status 'pending)
+                 (append proposal (list :diff-text diff-text :buffer (current-buffer)
+                                        :marker marker :status 'pending))
                  ogent-ui--pending-diffs)
         diff-id))))
 
+(defun ogent-ui--accept-inline-edit (proposal)
+  "Apply PROPOSAL to its reviewed file and refresh the visiting buffer."
+  (unless (equal buffer-file-name (plist-get proposal :file-path))
+    (user-error "The buffer no longer visits the reviewed file"))
+  (let ((result (ogent-ui--execute-reviewed-edit proposal)))
+    (when (eq (ogent-ui--tool-result-status result) 'error)
+      (user-error "%s" result)))
+  (unless (buffer-modified-p)
+    (revert-buffer t t t)))
+
 (defun ogent-ui--show-inline-diff-for-tool (tool-name tool-args)
   "Show an inline diff preview for TOOL-NAME with TOOL-ARGS.
-Returns a generated diff-id for tracking."
+Leave the source text untouched until the reviewed tool runs on acceptance."
   (unless (ogent-ui--inline-diff-available-p)
     (error "Inline-diff not available"))
-  (let* ((diff-id (ogent-ui--next-diff-id))
-         (file-path (ogent-tools--resolve-path
-                     (or (plist-get tool-args :file-path)
-                         (plist-get tool-args :file_path)))))
-    (unless file-path
-      (error "No file path in tool args"))
-    (let* ((buffer (find-file-noselect file-path))
-           (edits (ogent-ui--tool-edits-for-inline-diff tool-name tool-args buffer)))
-      (with-current-buffer buffer
-        (let ((ogent-edit-display-method 'inline-diff))
-          (ogent-edit-display-all edits)))
-      (display-buffer buffer)
-      (ogent-ui--insert-tool-block
-       tool-name
-       tool-args
-       (format (concat "Inline diff preview opened in %s "
-                       "(%d change(s)). Use C-c C-c to accept, "
-                       "C-c C-k to reject, then save the buffer.")
-               file-path
-               (length edits))))
-    diff-id))
+  (let* ((proposal (ogent-ui--edit-proposal tool-name tool-args))
+         (file-path (plist-get proposal :file-path))
+         (args (plist-get proposal :tool-args))
+         (buffer (find-file-noselect file-path)))
+    (with-current-buffer buffer
+      (when (buffer-narrowed-p)
+        (user-error "Widen %s before reviewing file changes" (buffer-name)))
+      (let ((edits (ogent-ui--tool-edits-for-inline-diff tool-name args buffer)))
+        (ogent-tools-check-file-state file-path (plist-get proposal :file-state))
+        (inline-diff-preview
+         (mapcar (lambda (edit)
+                   (list (ogent-edit-start-pos edit) (ogent-edit-end-pos edit)
+                         (ogent-edit-new-text edit)))
+                 edits)
+         (lambda () (ogent-ui--accept-inline-edit proposal)))
+        (goto-char (ogent-edit-start-pos (car edits)))))
+    (display-buffer buffer)
+    (ogent-ui--insert-tool-block
+     tool-name tool-args
+     (format "Review %s.  Use C-c C-c to apply to disk or C-c C-k to reject." file-path))
+    (plist-get proposal :id)))
 
 (defun ogent-ui-pending-diffs ()
   "Return a list of all pending diff info plists."
@@ -1080,7 +1108,7 @@ Returns a generated diff-id for tracking."
 (defun ogent-accept-all-diffs ()
   "Accept pending diffs whose review blocks remain in the current buffer."
   (interactive)
-  (let ((count 0))
+  (let ((count 0) (failed 0))
     (maphash (lambda (diff-id info)
                (when-let* ((marker (plist-get info :marker))
                            ((memq (plist-get info :status) '(pending error)))
@@ -1090,10 +1118,11 @@ Returns a generated diff-id for tracking."
                            ((<= (point-min) marker))
                            ((< marker (point-max)))
                            ((equal (get-text-property marker 'ogent-diff-id) diff-id)))
-                 (when (ogent-ui--apply-diff diff-id info)
-                   (cl-incf count))))
+                 (if (ogent-ui--apply-diff diff-id info)
+                     (cl-incf count)
+                   (cl-incf failed))))
              ogent-ui--pending-diffs)
-    (message "Applied %d diff(s)" count)))
+    (message "Applied %d diff(s), %d failed" count failed)))
 
 (defun ogent-reject-all-diffs ()
   "Reject all pending diffs in the current buffer."

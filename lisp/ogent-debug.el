@@ -22,9 +22,10 @@
 
 (require 'cl-lib)
 
-(declare-function ogent-ui--execute-tool "ogent-ui-toolcalls")
-(declare-function ogent-tool-execution-call "ogent-tool-execution")
-(declare-function ogent-tool-approval-check "ogent-tool-approval")
+(declare-function ogent-ui--is-edit-tool-p "ogent-ui-toolcalls" (tool-name))
+(declare-function ogent-tool--name-string "ogent-tool-approval" (tool-name))
+(declare-function ogent-tool-execution-call "ogent-tool-execution"
+                  (name args &optional callback prompt legacy))
 (declare-function gptel-backend-name "ext:gptel" t t)
 (defvar ogent-tool-allow-list)
 (defvar ogent-tool--denied-tools)
@@ -514,14 +515,18 @@ ENTRY should be a plist from `ogent-debug-tool-history'."
         (args (plist-get entry :args)))
     (message "Replaying %s..." name)
     (require 'ogent-ui)
-    (let ((result
-           (if (plist-get entry :structured)
-               (progn
-                 (require 'ogent-tool-execution)
-                 (ogent-tool-execution-call name args nil t))
-             (if (eq (ogent-tool-approval-check name args) 'approved)
-                 (ogent-ui--execute-tool name args)
-               "Tool execution denied by user"))))
+    (let* ((edit (ogent-ui--is-edit-tool-p (ogent-tool--name-string name)))
+           (review (and edit (get-buffer-create "*ogent-replay*")))
+           (directory default-directory)
+           (result
+            (with-current-buffer (or review (current-buffer))
+              (when review (goto-char (point-max)))
+              (let ((default-directory directory))
+                (save-excursion
+                  (ogent-tool-execution-call
+                   name args nil t (not (plist-get entry :structured))))))))
+      (when (and review (equal (plist-get result :status) "proposed"))
+        (pop-to-buffer review))
       (message "Replay result: %s" result))))
 
 (defun ogent-debug-last-tool ()
