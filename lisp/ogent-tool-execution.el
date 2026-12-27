@@ -11,7 +11,9 @@
 (require 'ogent-ledger)
 (require 'ogent-tool-contract)
 (declare-function ogent-tool-spec-get "ogent-models")
-(declare-function ogent-ui--execute-tool "ogent-ui-toolcalls")
+(declare-function ogent-ui--execute-tool "ogent-ui-toolcalls"
+                  (name args &optional structured))
+(declare-function ogent-ui--tool-result-status "ogent-ui-toolcalls" (result))
 (declare-function ogent-ui--is-edit-tool-p "ogent-ui-toolcalls")
 (declare-function ogent-ui--show-diff-for-tool "ogent-ui-toolcalls")
 (declare-function ogent-tools--resolve-path "ogent-tools")
@@ -244,14 +246,13 @@ Adapt native callback-last tools to the result contract."
           (and (processp process) process))
       (error (funcall complete nil err) nil))))
 
-(defun ogent-tool-execution-call (name args &optional callback prompt)
-  "Execute registered NAME with named ARGS and return a typed result.
-Validate before approval.  Never prompt for approval: return approval_required
-when policy needs a decision.  Preserve the existing edit review and ledger
-owners.  Prefer registered structured result functions when available.
+(defun ogent-tool-execution-call (name args &optional callback prompt legacy)
+  "Dispatch NAME with ARGS, optional CALLBACK, PROMPT and LEGACY flags.
+Validate before approval.  Ask for approval only when PROMPT is non-nil.
+Return a typed result.  Preserve the existing edit review and ledger
+owners.  Use text results for synchronous LEGACY history entries.
 When CALLBACK is non-nil, call it once with the terminal result and return
-the process for asynchronous tools.  Other tools can complete immediately.
-PROMPT is reserved for the normal interactive gptel execution path."
+the process for asynchronous tools.  Other tools can complete immediately."
   (when (and callback (not (functionp callback)))
     (user-error "Provide a function callback accepting one terminal result"))
   (let ((phase "unknown_tool") spec canonical schema deferred delivered)
@@ -269,7 +270,7 @@ PROMPT is reserved for the normal interactive gptel execution path."
 						    ogent-tool-registry))))
 		   (setq name (plist-get spec :name)
 			 phase "invalid_arguments"
-			 schema (ogent-tool-execution--schema spec))
+                         schema (if legacy spec (ogent-tool-execution--schema spec)))
 		   (let ((values (ogent-tool-execution-copy-data
 				  (ogent-tool-contract-values schema args))))
 		     (setq canonical
@@ -299,6 +300,11 @@ PROMPT is reserved for the normal interactive gptel execution path."
 			(progn
 			  (ogent-ui--show-diff-for-tool (symbol-name name) canonical)
 			  (ogent-tool-execution-result name "proposed" (list :review_required t))))
+                       (legacy
+                        (let ((text (ogent-ui--execute-tool name canonical)))
+                          (if (eq (ogent-ui--tool-result-status text) 'error)
+                              (ogent-tool-execution-result name "error" nil phase text)
+                            (ogent-tool-execution-result name "ok" (list :value text)))))
 		       ((and callback (or (plist-get spec :result-async-function)
 					  (plist-get spec :async)))
 			(setq deferred t)

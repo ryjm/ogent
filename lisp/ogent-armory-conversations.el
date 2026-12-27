@@ -224,6 +224,7 @@
         ("OGENT_ARMORY_PATH" . ,(plist-get conversation :armory-path))
         ("OGENT_TITLE" . ,title)
         ("OGENT_TRIGGER" . ,(or (plist-get conversation :trigger) "manual"))
+        ("OGENT_TASK_WORKTREE" . ,(plist-get conversation :task-worktree))
         ("OGENT_STATUS" . ,status)
         ("OGENT_STARTED_AT" . ,(plist-get conversation :started))
         ("OGENT_COMPLETED_AT" . ,(plist-get conversation :completed))
@@ -315,6 +316,8 @@ ID is the fallback conversation id."
        :trigger (or (ogent-armory--blank-to-nil
                      (org-entry-get nil "OGENT_TRIGGER"))
                     "manual")
+       :task-worktree (ogent-armory--blank-to-nil
+                       (org-entry-get nil "OGENT_TASK_WORKTREE"))
        :status (ogent-armory-conversations--status
                 (org-entry-get nil "OGENT_STATUS"))
        :started (ogent-armory--blank-to-nil
@@ -453,6 +456,8 @@ Optional filters narrow by AGENT, STATUS, and TRIGGER."
   (list :id (plist-get conversation :id)
         :conversation-id (plist-get conversation :id)
         :record-kind 'conversation
+        :trigger (plist-get conversation :trigger)
+        :task-worktree (plist-get conversation :task-worktree)
         :name (plist-get conversation :title)
         :agent (plist-get conversation :agent)
         :provider (plist-get conversation :provider)
@@ -966,7 +971,9 @@ Include INSTRUCTION as the next user request."
                  :id id
                  :agent (plist-get detail :agent)
                  :title (plist-get detail :name)
-                 :trigger (if (plist-get detail :job-id) "job" "manual")
+                 :trigger (or (plist-get detail :trigger)
+                              (if (plist-get detail :job-id) "job" "manual"))
+                 :task-worktree (plist-get detail :task-worktree)
                  :status status
                  :started finished
                  :completed finished

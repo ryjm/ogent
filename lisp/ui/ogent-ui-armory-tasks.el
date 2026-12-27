@@ -496,15 +496,7 @@ With FORCE non-nil, invalidate cached Armory data first."
          (plist-get item :job-id))))
       ('session
        (ogent-armory-tasks--after-run
-        (if-let ((job-id (plist-get item :job-id)))
-            (ogent-armory-run-job
-             ogent-armory-tasks--root
-             (plist-get item :agent)
-             job-id)
-          (ogent-armory-run-agent
-           ogent-armory-tasks--root
-           (plist-get item :agent)
-           (read-string "Instruction: ")))))
+        (ogent-armory-ui--retry-session ogent-armory-tasks--root item)))
       (_
        (user-error "No runnable Armory task at point")))))
 

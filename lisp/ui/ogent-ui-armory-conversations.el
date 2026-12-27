@@ -187,16 +187,10 @@ With FORCE non-nil, invalidate cached Armory data first."
    (plist-get (ogent-armory-conversations--item) :path)))
 
 (defun ogent-armory-conversations-retry ()
-  "Retry the conversation at point when it links to a job."
+  "Retry the conversation at point in its assigned workspace."
   (interactive)
-  (let ((item (ogent-armory-conversations--item)))
-    (if-let ((job-id (plist-get item :job-id)))
-        (ogent-armory-run-job ogent-armory-conversations--root
-                              (plist-get item :agent)
-                              job-id)
-      (ogent-armory-run-agent ogent-armory-conversations--root
-                              (plist-get item :agent)
-                              (read-string "Instruction: ")))))
+  (ogent-armory-ui--retry-session ogent-armory-conversations--root
+                                  (ogent-armory-conversations--item)))
 
 (defun ogent-armory-conversations-archive ()
   "Archive the conversation at point."
@@ -615,9 +609,12 @@ TURNS is the list of turn plists to insert."
   (let* ((detail (ogent-armory-conversation--detail))
          (agent (plist-get detail :agent))
          (job-id (plist-get detail :job-id))
+         (worktree (ogent-armory-runner--task-worktree detail))
          (conversation-id (ogent-armory-conversation--canonical-id)))
     (unless agent
       (user-error "Conversation has no agent"))
+    (when (and worktree (not conversation-id))
+      (user-error "Missing task conversation ID"))
     (if conversation-id
         (let* ((replay
                 (ogent-armory-conversation-replay-prompt
@@ -627,9 +624,10 @@ TURNS is the list of turn plists to insert."
                  (when job-id (list :job-id job-id))
                  (list :instruction replay
                        :conversation-id conversation-id
+                       :workspace worktree
                        :conversation-title (plist-get detail :name)
                        :turn-content instruction
-                       :trigger "manual"
+                       :trigger (if worktree "org-todo" "manual")
                        :last-resume-result "replay")))
                (plan (apply #'ogent-armory-runner-plan
                             ogent-armory-conversation--root
@@ -655,14 +653,8 @@ TURNS is the list of turn plists to insert."
 (defun ogent-armory-conversation-retry ()
   "Retry this conversation."
   (interactive)
-  (let ((detail (ogent-armory-conversation--detail)))
-    (if-let ((job-id (plist-get detail :job-id)))
-        (ogent-armory-run-job ogent-armory-conversation--root
-                              (plist-get detail :agent)
-                              job-id)
-      (ogent-armory-run-agent ogent-armory-conversation--root
-                              (plist-get detail :agent)
-                              (read-string "Instruction: ")))))
+  (ogent-armory-ui--retry-session ogent-armory-conversation--root
+                                  (ogent-armory-conversation--detail)))
 
 (defun ogent-armory-conversation-mark-done ()
   "Mark this conversation done."

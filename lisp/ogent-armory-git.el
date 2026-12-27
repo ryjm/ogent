@@ -13,6 +13,7 @@
 (require 'ogent-armory)
 (require 'ogent-armory-evil)
 (require 'ogent-armory-data)
+(require 'ogent-tools)
 
 (defgroup ogent-armory-git nil
   "Git commands for Armory roots."
@@ -148,13 +149,15 @@
 
 ;;;###autoload
 (defun ogent-armory-git-restore-page (file &optional force)
-  "Restore Armory FILE from git.
-When FORCE is non-nil, skip confirmation."
+  "Restore Armory FILE from Git, skipping confirmation with FORCE."
   (interactive "fArmory page: ")
-  (let* ((root (ogent-armory-git--require-root file))
-         (relative (file-relative-name (expand-file-name file) root)))
+  (let* ((path (expand-file-name file))
+         (root (ogent-armory-git--require-root path))
+         (relative (file-relative-name path root))
+         (state (ogent-tools-file-state path)))
     (when (or force
               (yes-or-no-p (format "Restore %s from git? " relative)))
+      (ogent-tools-check-file-state path state)
       (ogent-armory-git--call root "restore" "--" relative)
       relative)))
 

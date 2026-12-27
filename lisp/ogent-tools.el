@@ -966,11 +966,41 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
 
 ;;; Tool: Write File
 
+(defvar ogent-tools--reviewed-state nil
+  "Pair (PATH . STATE) for the file currently being applied after review.")
+
+(defun ogent-tools-file-state (path)
+  "Return the SHA-256 digest of PATH or `:absent' for a missing file.
+Refuse to snapshot a file with unsaved edits in a visiting buffer."
+  (dolist (buffer (buffer-list))
+    (when-let* ((file (buffer-file-name buffer))
+                ((buffer-modified-p buffer))
+                ((or (equal path file)
+                     (and (equal (file-remote-p path) (file-remote-p file))
+                          (file-equal-p path file)))))
+      (user-error "Unsaved changes in %s" (buffer-name buffer))))
+  (cond
+   ((file-regular-p path)
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally path)
+      (secure-hash 'sha256 (current-buffer))))
+   ((or (file-exists-p path) (file-symlink-p path))
+    (user-error "Expected a regular file at %s" path))
+   (t :absent)))
+
+(defun ogent-tools-check-file-state (path expected)
+  "Refuse to overwrite PATH unless its state still matches EXPECTED."
+  (unless (equal expected (ogent-tools-file-state path))
+    (user-error "File changed since review; review %s again" path)))
+
 (defun ogent-tools--write-atomically (path content)
   "Write CONTENT to a sibling of PATH and rename it over the target.
 Follow symbolic links.  For remote files, atomicity depends on the
 file handler's rename operation."
-  (let* ((target (if (file-symlink-p path) (file-truename path) path))
+  (let* ((expected (and (equal path (car ogent-tools--reviewed-state))
+                        (cdr ogent-tools--reviewed-state)))
+         (target (if (file-symlink-p path) (file-truename path) path))
          (modes (file-modes target)))
     ;; Renaming requires directory access and can bypass file permissions.
     (unless (and (or (not (file-exists-p target)) (file-regular-p target))
@@ -993,7 +1023,9 @@ file handler's rename operation."
                                'write-region nil nil path nil 0 nil)))))
                 (write-region nil nil temp nil 0)))
             (set-file-modes temp (or modes (logand #o666 (default-file-modes))))
-            (rename-file temp target t)
+            (when expected
+              (ogent-tools-check-file-state path expected))
+            (rename-file temp target (not (eq expected :absent)))
             (setq temp nil))
         (when temp (delete-file temp))))))
 

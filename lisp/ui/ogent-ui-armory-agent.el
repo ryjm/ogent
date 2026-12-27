@@ -353,15 +353,7 @@ With FORCE non-nil, invalidate cached Armory data first."
         (plist-get item :agent)
         (plist-get item :job-id)))
       ('session
-       (if-let ((job-id (plist-get item :job-id)))
-           (ogent-armory-run-job
-            ogent-armory-agent--root
-            (plist-get item :agent)
-            job-id)
-         (ogent-armory-run-agent
-          ogent-armory-agent--root
-          (plist-get item :agent)
-          (read-string "Instruction: "))))
+       (ogent-armory-ui--retry-session ogent-armory-agent--root item))
       (_
        (ogent-armory-agent-compose)))))
 
