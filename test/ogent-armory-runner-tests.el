@@ -218,6 +218,17 @@
                        (directory-file-name
                         (file-truename (plist-get plan :workspace)))))))))
 
+(ert-deftest ogent-armory-runner-distinguishes-same-second-conversations ()
+  "Generate distinct ids even if the clock and random source repeat."
+  (cl-letf (((symbol-function 'format-time-string)
+             (lambda (&rest _) "20260504T090000"))
+            ((symbol-function 'random) (lambda (&rest _) 0)))
+    (dolist (job-id '(nil "daily-review"))
+      (let (ids)
+        (dotimes (_ 3)
+          (push (ogent-armory-runner--conversation-id job-id) ids))
+        (should (= 3 (length (delete-dups ids))))))))
+
 (ert-deftest ogent-armory-runner-records-schedule-linkage ()
   "Runner-created conversations retain schedule keys for calendar linkage."
   (ogent-armory-runner-test-with-temp-dir dir
@@ -246,6 +257,9 @@
                   :trigger "job"
                   :scheduled-at "2026-05-04T09:00"
                   :scheduled-key key)))
+      (should (equal (plist-get plan :conversation-id) "scheduled-run"))
+      (should-not
+       (file-exists-p (ogent-armory-conversation-file dir "scheduled-run")))
       (ogent-armory-runner--create-conversation
        plan
        "2026-05-04T09:00:00-0700")

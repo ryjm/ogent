@@ -94,11 +94,7 @@ Return EDIT."
       ;; Cached positions are stale; rescan for the original text.
       (when (string-empty-p old-text)
         (user-error "Cannot re-anchor a stale insertion without original text"))
-      (let ((matches nil))
-        (save-excursion
-          (goto-char (point-min))
-          (while (search-forward old-text nil t)
-            (push (cons (match-beginning 0) (match-end 0)) matches)))
+      (let ((matches (ogent-edit--search-matches old-text)))
         (pcase (length matches)
           (1
            (setf (ogent-edit-start-pos edit) (caar matches)

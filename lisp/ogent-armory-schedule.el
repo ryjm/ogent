@@ -453,6 +453,7 @@ Armory scope instead of falling back to the global
 
 ;;; Control-plane agenda
 
+(declare-function ogent-armory-actions--claimed-p "ogent-armory-actions" (action))
 (declare-function ogent-armory-actions-read "ogent-armory-actions"
                   (directory conversation-id))
 (declare-function ogent-armory-actions-store "ogent-armory-actions"
@@ -564,7 +565,10 @@ approved status through `ogent-armory-actions-store'."
      root conversation-id
      (mapcar (lambda (action)
                (if (equal (plist-get action :id) action-id)
-                   (plist-put (copy-sequence action) :status "approved")
+                   (progn
+                     (when (ogent-armory-actions--claimed-p action)
+                       (user-error "This proposal has already entered dispatch"))
+                     (plist-put (copy-sequence action) :status "approved"))
                  action))
              (ogent-armory-actions-read root conversation-id)))
     (message "ogent: approved action %s" action-id)))

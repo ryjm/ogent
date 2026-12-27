@@ -379,6 +379,7 @@
           (setenv "HOME" temp-dir)
           (should (ogent-onboard--save-api-key "api.test.com" "sk-99999"))
           (should (file-exists-p authinfo))
+          (should (= (file-modes authinfo) #o600))
           (let ((content (with-temp-buffer
                            (insert-file-contents authinfo)
                            (buffer-string))))
@@ -418,6 +419,73 @@
           (setenv "HOME" temp-dir)
           (should (eq t (ogent-onboard--save-api-key "host" "key"))))
       (setenv "HOME" orig-home))))
+
+(ert-deftest ogent-onboard-save-api-key-preserves-link-and-modes ()
+  "Keep the credential symlink and the permissions of its target."
+  (let* ((process-environment (copy-sequence process-environment))
+         (dir (ogent-test--provision-store-directory 'onboard))
+         (link (expand-file-name ".authinfo" dir))
+         (target (expand-file-name "private/entries" dir)))
+    (setenv "HOME" dir)
+    (make-directory (file-name-directory target))
+    (with-temp-file target (insert "original"))
+    (set-file-modes target #o640)
+    (make-symbolic-link "private/entries" link)
+    (ogent-onboard--save-api-key "fixture" "value")
+    (should (file-symlink-p link))
+    (should (= (file-modes target) #o640))
+    (ogent-test--check-interrupted-write
+     link (lambda ()
+            (should-error (ogent-onboard--save-api-key "fixture" "next")
+                          :type 'file-error)))
+    (should (file-symlink-p link))))
+
+(ert-deftest ogent-onboard-save-api-key-keeps-encryption-handler ()
+  "Stage encrypted authinfo through the original file handler or fail closed."
+  (let* ((process-environment (copy-sequence process-environment))
+         (dir (ogent-test--provision-store-directory 'onboard))
+         (file (expand-file-name ".authinfo.gpg" dir))
+         (file-name-handler-alist nil)
+         staged)
+    (setenv "HOME" dir)
+    (with-temp-file file (insert "original"))
+    (should-error (ogent-onboard--save-api-key "fixture" "value") :type 'user-error)
+    (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                   "original"))
+    (let ((file-name-handler-alist '(("\\.gpg\\'" . ogent-onboard-tests--handler))))
+      (cl-letf (((symbol-function 'ogent-onboard-tests--handler)
+                 (lambda (operation &rest args)
+                   (let ((file-name-handler-alist nil))
+                     (if (eq operation 'write-region)
+                         (progn
+                           (setq staged (nth 2 args))
+                           (write-region "handled" nil staged nil 'silent))
+                       (apply operation args))))))
+        (ogent-onboard--save-api-key "fixture" "value")))
+    (should (string-suffix-p ".gpg" staged))
+    (should-not (file-exists-p staged))
+    (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                   "handled"))))
+
+(ert-deftest ogent-onboard-cancel-before-saving-key ()
+  "Leave credentials untouched when the final setup prompt is cancelled."
+  (let* ((process-environment (copy-sequence process-environment))
+         (dir (ogent-test--provision-store-directory 'onboard))
+         (answers '(t quit)))
+    (setenv "HOME" dir)
+    (cl-letf (((symbol-function 'ogent-onboard--select-model)
+               (lambda (_) '(:id "model")))
+              ((symbol-function 'ogent-onboard--get-api-key) #'ignore)
+              ((symbol-function 'read-passwd) (lambda (&rest _) "value"))
+              ((symbol-function 'ogent-onboard--verify-connection)
+               (lambda (&rest _) t))
+              ((symbol-function 'y-or-n-p)
+               (lambda (_) (if (eq (pop answers) 'quit) (signal 'quit nil) t))))
+      (should (eq 'cancelled
+                  (condition-case nil
+                      (ogent-onboard--run-provider-setup '(:auth-type api-key))
+                    (quit 'cancelled))))
+      (should-not (file-exists-p (expand-file-name ".authinfo" dir))))))
 
 ;;; Configure API Key Flow Tests
 

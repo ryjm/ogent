@@ -402,12 +402,16 @@ Use INSTRUCTION and CONTEXT to build the runner prompt."
     (make-directory (file-name-directory file) t)
     file))
 
+(defvar ogent-armory-runner--conversation-counter (random #x1000000)
+  "Randomly seeded counter for conversation ids in this Emacs process.")
+
 (defun ogent-armory-runner--conversation-id (&optional job-id)
   "Return a fresh canonical conversation id for optional JOB-ID."
   (format "%s-%s-%06x"
           (format-time-string "%Y%m%dT%H%M%S")
           (or job-id "run")
-          (random #x1000000)))
+          (logand #xffffff
+                  (cl-incf ogent-armory-runner--conversation-counter))))
 
 (defun ogent-armory-runner--prompt (agent &optional job instruction context)
   "Return a CLI prompt from AGENT, optional JOB, INSTRUCTION, and CONTEXT."
@@ -492,7 +496,8 @@ when the conversation does not exist or holds no session id."
                effort adapter-id workspace parent-task triggering-agent spawn-depth
                scheduled-at scheduled-key)
   "Return a process plan for AGENT-SLUG under DIRECTORY.
-JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt."
+JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt.
+Use CONVERSATION-ID for a new or existing conversation when supplied."
   (let* ((candidate (ogent-armory--directory directory))
          (root (file-truename
                 (ogent-armory--directory
@@ -885,9 +890,9 @@ JOB-ID selects a recurring job.  INSTRUCTION supplies an ad hoc prompt."
     (ogent-armory-conversation-file root conversation-id)))
 
 (defun ogent-armory-runner--capture-actions (plan output exit-status)
-  "Parse lead action proposals from OUTPUT for PLAN.
-Store proposals as pending actions.  Run only for lead agents on zero
-EXIT-STATUS.  Return stored actions or nil."
+  "Capture proposals from OUTPUT for a lead PLAN with zero EXIT-STATUS.
+Return newly validated proposals or nil.  Only the local action store
+can supply approval and dispatch state."
   (condition-case err
       (when (and (eq exit-status 0)
                  (ogent-armory-agent-lead-p (plist-get plan :agent)))

@@ -26,6 +26,7 @@
 (defvar gptel-use-tools)
 (defvar gptel--request-params)
 (defvar ogent-tools-project-root)
+(defvar ogent-tool-request-active-function)
 
 ;; gptel integration (soft dependency).
 (declare-function ogent-gptel-request "ogent-gptel")
@@ -201,7 +202,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
   (let* ((model (ogent-ui-request-model request))
          (prompt-text (ogent-ui--render-prompt (ogent-ui-request-prompt request)
                                                (ogent-ui-request-context request)))
-         (callback (ogent-ui--make-callback (ogent-ui-request-id request)))
+         (callback (ogent-ui--make-callback (ogent-ui-request-id request) request))
          (backend (ogent-ui--resolve-backend model))
          (model-id (plist-get model :id))
          (preset (or (ogent-ui-request-preset request)
@@ -212,6 +213,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
          ;; Check if OAuth is active (system message is locked)
          (oauth-active (and (fboundp 'ogent-anthropic-oauth-using-bearer-p)
                             (ogent-anthropic-oauth-using-bearer-p)))
+         (ogent-tool-request-active-function (ogent-ui--tool-request-guard request))
          ;; Get enabled tools based on ogent-tools-enabled
          (tools (when (fboundp 'ogent-tools-enabled-list)
                   (ogent-tools-enabled-list)))

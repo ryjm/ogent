@@ -48,6 +48,17 @@
               (equal (buffer-name buf) ogent-edit-diff-buffer-name))
       (kill-buffer buf))))
 
+(ert-deftest ogent-edit-diff-rejects-empty-search ()
+  "Reject an empty SEARCH even when a cached range is present."
+  (with-temp-buffer
+    (insert "source")
+    (let ((edit (make-ogent-edit :old-text "" :new-text "insert"
+                                 :source-buffer (current-buffer)
+                                 :start-pos 1 :end-pos 1 :status 'pending)))
+      (should-error (ogent-edit-diff--apply-edit edit) :type 'user-error)
+      (should (equal (buffer-string) "source"))
+      (should (eq (ogent-edit-status edit) 'pending)))))
+
 ;;; Group-by-file Tests
 
 (ert-deftest ogent-edit-diff-test-group-by-file-single ()

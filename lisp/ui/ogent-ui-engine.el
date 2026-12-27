@@ -22,6 +22,7 @@
 (require 'ogent-ui-errors)
 
 (defvar ogent-zen-mode)
+(defvar ogent-tool-request-active-function)
 
 ;; Request build & send lives downstream; resume/retry dispatch back into it.
 (declare-function ogent-request "ogent-ui-send"
@@ -1179,9 +1180,9 @@ Provides visual feedback via mode-line flash."
                   (t "unknown"))))
       (list :name name :args args :result result))))
 
-(defun ogent-ui--make-callback (request-id)
+(defun ogent-ui--make-callback (request-id &optional owner)
   "Return a gptel callback that streams into REQUEST-ID.
-Handles both regular text responses and tool call responses."
+Ignore late responses after OWNER is replaced, paused or closed."
   (lambda (text info)
     (when (bound-and-true-p ogent-ui-debug-stream-completion)
       (message "[ogent-debug] callback: request-id=%s text=%S text-type=%s null-text=%s info-keys=%s"
@@ -1196,7 +1197,9 @@ Handles both regular text responses and tool call responses."
         (message "[ogent-debug] LOOKUP: request-id=%s found=%s table-size=%s info-status=%s"
                  request-id (if request t nil) (hash-table-count ogent-ui--request-table)
                  (plist-get info :status)))
-      (when request
+      (when (and request (or (not owner) (eq owner request))
+                 (not (ogent-ui-request-closed request))
+                 (not (eq (ogent-ui-request-status request) 'paused)))
         ;; Any callback from gptel is activity: re-arm the inactivity
         ;; watchdog so only a genuine stall trips it.
         (ogent-ui--start-watchdog request)
@@ -1227,7 +1230,9 @@ Handles both regular text responses and tool call responses."
              ;; Tools pending confirmation - gptel owns resuming the request
              ;; through the callback it supplies in the pending call entry.
              (ogent-ui--update-status request 'tool)
-             (ogent-ui--complete-pending-tools (cdr text)))))
+             (let ((ogent-tool-request-active-function
+                    (ogent-ui--tool-request-guard request)))
+               (ogent-ui--complete-pending-tools (cdr text))))))
         ;; Native gptel reports :tool-use on the first response before it
         ;; enters the TOOL state.  Do not execute these ourselves: doing so
         ;; closes ogent before gptel can inject the tool results and ask the

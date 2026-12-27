@@ -37,6 +37,7 @@
 (defvar gptel-tools)
 (defvar gptel-use-tools)
 (defvar gptel--request-params)
+(defvar ogent-tool-request-active-function)
 
 (defvar ogent-armory-native--runs (make-hash-table :test #'equal)
   "Live native run states keyed by canonical conversation file.")
@@ -128,7 +129,7 @@ re-check it."
     (cond
      ((not (functionp (plist-get spec :function)))
       (format "Unknown tool: %s" name))
-     ((eq (ogent-armory-native--approval name args) 'denied)
+     ((not (eq (ogent-armory-native--approval name args) 'approved))
       (format "Tool %s denied by approval policy" name))
      (t
       (let* ((workspace (plist-get plan :workspace))
@@ -345,6 +346,15 @@ eval loop."
 
 ;;; Request loop
 
+(defun ogent-armory-native--tool-request-guard (state)
+  "Return a predicate that rejects tools after STATE finishes or stops."
+  (let* ((plan (plist-get state :plan))
+         (file (plist-get plan :conversation-file)))
+    (lambda ()
+      (and (eq state (gethash file ogent-armory-native--runs))
+           (not (plist-get state :finished))
+           (not (plist-get plan :cancelled))))))
+
 (defun ogent-armory-native--send (state)
   "Issue the next gptel round for STATE.
 Bind the resolved backend, model, and ogent's enabled tools around
@@ -361,7 +371,8 @@ Bind the resolved backend, model, and ogent's enabled tools around
        (plist-get model :backend) model-id))
     (ogent-gptel-ensure-model-on-backend model backend)
     (ogent-models-apply-gptel-props model)
-    (let* ((tools (ogent-tools-enabled-list))
+    (let* ((ogent-tool-request-active-function (ogent-armory-native--tool-request-guard state))
+           (tools (ogent-tools-enabled-list))
            (gptel-backend backend)
            (gptel-model model-id)
            (gptel-cache ogent-gptel-cache)
@@ -388,7 +399,8 @@ Bind the resolved backend, model, and ogent's enabled tools around
 (defun ogent-armory-native--handle-tool-calls (state tool-calls)
   "Complete pending TOOL-CALLS for STATE within the original gptel FSM."
   (ogent-armory-native--record-pending-text state)
-  (ogent-ui--complete-pending-tools tool-calls))
+  (let ((ogent-tool-request-active-function (ogent-armory-native--tool-request-guard state)))
+    (ogent-ui--complete-pending-tools tool-calls)))
 
 (defun ogent-armory-native--handle-tool-results (state results)
   "Record RESULTS that gptel executed itself for STATE.

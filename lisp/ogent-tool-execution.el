@@ -8,6 +8,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'ogent-tool-approval)
+(require 'ogent-ui-approval)
 (require 'ogent-ledger)
 (require 'ogent-tool-contract)
 (declare-function ogent-tool-spec-get "ogent-models")
@@ -178,7 +179,8 @@ or raw filename bytes that cannot be represented as Unicode."
    name "error" nil
    (pcase (car-safe err)
      ('ogent-tool-process-search-timeout "timeout")
-     ('ogent-tool-process-search-cancelled "cancelled")
+     ((or 'ogent-tool-process-search-cancelled 'ogent-tool-request-cancelled)
+      "cancelled")
      ('ogent-tool-process-start-failed "process_start_failed")
      ('ogent-tool-process-unavailable "dependency_missing")
      ('ogent-tool-process-output-error "unsupported_output")
@@ -242,8 +244,10 @@ Adapt native callback-last tools to the result contract."
                                              result)))))))
     (ogent-tool-execution-record-start call effects ledger-context)
     (condition-case err
-        (let ((process (apply function (append values (list complete)))))
-          (and (processp process) process))
+        (progn
+          (ogent-ui-approval-check-active)
+          (let ((process (apply function (append values (list complete)))))
+            (and (processp process) process)))
       (error (funcall complete nil err) nil))))
 
 (defun ogent-tool-execution-call (name args &optional callback prompt legacy)
@@ -289,12 +293,13 @@ the process for asynchronous tools.  Other tools can complete immediately."
 		     ('denied
 		      (ogent-tool-execution-result
 		       name "denied" nil "denied" "Current approval policy denies this tool; ask the user to review the decision"))
-		     (_
+		     ('approved
 		      (setq phase "unavailable")
 		      (unless (ogent-tool-execution-snapshot-equal-p spec (ogent-tool-spec-get name))
 			(user-error "Registry entry changed before execution; rediscover the tool and retry"))
 		      (require 'ogent-ui-toolcalls)
-		      (setq phase "execution_failed")
+                      (ogent-ui-approval-check-active)
+                      (setq phase "execution_failed")
 		      (cond
 		       ((ogent-ui--is-edit-tool-p (symbol-name name))
 			(progn
@@ -312,7 +317,8 @@ the process for asynchronous tools.  Other tools can complete immediately."
 			 spec canonical (ogent-tool-contract-values schema canonical) #'deliver))
 		       (t
 			(let ((data (ogent-ui--execute-tool name canonical t)))
-			  (ogent-tool-execution--success spec canonical data)))))))
+			  (ogent-tool-execution--success spec canonical data)))))
+                     (_ (signal 'ogent-tool-request-cancelled nil))))
                (error
                 (setq deferred nil)
                 (if (eq (car err) 'ogent-tool-ledger-write-failed)
@@ -387,8 +393,9 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
 		       ((not (ogent-tool-execution-snapshot-equal-p snapshot (ogent-tool-spec-get name)))
 			"Tool unavailable: its registry entry changed during approval")
 		       (t
-			(require 'ogent-ui-toolcalls)
-			(cond
+                        (require 'ogent-ui-toolcalls)
+                        (ogent-ui-approval-check-active)
+                        (cond
 			 ((ogent-ui--is-edit-tool-p (symbol-name name))
 			  (ogent-ui--show-diff-for-tool (symbol-name name) args)
 			  "Edit proposed for user review")
@@ -424,7 +431,9 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
                                     terminal)))))))
     (ogent-tool-execution-record-start call effects ledger-context)
     (condition-case err
-        (apply (plist-get spec :function) (append values (list complete)))
+        (progn
+          (ogent-ui-approval-check-active)
+          (apply (plist-get spec :function) (append values (list complete))))
       (error (funcall complete nil (error-message-string err))))))
 
 (provide 'ogent-tool-execution)

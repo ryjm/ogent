@@ -136,14 +136,11 @@
                  (equal text (buffer-substring-no-properties beg end)))
       (when (string-empty-p text)
         (user-error "Insertion comment is stale; mark the insertion again"))
-      (let (matches)
-        (save-excursion
-          (goto-char (point-min))
-          (while (search-forward text nil t) (push (match-beginning 0) matches)))
+      (let ((matches (ogent-edit--search-matches text)))
         (unless (= (length matches) 1)
           (user-error "Comment %s is stale or ambiguous; mark the passage again"
                       (plist-get record :id)))
-        (setq beg (car matches) end (+ beg (length text)))))
+        (setq beg (caar matches) end (cdar matches))))
     (plist-put record :begin beg)
     (plist-put record :end end)
     (plist-put record :marker (copy-marker beg))
