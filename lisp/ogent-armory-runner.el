@@ -19,11 +19,13 @@
 
 (declare-function ogent-armory-actions-parse "ogent-armory-actions" (text))
 (declare-function ogent-armory-actions-validate "ogent-armory-actions")
-(declare-function ogent-armory-actions-store "ogent-armory-actions"
+(declare-function ogent-armory-actions--merge "ogent-armory-actions"
                   (directory conversation-id actions))
 (declare-function make-term "term"
                   (name program &optional startfile &rest switches))
 (declare-function ogent-armory-native-start "ogent-armory-native" (plan))
+(declare-function ogent-armory-native-running-p "ogent-armory-native"
+                  (directory conversation-id))
 (declare-function ogent-armory-native-stop "ogent-armory-native")
 
 (defgroup ogent-armory-runner nil
@@ -743,8 +745,35 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
   "Return the current time as an ISO-like local timestamp."
   (format-time-string "%Y-%m-%dT%H:%M:%S%z"))
 
+(defun ogent-armory-runner--live-process (directory conversation-id)
+  "Return the live process for CONVERSATION-ID under DIRECTORY, if any."
+  (let ((root (file-truename (ogent-armory--directory directory))))
+    (seq-find
+     (lambda (process)
+       (let ((plan (process-get process 'ogent-armory-plan)))
+         (and (process-live-p process)
+              (equal (plist-get plan :conversation-id) conversation-id)
+              (equal (file-truename (ogent-armory--directory (plist-get plan :root)))
+                     root))))
+     ogent-armory-runner--processes)))
+
 (defun ogent-armory-runner--create-conversation (plan started)
-  "Prepare the running canonical conversation for PLAN at STARTED."
+  "Reserve a user turn and start the conversation for PLAN at STARTED."
+  (let ((root (plist-get plan :root))
+        (id (plist-get plan :conversation-id)))
+    (ogent-armory-conversations--start-run
+     root id
+     (lambda (turn)
+       ;; A previous Emacs session may have left the index marked running.
+       (when (or (ogent-armory-runner--live-process root id)
+                 (and (fboundp 'ogent-armory-native-running-p)
+                      (ogent-armory-native-running-p root id)))
+         (user-error "Conversation already running: %s" id))
+       (plist-put plan :turn-number turn)
+       (ogent-armory-runner--write-start plan started)))))
+
+(defun ogent-armory-runner--write-start (plan started)
+  "Write the running conversation for PLAN at STARTED under its lock."
   (let* ((root (plist-get plan :root))
          (agent (plist-get plan :agent))
          (job (plist-get plan :job))
@@ -813,20 +842,30 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
               :spawn-depth (plist-get plan :spawn-depth)
               :runtime-mode (symbol-name
                              (or (plist-get plan :runtime-mode) 'native))))))
-    (ogent-armory-conversation-append-turn
-     root conversation-id "user"
-     (or (plist-get plan :turn-content)
-         (plist-get plan :prompt))
-     :ts started
-     :mentioned-paths (plist-get plan :mentions)
-     :attachment-paths attachments
-     :skills (plist-get plan :skills))
-    (ogent-armory-conversation-append-event
-     root conversation-id
-     (if existing "conversation.continued" "task.started")
-     :ts started
-     :payload (format "trigger=%s" trigger))
-    file))
+    (condition-case err
+        (progn
+          (ogent-armory-conversation-append-turn
+           root conversation-id "user"
+           (or (plist-get plan :turn-content)
+               (plist-get plan :prompt))
+           :turn (plist-get plan :turn-number)
+           :ts started
+           :mentioned-paths (plist-get plan :mentions)
+           :attachment-paths attachments
+           :skills (plist-get plan :skills))
+          (ogent-armory-conversation-append-event
+           root conversation-id
+           (if existing "conversation.continued" "task.started")
+           :ts started
+           :payload (format "trigger=%s" trigger))
+          file)
+      ((error quit)
+       (ogent-armory-conversation-update-properties
+        root conversation-id
+        `(("OGENT_STATUS" . "failed")
+          ("OGENT_COMPLETED_AT" . ,(ogent-armory-runner--iso-now))
+          ("OGENT_EXIT_CODE" . 1)))
+       (signal (car err) (cdr err))))))
 
 (defun ogent-armory-runner--final-status (plan exit-status parsed)
   "Return canonical final status for PLAN, EXIT-STATUS, and PARSED metadata."
@@ -859,6 +898,7 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
                       output error-output)))
     (ogent-armory-conversation-append-turn
      root conversation-id "agent" output
+     :turn (plist-get plan :turn-number)
      :ts finished
      :session-id session-id
      :exit-code exit-status
@@ -903,13 +943,13 @@ can supply approval and dispatch state."
                             actions
                             :triggering-agent
                             (plist-get (plist-get plan :agent) :slug))))
-            (ogent-armory-actions-store
-             (plist-get plan :root)
-             (plist-get plan :conversation-id)
-             validated)
-            (message "ogent: %d lead action(s) pending approval; M-x ogent-armory-actions"
-                     (length validated))
-            validated)))
+            (when-let ((added (ogent-armory-actions--merge
+                               (plist-get plan :root)
+                               (plist-get plan :conversation-id)
+                               validated)))
+              (message "ogent: %d lead action(s) pending approval; M-x ogent-armory-actions"
+                       (length added))
+              added))))
     (error
      (message "ogent: failed to capture lead action proposals: %s"
               (error-message-string err))
@@ -941,6 +981,17 @@ log an explicit fallback message and return `pipe'."
          blocker)
         'pipe))))
 
+(defun ogent-armory-runner--output-buffer (plan)
+  "Allocate a fresh output buffer for PLAN with stars around its name."
+  ;; make-term wraps its process name in stars, so put any suffix inside.
+  (let* ((slug (plist-get (plist-get plan :agent) :slug))
+         (base (format "ogent-armory-agent:%s" slug))
+         (name (format "*%s*" base))
+         (number 1))
+    (while (get-buffer name)
+      (setq name (format "*%s<%d>*" base (cl-incf number))))
+    (generate-new-buffer name)))
+
 (defun ogent-armory-runner--start-terminal-process (plan buffer sentinel)
   "Start PLAN inside BUFFER via term.el and return the process.
 Install SENTINEL on the process.  The terminal merges stderr into
@@ -948,9 +999,7 @@ the buffer's output stream."
   (require 'term)
   (with-current-buffer buffer
     (setq default-directory (plist-get plan :workspace)))
-  (let* ((name (format "ogent-armory-agent:%s"
-                       (or (plist-get (plist-get plan :agent) :slug)
-                           "run")))
+  (let* ((name (substring (buffer-name buffer) 1 -1))
          (term-buffer (apply #'make-term
                              name
                              (plist-get plan :program)
@@ -999,11 +1048,7 @@ native run state plist instead of a process."
     (let* ((program (plist-get plan :program))
            (stdin (plist-get plan :stdin))
            (workspace (plist-get plan :workspace))
-           (buffer (get-buffer-create
-                    (format "*ogent-armory-agent:%s*"
-                            (plist-get (plist-get plan :agent) :slug))))
-           (stderr-buffer (generate-new-buffer " *ogent-armory-agent-stderr*"))
-           output-start
+           buffer stderr-buffer output-start
            (started-at (float-time))
            (started (ogent-armory-runner--iso-now))
            proc)
@@ -1014,58 +1059,70 @@ native run state plist instead of a process."
       (let ((conversation-file
              (ogent-armory-runner--create-conversation plan started)))
         (plist-put plan :conversation-file conversation-file))
-      (with-current-buffer buffer
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (insert (format "$ %s\n\n"
-                          (ogent-armory-runner--command-preview plan)))
-          (setq output-start (point))))
-      (let ((default-directory workspace)
-            (sentinel
-             (lambda (process event)
-               (unless (process-live-p process)
-                 (setq ogent-armory-runner--processes
-                       (delq process ogent-armory-runner--processes))
-                 (let* ((exit-status (process-exit-status process))
-                        (output (ogent-armory-runner--buffer-output process))
-                        (error-output
-                         (when (buffer-live-p stderr-buffer)
-                           (string-trim
-                            (with-current-buffer stderr-buffer
-                              (buffer-string)))))
-                        (conversation-file
-                         (progn
-                           (plist-put plan
-                                      :duration
-                                      (format "%.2fs"
-                                              (- (float-time) started-at)))
-                           (ogent-armory-runner--finalize-conversation
-                            plan output error-output exit-status))))
-                   (ogent-armory-runner--capture-actions
-                    plan output exit-status)
-                   (process-put process 'ogent-armory-conversation-file
-                                conversation-file)
-                   (process-put process 'ogent-armory-conversation-id
-                                (plist-get plan :conversation-id))
-                   (when (buffer-live-p stderr-buffer)
-                     (kill-buffer stderr-buffer))
-                   (message "Armory agent finished: %s (%s)"
-                            conversation-file
-                            (string-trim event)))))))
-        (setq proc (ogent-armory-runner--spawn-process
-                    plan buffer stderr-buffer sentinel)))
-      (set-process-query-on-exit-flag proc nil)
-      (process-put proc 'ogent-armory-plan plan)
-      (process-put proc 'ogent-armory-output-start output-start)
-      (process-put proc 'ogent-armory-conversation-id
-                   (plist-get plan :conversation-id))
-      (process-put proc 'ogent-armory-conversation-file
-                   (plist-get plan :conversation-file))
-      (push proc ogent-armory-runner--processes)
-      (when stdin
-        (process-send-string proc stdin)
-        (process-send-eof proc))
-      proc)))
+      (condition-case err
+          (progn
+            (setq buffer (ogent-armory-runner--output-buffer plan)
+                  stderr-buffer (generate-new-buffer " *ogent-armory-agent-stderr*"))
+            (with-current-buffer buffer
+              (insert (format "$ %s\n\n" (ogent-armory-runner--command-preview plan)))
+              (setq output-start (point)))
+            (let ((default-directory workspace)
+                  (sentinel
+                   (lambda (process event)
+                     (unless (process-live-p process)
+                       (setq ogent-armory-runner--processes
+                             (delq process ogent-armory-runner--processes))
+                       (let* ((exit-status (process-exit-status process))
+                              (output (ogent-armory-runner--buffer-output process))
+                              (error-output
+                               (when (buffer-live-p stderr-buffer)
+                                 (prog1 (string-trim
+                                         (with-current-buffer stderr-buffer
+                                           (buffer-string)))
+                                   (kill-buffer stderr-buffer))))
+                              (conversation-file
+                               (progn
+                                 (plist-put plan
+                                            :duration
+                                            (format "%.2fs"
+                                                    (- (float-time) started-at)))
+                                 (ogent-armory-runner--finalize-conversation
+                                  plan output error-output exit-status))))
+                         (ogent-armory-runner--capture-actions
+                          plan output exit-status)
+                         (process-put process 'ogent-armory-conversation-file
+                                      conversation-file)
+                         (process-put process 'ogent-armory-conversation-id
+                                      (plist-get plan :conversation-id))
+                         (message "Armory agent finished: %s (%s)"
+                                  conversation-file
+                                  (string-trim event)))))))
+              (setq proc (ogent-armory-runner--spawn-process
+                          plan buffer stderr-buffer sentinel)))
+            (set-process-query-on-exit-flag proc nil)
+            (process-put proc 'ogent-armory-plan plan)
+            (process-put proc 'ogent-armory-output-start output-start)
+            (process-put proc 'ogent-armory-conversation-id
+                         (plist-get plan :conversation-id))
+            (process-put proc 'ogent-armory-conversation-file
+                         (plist-get plan :conversation-file))
+            (push proc ogent-armory-runner--processes)
+            (when stdin
+              (process-send-string proc stdin)
+              (process-send-eof proc))
+            proc)
+        ((error quit)
+         (when proc
+           (setq ogent-armory-runner--processes
+                 (delq proc ogent-armory-runner--processes))
+           (set-process-sentinel proc #'ignore)
+           (when (process-live-p proc) (delete-process proc)))
+         (when (buffer-live-p buffer) (kill-buffer buffer))
+         (when (buffer-live-p stderr-buffer) (kill-buffer stderr-buffer))
+         (unless (plist-get plan :finished-notified)
+           (ogent-armory-runner--finalize-conversation
+            plan "" (error-message-string err) 1))
+         (signal (car err) (cdr err)))))))
 
 (defun ogent-armory-runner-display-process (process)
   "Display PROCESS output buffer and return PROCESS."
@@ -1081,18 +1138,7 @@ native run state plist instead of a process."
 (defun ogent-armory-runner-stop-conversation (directory conversation-id)
   "Stop the live process for CONVERSATION-ID under DIRECTORY.
 Return non-nil when a process was found."
-  (let* ((root (file-truename (ogent-armory--directory directory)))
-         (process
-          (seq-find
-           (lambda (candidate)
-             (let ((plan (process-get candidate 'ogent-armory-plan)))
-               (and (process-live-p candidate)
-                    (equal (file-truename
-                            (ogent-armory--directory (plist-get plan :root)))
-                           root)
-                    (equal (plist-get plan :conversation-id)
-                           conversation-id))))
-           ogent-armory-runner--processes)))
+  (let ((process (ogent-armory-runner--live-process directory conversation-id)))
     (if (not process)
         (when (fboundp 'ogent-armory-native-stop)
           (ogent-armory-native-stop directory conversation-id))

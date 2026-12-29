@@ -11,6 +11,7 @@
 (require 'ogent-models)
 (require 'ogent-tool-effects)
 (require 'ogent-tools)
+(require 'ogent-tool-process)
 
 (defun ogent-tools-tests--wait-until (predicate &optional timeout process)
   "Wait until PREDICATE returns non-nil, up to TIMEOUT seconds.
@@ -1138,6 +1139,32 @@ pending sentinels, which would starve the loop."
       (ogent-tools-cancel-all))))
 
 ;;; Cancel-all with live processes
+
+(ert-deftest ogent-tools-cancel-all-keeps-process-started-by-callback ()
+  "Track a new process started synchronously during cancellation."
+  (let ((ogent-tools--active-processes nil)
+        (ogent-tools--progress-state nil)
+        (ogent-tools--progress-timer nil)
+        new)
+    (unwind-protect
+        (progn
+          (ogent-tool-process-bash-async
+           "sleep 10" default-directory 15
+           (lambda (data _error)
+             (when (eq (plist-get data :cancelled) t)
+               (setq new (ogent-tool-process-bash-async
+                          "sleep 10" default-directory 15)))))
+          (should (= 1 (ogent-tools-active-count)))
+          (ogent-tools-cancel-all)
+          (should (process-live-p new))
+          (should (assq new ogent-tools--active-processes))
+          (should (= 1 (ogent-tools-active-count)))
+          (ogent-tools-cancel-all)
+          (should-not (process-live-p new))
+          (should-not ogent-tools--active-processes))
+      (ogent-tools-cancel-all)
+      (when (and new (process-live-p new))
+        (ogent-tool-process-cancel new)))))
 
 (ert-deftest ogent-tools-cancel-all-kills-live-processes ()
   "Cancel-all kills live processes and clears the list."

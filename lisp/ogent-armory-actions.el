@@ -263,14 +263,23 @@
                               (line-beginning-position))))))))))
     actions))
 
+(defun ogent-armory-actions--proposal-key (action)
+  "Return the identifying fields of ACTION independent of its supplied id."
+  (list (plist-get action :type)
+        (plist-get action :target-agent)
+        (plist-get action :title)
+        (string-trim (or (plist-get action :prompt) ""))
+        (ogent-armory--blank-to-nil (plist-get action :cron))
+        (ogent-armory--blank-to-nil (plist-get action :datetime))))
+
 (defun ogent-armory-actions-dedupe (actions)
-  "Return the first proposal for each action id in ACTIONS."
+  "Return the first occurrence of each distinct proposal in ACTIONS."
   (let ((seen (make-hash-table :test 'equal))
         deduped)
     (dolist (action actions)
-      (let ((id (plist-get action :id)))
-        (unless (gethash id seen)
-          (puthash id t seen)
+      (let ((key (ogent-armory-actions--proposal-key action)))
+        (unless (gethash key seen)
+          (puthash key t seen)
           (push action deduped))))
     (nreverse deduped)))
 
@@ -456,35 +465,54 @@ Return the existing list from TRANSFORM to skip writing."
                     (mapconcat #'ogent-armory-actions--format-action
                                updated "")))))))))
 
-(defun ogent-armory-actions--proposal-key (action)
-  "Return the identifying fields of ACTION independent of its supplied id."
-  (list (plist-get action :type)
-        (plist-get action :target-agent)
-        (plist-get action :title)
-        (string-trim (or (plist-get action :prompt) ""))
-        (ogent-armory--blank-to-nil (plist-get action :cron))
-        (ogent-armory--blank-to-nil (plist-get action :datetime))))
+(defun ogent-armory-actions--merge (directory conversation-id actions)
+  "Merge ACTIONS into CONVERSATION-ID in DIRECTORY and return new records."
+  (let (added)
+    (ogent-armory-actions--update
+     directory conversation-id
+     (lambda (current)
+       (let ((records (mapcar #'copy-sequence current))
+             (ids (make-hash-table :test 'equal))
+             (keys (make-hash-table :test 'equal))
+             changed)
+         (dolist (record records)
+           (puthash (plist-get record :id) record ids)
+           (puthash (ogent-armory-actions--proposal-key record) t keys))
+         (dolist (action actions)
+           (let* ((id (plist-get action :id))
+                  (key (ogent-armory-actions--proposal-key action))
+                  (stored (gethash id ids))
+                  (status (plist-get action :status)))
+             (cond
+              ;; Only local reviews can change a stored proposal.  Lead
+              ;; output always arrives with pending status.
+              ((and stored (equal key (ogent-armory-actions--proposal-key stored)))
+               (when (and (member status '("approved" "rejected"))
+                          (not (ogent-armory-actions--claimed-p stored))
+                          (not (equal status (plist-get stored :status))))
+                 (setf (plist-get stored :status) status)
+                 (setq changed t)))
+              ((not (gethash key keys))
+               (let ((record (copy-sequence action))
+                     (candidate id)
+                     (suffix 1))
+                 (while (gethash candidate ids)
+                   (setq candidate (format "%s-%d" id (cl-incf suffix))))
+                 (setf (plist-get record :id) candidate)
+                 (puthash candidate record ids)
+                 (puthash key t keys)
+                 (push record added))))))
+         (setq added (nreverse added))
+         (if (or changed added) (append records added) current))))
+    (when added
+      (ogent-armory-conversation-update-properties
+       directory conversation-id
+       `(("OGENT_ACTIONS_PROPOSED_AT" . ,(ogent-armory-actions--iso-now)))))
+    added))
 
 (defun ogent-armory-actions-store (directory conversation-id actions)
-  "Store ACTIONS under CONVERSATION-ID in DIRECTORY, preserving claims."
-  (ogent-armory-actions--update
-   directory conversation-id
-   (lambda (current)
-     ;; A lead can repeat the same proposal under a different explicit id.
-     (let ((claimed (seq-filter #'ogent-armory-actions--claimed-p current))
-           (keys (make-hash-table :test 'equal)))
-       (dolist (claim claimed)
-         (puthash (ogent-armory-actions--proposal-key claim) t keys))
-       (ogent-armory-actions-dedupe
-        (append
-         claimed
-         (seq-remove
-          (lambda (action)
-            (gethash (ogent-armory-actions--proposal-key action) keys))
-          actions))))))
-  (ogent-armory-conversation-update-properties
-   directory conversation-id
-   `(("OGENT_ACTIONS_PROPOSED_AT" . ,(ogent-armory-actions--iso-now))))
+  "Store ACTIONS under CONVERSATION-ID in DIRECTORY and return the file."
+  (ogent-armory-actions--merge directory conversation-id actions)
   (ogent-armory-actions-file directory conversation-id))
 
 (defun ogent-armory-actions--set-status (actions status)
@@ -535,22 +563,40 @@ Return the existing list from TRANSFORM to skip writing."
                 :spawn-depth 1)))
     (ogent-armory-runner-start plan)))
 
-(defun ogent-armory-actions--job-id (title)
-  "Return a job id for TITLE."
-  (ogent-armory--slug title "job"))
+(defun ogent-armory-actions--job-id (root action)
+  "Return an unused job id under ROOT for ACTION."
+  (let* ((agent (ogent-armory--slug (plist-get action :target-agent) "agent"))
+         (base (ogent-armory--slug (plist-get action :title) "job"))
+         (id base)
+         (suffix 1))
+    (while (let ((file (ogent-armory-job-file root agent id)))
+             (or (file-exists-p file) (file-symlink-p file)))
+      (setq id (format "%s-%d" base (cl-incf suffix))))
+    id))
 
 (defun ogent-armory-actions--schedule-job (root conversation-id action)
   "Create a job from ACTION under ROOT and CONVERSATION-ID."
-  (ogent-armory-write-job
-   root (plist-get action :target-agent)
-   (list :id (plist-get action :dispatched-id)
-         :name (plist-get action :title)
-         :cron (plist-get action :cron)
-         :enabled t
-         :provider (plist-get action :provider)
-         :model (plist-get action :model)
-         :owner-task conversation-id)
-   (plist-get action :prompt)))
+  (let* ((agent (ogent-armory--slug (plist-get action :target-agent) "agent"))
+         (id (if-let ((claimed (plist-get action :dispatched-id)))
+                 (ogent-armory--slug claimed "job")
+               (ogent-armory-actions--job-id root action)))
+         (file (ogent-armory-job-file root agent id)))
+    ;; Another conversation may have claimed the same name in the meantime.
+    (ogent-file-call-with-lock
+     file
+     (lambda ()
+       (when (or (file-exists-p file) (file-symlink-p file))
+         (user-error "Armory job already exists: %s" file))
+       (ogent-armory-write-job
+        root agent
+        (list :id id
+              :name (plist-get action :title)
+              :cron (plist-get action :cron)
+              :enabled t
+              :provider (plist-get action :provider)
+              :model (plist-get action :model)
+              :owner-task conversation-id)
+        (plist-get action :prompt))))))
 
 (defun ogent-armory-actions--schedule-task (root conversation-id action triggering-agent)
   "Create a scheduled conversation from ACTION under ROOT for CONVERSATION-ID.
@@ -602,7 +648,7 @@ Return the persisted action, or nil if another dispatch took it first."
            (when (equal status "launching")
              (setf (plist-get updated :dispatched-id)
                    (if (eq (plist-get stored :type) 'schedule-job)
-                       (ogent-armory-actions--job-id (plist-get stored :title))
+                       (ogent-armory-actions--job-id root stored)
                      (ogent-armory-runner--conversation-id))))
            (cl-substitute updated stored current :test #'eq)))))
     updated))

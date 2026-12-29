@@ -641,6 +641,77 @@ returning such a list.  Captures land in
                        (ogent-armory-native-test--conversation-tree
                         manual-root "ident-conv")))))))
 
+(ert-deftest ogent-armory-native-resumes-stale-running-conversation ()
+  "Resume a stale running conversation and reject a live overlap."
+  (ogent-armory-native-test-with-temp-dir dir
+    (let ((ogent-armory-native--runs (make-hash-table :test #'equal))
+          (ogent-armory-runner-ensure-beads-redirect nil)
+          (ogent-analytics-enabled nil)
+          (id "interrupted"))
+      (ogent-armory-conversation-create
+       dir (list :id id :agent "native-agent" :title "Chat" :status "running"))
+      (ogent-armory-conversation-append-turn dir id "user" "Interrupted" :turn 1)
+      (should (equal (plist-get (ogent-armory-conversation-read dir id) :status)
+                     "running"))
+      (cl-letf (((symbol-function 'ogent-gptel-request)
+                 (lambda (_prompt &rest args) (plist-get args :callback))))
+        (let* ((plan (ogent-armory-native-test--plan
+                      :root dir :conversation-id id :prompt "Resume"))
+               (state (ogent-armory-native-start plan)))
+          (should (= 2 (plist-get plan :turn-number)))
+          (ogent-armory-conversation-update-properties
+           dir id '(("OGENT_STATUS" . "done")))
+          (should-error (ogent-armory-runner--create-conversation
+                         (copy-sequence plan) (ogent-armory-runner--iso-now))
+                        :type 'user-error)
+          (funcall (plist-get state :handle) "Resumed" nil)
+          (should (equal (mapcar (lambda (turn) (plist-get turn :turn))
+                                 (ogent-armory-conversation-read-turns dir id))
+                         '(1 2 2))))))))
+
+(ert-deftest ogent-armory-native-rejects-overlapping-continuations ()
+  "Keep the first handle and pair each accepted reply with its own turn."
+  (ogent-armory-native-test-with-temp-dir dir
+    (let ((ogent-armory-native--runs (make-hash-table :test #'equal))
+          (ogent-armory-runner-ensure-beads-redirect nil)
+          (ogent-analytics-enabled nil)
+          (id "continue")
+          handles cancelled)
+      (ogent-armory-conversation-create
+       dir (list :id id :agent "native-agent" :title "Chat" :status "done"))
+      (cl-letf (((symbol-function 'ogent-gptel-request)
+                 (lambda (_prompt &rest args)
+                   (push (plist-get args :callback) handles)
+                   (car handles)))
+                ((symbol-function 'ogent-gptel-cancel)
+                 (lambda (handle _buffer) (push handle cancelled))))
+        (cl-labels ((start (prompt)
+                      (ogent-armory-native-start
+                       (ogent-armory-native-test--plan
+                        :root dir :conversation-id id :prompt prompt))))
+          (let* ((first (start "First"))
+                 (handle (plist-get first :handle)))
+            (should-error (start "Overlap") :type 'user-error)
+            (should (= 1 (length handles)))
+            (should (= 1 (length (ogent-armory-conversation-read-turns dir id))))
+            (should (ogent-armory-native-stop dir id))
+            (should (equal cancelled (list handle)))
+            (let ((second (start "Second")))
+              (should-not (eq handle (plist-get second :handle)))
+              (funcall handle "Late reply" nil)
+              (should (eq second (gethash (ogent-armory-conversation-file dir id)
+                                          ogent-armory-native--runs)))
+              (funcall (plist-get second :handle) "Second answer" nil)
+              (should (zerop (hash-table-count ogent-armory-native--runs))))
+            (let ((turns (ogent-armory-conversation-read-turns dir id)))
+              (should (equal (mapcar (lambda (turn)
+                                       (list (plist-get turn :turn)
+                                             (plist-get turn :role)))
+                                     turns)
+                             '((1 "user") (1 "agent") (2 "user") (2 "agent"))))
+              (should (equal (plist-get (nth 2 turns) :content) "Second"))
+              (should (equal (plist-get (nth 3 turns) :content) "Second answer")))))))))
+
 (ert-deftest ogent-armory-native-resume-rebuilds-message-list ()
   "Resume reloads stored turns into the gptel message list (golden)."
   (ogent-armory-native-test-with-temp-dir dir

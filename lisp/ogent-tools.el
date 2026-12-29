@@ -921,8 +921,10 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
 (defun ogent-tools-cancel-all ()
   "Cancel all active tool processes."
   (interactive)
-  (let ((count 0))
-    (dolist (entry ogent-tools--active-processes)
+  (let ((count 0)
+        (snapshot (copy-sequence ogent-tools--active-processes)))
+    ;; Cancellation callbacks may register new tools or remove old entries.
+    (dolist (entry snapshot)
       (let ((proc (car entry))
             (info (cdr entry)))
         (when (process-live-p proc)
@@ -935,13 +937,14 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
           (ogent-tools--cancel-timer timer))
         ;; Kill stderr buffer if any
         (when-let ((buf (plist-get info :stderr-buffer)))
-          (ogent-tools--kill-buffer-if-live buf))))
-    (setq ogent-tools--active-processes nil)
-    ;; Clean up progress state
-    (when ogent-tools--progress-timer
-      (cancel-timer ogent-tools--progress-timer)
-      (setq ogent-tools--progress-timer nil))
-    (setq ogent-tools--progress-state nil)
+          (ogent-tools--kill-buffer-if-live buf))
+        (setq ogent-tools--active-processes
+              (delq entry ogent-tools--active-processes))))
+    (unless ogent-tools--active-processes
+      (when ogent-tools--progress-timer
+        (cancel-timer ogent-tools--progress-timer)
+        (setq ogent-tools--progress-timer nil))
+      (setq ogent-tools--progress-state nil))
     (message "Cancelled %d active tool process(es)" count)))
 
 (defun ogent-tools-active-count ()
