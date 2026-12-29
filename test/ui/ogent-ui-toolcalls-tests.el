@@ -62,6 +62,40 @@
         (should (eq (ogent-tool-approval-check "probe" nil) 'approved))
         (should-not ogent-tool-allow-list)))))
 
+(ert-deftest ogent-ui-toolcalls-callback-failure-warns-once ()
+  "Report failed delivery without retrying a successful tool or its callback."
+  (dolist (async '(nil t))
+    (let ((starts 0) results warnings)
+      (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+                ((symbol-function 'gptel-tool-async) (lambda (_) async))
+                ((symbol-function 'gptel-tool-function)
+                 (lambda (_)
+                   (lambda (&optional done)
+                     (cl-incf starts)
+                     (if done (funcall done "ok") "ok"))))
+                ((symbol-function 'display-warning)
+                 (lambda (_type text &rest _) (push text warnings))))
+        (ogent-ui--complete-pending-tools
+         (list (list 'probe nil (lambda (result)
+                                  (push result results)
+                                  (error "Delivery failed"))))))
+      (should (= starts 1))
+      (should (equal results '("ok")))
+      (should (= 1 (length warnings)))
+      (should (string-match-p "callback.*Delivery failed" (car warnings))))))
+
+(ert-deftest ogent-ui-toolcalls-shell-exit-status ()
+  "Classify a nonzero shell exit as an error even without stderr."
+  (dolist (result '("Exit code: 7" "output\n\nExit code: 127\n" "Exit code: -1"))
+    (should (eq 'error (ogent-ui--tool-result-status result))))
+  (should (eq 'done (ogent-ui--tool-result-status "output\n\nExit code: 0"))))
+
+(ert-deftest ogent-ui-toolcalls-ignore-exit-codes-in-output ()
+  "Ignore exit code lines followed by more output or a final zero exit."
+  (dolist (result '("Exit code: 1\n\nExit code: 0"
+                    "Log line\nExit code: 1\nmore text"))
+    (should (eq 'done (ogent-ui--tool-result-status result)))))
+
 (ert-deftest ogent-ui-toolcalls-distinguish-rounds-and-call-positions ()
   "Run identical calls at distinct positions once each per provider round."
   (let ((state (make-ogent-ui-tool-state))
@@ -382,8 +416,8 @@
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer)))))
 
-(ert-deftest ogent-ui-toolcalls-accept-all-skips-stale-replace-all ()
-  "Preserve new matches while applying an independent fresh proposal."
+(ert-deftest ogent-ui-toolcalls-accept-all-preflights-stale-replace-all ()
+  "Leave every file untouched if one reviewed replacement is stale."
   (ogent-ui-toolcalls-tests--with-target
     (with-temp-file file (insert "match"))
     (let* ((other (expand-file-name "other.txt" root))
@@ -393,12 +427,28 @@
            (fresh (ogent-ui--show-diff-for-tool
                    "write-file" (list :file_path other :content "ok"))))
       (with-temp-file file (insert "match match"))
-      (ogent-accept-all-diffs)
+      (cl-letf (((symbol-function 'ogent-ui--execute-tool)
+                 (lambda (&rest _) (ert-fail "Tool ran before preflight passed"))))
+        (let ((report (ogent-accept-all-diffs)))
+          (should (string-match-p "target.txt: .*changed" report))
+          (should (string-match-p "other.txt: skipped" report))))
       (should (eq (plist-get (gethash stale ogent-ui--pending-diffs) :status) 'error))
-      (should (eq (plist-get (gethash fresh ogent-ui--pending-diffs) :status) 'applied))
+      (should (eq (plist-get (gethash fresh ogent-ui--pending-diffs) :status) 'pending))
       (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
                      "match match"))
-      (should (equal (with-temp-buffer (insert-file-contents other) (buffer-string)) "ok")))))
+      (should-not (file-exists-p other)))))
+
+(ert-deftest ogent-ui-toolcalls-preflight-requires-live-marker ()
+  "Block the batch when a review marker has been detached."
+  (ogent-ui-toolcalls-tests--with-target
+    (let* ((other (expand-file-name "other.txt" root))
+           (id (ogent-ui--show-diff-for-tool
+                "write-file" (list :file_path file :content "new"))))
+      (ogent-ui--show-diff-for-tool "write-file" (list :file_path other :content "ok"))
+      (set-marker (plist-get (gethash id ogent-ui--pending-diffs) :marker) nil)
+      (ogent-accept-all-diffs)
+      (should-not (file-exists-p file))
+      (should-not (file-exists-p other)))))
 
 (ert-deftest ogent-ui-toolcalls-accept-unchanged-edit ()
   "Apply the reviewed replacement when disk and visiting buffers are clean."

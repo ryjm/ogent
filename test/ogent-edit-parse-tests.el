@@ -261,6 +261,46 @@ d
         (should (string-match-p "SEARCH.*empty" (ogent-edit-error-message edit)))
         (should-not (ogent-edit-start-pos edit))))))
 
+(ert-deftest ogent-edit-parse/empty-search-bypasses-matching ()
+  "Reject an empty SEARCH before calling the exact matcher."
+  (with-temp-buffer
+    (should-not (ogent-edit--search-matches ""))
+    (let ((edit (make-ogent-edit :source-buffer (current-buffer) :old-text ""
+                                 :start-pos 1 :end-pos 1 :status 'pending)))
+      (cl-letf (((symbol-function 'ogent-edit--search-matches)
+                 (lambda (&rest _) (ert-fail "Unexpected search"))))
+        (ogent-edit-validate edit))
+      (should (ogent-edit-error-p edit))
+      (should-not (ogent-edit-start-pos edit))
+      (should-not (ogent-edit-end-pos edit)))))
+
+(ert-deftest ogent-edit-parse/region-requires-contained-exact-match ()
+  "Reject outside, partial and case-folded matches while allowing exact bounds."
+  (with-temp-buffer
+    (insert "foo FOO foo")
+    (let ((case-fold-search t))
+      (pcase-dolist (`(,start ,end ,expected) '((5 8 nil) (8 11 nil) (9 12 9)))
+        (let ((edit (make-ogent-edit :source-buffer (current-buffer)
+                                     :old-text "foo" :status 'pending)))
+          (ogent-edit-validate edit start end)
+          (should (equal expected (ogent-edit-start-pos edit)))
+          (should (eq (null expected) (ogent-edit-error-p edit))))))))
+
+(ert-deftest ogent-edit-parse/incomplete-second-block ()
+  "Retain a parse error after a complete block through batch validation."
+  (with-temp-buffer
+    (insert "one two")
+    (dolist (tail '("two\n=======\nnew" "two\n>>>>>>> REPLACE"))
+      (let ((edits (ogent-edit-validate-all
+                    (ogent-edit-parse-response
+                     (concat "<<<<<<< SEARCH\none\n=======\nnew\n>>>>>>> REPLACE\n"
+                             "<<<<<<< SEARCH\n" tail)
+                     (current-buffer)))))
+        (should (= 2 (length edits)))
+        (should (ogent-edit-valid-p (car edits)))
+        (should (ogent-edit-error-p (cadr edits)))
+        (should (string-match-p "Missing" (ogent-edit-error-message (cadr edits))))))))
+
 (ert-deftest ogent-edit-parse/validate-unique-match ()
   "Validation succeeds for unique match."
   (let ((source-buffer (get-buffer-create "*validate-unique*")))

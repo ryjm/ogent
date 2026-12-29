@@ -16,44 +16,53 @@
 (defun ogent-edit-parse-response (response source-buffer)
   "Parse RESPONSE text for SEARCH/REPLACE blocks.
 SOURCE-BUFFER is the buffer containing the source code.
-Return a list of `ogent-edit' structs."
-  (let ((edits nil)
-        ;; Capture source-file before entering temp buffer
-        ;; to avoid calling buffer-file-name on potentially dead buffer
-        (source-file (when (and source-buffer (buffer-live-p source-buffer))
-                       (buffer-file-name source-buffer))))
+Return a list of `ogent-edit' structs, including errors in mixed responses.
+Warn and return nil if none of the blocks are complete."
+  (let ((source-file (and (buffer-live-p source-buffer)
+                          (buffer-file-name source-buffer)))
+        edits complete)
     (with-temp-buffer
       (insert response)
       (goto-char (point-min))
-      (while (re-search-forward ogent-edit-search-regex nil t)
-        (let* ((search-start (point))
-               (separator-match (save-excursion
-                                  (re-search-forward ogent-edit-separator-regex nil t)))
-               (replace-end-match (save-excursion
-                                    (re-search-forward ogent-edit-replace-regex nil t)))
-               (old-text (when (and separator-match replace-end-match)
-                           (buffer-substring-no-properties
-                            search-start
-                            (- separator-match (length "=======\n")))))
-               (new-text (when (and separator-match replace-end-match)
-                           (buffer-substring-no-properties
-                            separator-match
-                            (save-excursion
-                              (goto-char replace-end-match)
-                              (beginning-of-line)
-                              (point))))))
-          (when (and old-text new-text)
-            (push (make-ogent-edit
-                   :id (ogent-edit--generate-id)
-                   :old-text (ogent-edit--normalize-text old-text)
-                   :new-text (ogent-edit--normalize-text new-text)
-                   :source-buffer source-buffer
-                   :source-file source-file
-                   :status 'pending
-                   :timestamp (current-time))
-                  edits))
-          (goto-char (or replace-end-match (point-max))))))
-    (nreverse edits)))
+      (let ((case-fold-search nil)
+            (delimiter (rx bol (group (or "<<<<<<< SEARCH" "=======" ">>>>>>> REPLACE"))
+                           (* blank) eol))
+            start separator replacement)
+        (cl-labels
+            ((finish (end)
+               (let ((problem (cond ((not separator) "Missing ======= separator")
+                                    ((not end) "Missing >>>>>>> REPLACE terminator"))))
+                 (unless problem (setq complete t))
+                 (push (make-ogent-edit
+                        :id (ogent-edit--generate-id)
+                        :old-text (ogent-edit--normalize-text
+                                   (buffer-substring-no-properties
+                                    start (or separator end (point))))
+                        :new-text (if problem ""
+                                    (ogent-edit--normalize-text
+                                     (buffer-substring-no-properties replacement end)))
+                        :source-buffer source-buffer :source-file source-file
+                        :status (if problem 'error 'pending) :error-message problem
+                        :timestamp (current-time))
+                       edits)
+                 (setq start nil separator nil replacement nil))))
+          (while (re-search-forward delimiter nil t)
+            (let ((marker (match-string-no-properties 1))
+                  (begin (match-beginning 0)))
+              (forward-line 1)
+              (cond
+               ((equal marker ogent-edit-search-marker)
+                (when start (finish nil))
+                (setq start (point)))
+               ((and start (equal marker ogent-edit-replace-marker))
+                (finish begin))
+               ((and start (not separator))
+                (setq separator begin replacement (point))))))
+          (when start (finish nil)))))
+    (cond (complete (nreverse edits))
+          (edits
+           (display-warning 'ogent (ogent-edit-error-message (car edits)) :warning)
+           nil))))
 
 (defun ogent-edit--normalize-text (text)
   "Normalize TEXT by removing trailing newline if present.
@@ -189,37 +198,61 @@ it does in code.  The empty string occurs nowhere."
           (goto-char (1+ (match-beginning 0))))))
     (nreverse occurrences)))
 
-(defun ogent-edit-validate (edit)
-  "Validate EDIT against its source buffer.
-Set positions on success or record a validation error on EDIT."
-  (let* ((buf (ogent-edit-source-buffer edit))
-         (old-text (ogent-edit-old-text edit))
-         (matches (when (buffer-live-p buf)
-                    (with-current-buffer buf
-                      (ogent-edit--search-matches old-text)))))
-    (pcase (length matches)
-      (0
-       (setf (ogent-edit-start-pos edit) nil
-             (ogent-edit-end-pos edit) nil
-             (ogent-edit-status edit) 'error
-             (ogent-edit-error-message edit)
-             (if (string-empty-p old-text)
-                 "SEARCH text must not be empty"
-               "SEARCH text not found in source")))
-      (1
-       (setf (ogent-edit-start-pos edit) (caar matches)
-             (ogent-edit-end-pos edit) (cdar matches)))
-      (_
-       (setf (ogent-edit-status edit) 'error
-             (ogent-edit-error-message edit)
-             (format "SEARCH text matches %d locations (must be unique)"
-                     (length matches)))))
+(defun ogent-edit--restrict-region (edit)
+  "Narrow to EDIT's requested region and return non-nil if accessible."
+  (let ((start (ogent-edit-region-start edit))
+        (end (ogent-edit-region-end edit)))
+    (or (not (or start end))
+        (and (cl-every (lambda (pos)
+                         (or (integerp pos)
+                             (and (markerp pos)
+                                  (eq (marker-buffer pos) (current-buffer)))))
+                       (list start end))
+             (<= (point-min) start end (point-max))
+             (progn
+               (narrow-to-region start end)
+               t)))))
+
+(defun ogent-edit-validate (edit &optional region-start region-end)
+  "Validate EDIT within REGION-START and REGION-END in its source buffer.
+Retain the bounds for later review and record any validation error on EDIT."
+  (let ((buf (ogent-edit-source-buffer edit))
+        (text (ogent-edit-old-text edit))
+        matches problem)
+    (when (or region-start region-end)
+      (setf (ogent-edit-region-start edit) region-start
+            (ogent-edit-region-end edit) region-end))
+    (setq problem
+          (cond
+           ((ogent-edit-error-p edit) (ogent-edit-error-message edit))
+           ((string-empty-p text) "SEARCH text must not be empty")
+           ((not (buffer-live-p buf)) "SEARCH text not found in source")
+           (t
+            (with-current-buffer buf
+              (save-restriction
+                (if (not (ogent-edit--restrict-region edit))
+                    "Invalid edit region"
+                  (when (ogent-edit-region-start edit)
+                    (setf (ogent-edit-region-start edit) (copy-marker (point-min) t)
+                          (ogent-edit-region-end edit) (copy-marker (point-max))))
+                  (setq matches (ogent-edit--search-matches text))
+                  (pcase (length matches)
+                    (0 "SEARCH text not found in source")
+                    (1 nil)
+                    (n (format "SEARCH text matches %d locations (must be unique)"
+                               n)))))))))
+    (if problem
+        (setf (ogent-edit-start-pos edit) nil
+              (ogent-edit-end-pos edit) nil
+              (ogent-edit-status edit) 'error
+              (ogent-edit-error-message edit) problem)
+      (setf (ogent-edit-start-pos edit) (caar matches)
+            (ogent-edit-end-pos edit) (cdar matches)))
     edit))
 
-(defun ogent-edit-validate-all (edits)
-  "Validate all EDITS against their source buffers.
-Returns the list of edits with updated status/positions."
-  (mapcar #'ogent-edit-validate edits))
+(defun ogent-edit-validate-all (edits &optional region-start region-end)
+  "Validate EDITS within the optional REGION-START and REGION-END."
+  (mapcar (lambda (edit) (ogent-edit-validate edit region-start region-end)) edits))
 
 ;;; Utility Functions
 

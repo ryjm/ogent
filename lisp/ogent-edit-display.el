@@ -74,6 +74,16 @@ of that text, updating start-pos and end-pos.  When the text is
 missing or ambiguous, set status to `error' with an explanatory
 error-message and signal `user-error' without modifying the buffer.
 Return EDIT."
+  (save-restriction
+    (unless (ogent-edit--restrict-region edit)
+      (let ((msg "Edit region is no longer accessible"))
+        (setf (ogent-edit-status edit) 'error
+              (ogent-edit-error-message edit) msg)
+        (user-error "%s" msg)))
+    (ogent-edit--re-anchor-in-range edit)))
+
+(defun ogent-edit--re-anchor-in-range (edit)
+  "Re-anchor EDIT within the accessible portion of the source buffer."
   (let ((start (ogent-edit-start-pos edit))
         (end (ogent-edit-end-pos edit))
         (old-text (ogent-edit-old-text edit)))

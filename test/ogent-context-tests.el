@@ -398,6 +398,51 @@
       (setcar exclusions "modified")
       (should (equal ogent-context-excluded-handles '("handle1" "handle2"))))))
 
+(ert-deftest ogent-context-excluded-task-never-resolves ()
+  "Skip excluded codemaps before any resolver can start generation."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Request\n@codemap @codemap-task:Review API\n")
+    (goto-char (point-min))
+    (let ((ogent-context-excluded-handles '("CODEMAP" "codemap-task:review api")))
+      (cl-letf (((symbol-function 'ogent-context--dependency)
+                 (lambda (handle) (ert-fail (format "Resolved %s" handle)))))
+        (let ((ctx (ogent-context-build-filtered)))
+          (should (equal (plist-get ctx :handles) '("codemap" "codemap-task:Review API")))
+          (should-not (plist-get ctx :dependencies)))))))
+
+(ert-deftest ogent-context-explicit-identifiers-win-across-buffers ()
+  "Prefer explicit identifiers to earlier titles in every search buffer."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Policy\nTitle fallback\n")
+    (let ((first (current-buffer)))
+      (with-temp-buffer
+        (org-mode)
+        (dolist (property '("OGENT_HANDLE" "OGENT_ID" "CUSTOM_ID" "ID"))
+          (erase-buffer)
+          (insert "* Policy\n* Chosen\n:PROPERTIES:\n:" property ": PoLiCy\n:END:\n")
+          (let ((node (ogent-resolve-handle "POLICY" (list first (current-buffer))))
+                (entries (ogent-context--collect-all-handles)))
+            (should (equal "Chosen" (ogent-context-node-title node)))
+            (should (equal "policy" (plist-get (car entries) :handle)))
+            (should (equal "Chosen" (ogent-context-node-title
+                                     (plist-get (car entries) :node))))))))))
+
+(ert-deftest ogent-context-case-insensitive-exclusion ()
+  "Use the same handle identity for resolution, deduplication and exclusion."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Request\n@Policy @POLICY\n* Policy\n")
+    (goto-char (point-min))
+    (let ((ogent-context-excluded-handles nil))
+      (ogent-context-exclude-handle "pOLicy")
+      (should-not (plist-get (ogent-context-build-filtered) :dependencies))
+      (ogent-context-toggle-exclusion "POLICY")
+      (let ((deps (plist-get (ogent-context-build-filtered) :dependencies)))
+        (should (= 1 (length deps)))
+        (should (equal "Policy" (ogent-context-node-title (plist-get (car deps) :node))))))))
+
 (ert-deftest ogent-context-build-filtered-excludes-handles ()
   "ogent-context-build-filtered filters out excluded handles."
   (ogent-test-with-fixture "data/fixture.org"

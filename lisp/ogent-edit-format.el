@@ -47,6 +47,8 @@ id, stamped by `ogent-edit--process-response' (bead ogent-z0k.2)."
   new-text        ; replacement text
   source-buffer   ; buffer containing source code
   source-file     ; file path (if file-backed)
+  region-start    ; lower bound of the requested selection
+  region-end      ; upper bound of the requested selection
   start-pos       ; position where old-text was found (after validation)
   end-pos         ; end position of old-text
   source-marker   ; marker in source buffer for navigation
