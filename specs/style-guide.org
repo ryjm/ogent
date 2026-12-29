@@ -136,7 +136,7 @@ owned by open bead =ogent-cnw.7=.
   =(ogent-test-with-fixture "data/fixture.org" ...)=
   (=test/ogent-context-tests.el:10=).
 - Stub collaborators with =cl-letf= on =symbol-function=; never redefine or
-  advise inside tests (=test/ogent-issues-bd-tests.el:61-64=).  Stub only at
+  advise inside tests (=test/ogent-issues-br-tests.el:61-64=).  Stub only at
   the process/network boundary; assert observable behavior (returned plists,
   buffer text, files written), not private state, and never mock what can
   run for real.

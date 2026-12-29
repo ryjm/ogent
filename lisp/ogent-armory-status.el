@@ -34,7 +34,7 @@
 (autoload 'ogent-armory-create-job "ogent-ui-armory" nil t)
 (autoload 'ogent-armory-conversation "ogent-ui-armory" nil t)
 
-(declare-function ogent-issues-bd-initialized-p "ogent-issues-bd" (&optional directory))
+(declare-function ogent-issues-br-initialized-p "ogent-issues-br" (&optional directory))
 (declare-function ogent-armory-jobs--goto "ogent-ui-armory-jobs" (agent job-id))
 (declare-function magit-current-section "ext:magit-section")
 (declare-function magit-insert-heading "ext:magit-section")
@@ -635,9 +635,9 @@ graph even when the cached copy is still fresh."
 (defun ogent-armory-status--issues-state ()
   "Return current Ogent Issues bridge state."
   (cond
-   ((not (require 'ogent-issues-bd nil t))
+   ((not (require 'ogent-issues-br nil t))
     (list :active nil :message "issue backend unavailable"))
-   ((ogent-issues-bd-initialized-p ogent-armory-status--root)
+   ((ogent-issues-br-initialized-p ogent-armory-status--root)
     (list :active t :message "beads database detected"))
    (t
     (list :active nil :message "no beads database under this armory"))))

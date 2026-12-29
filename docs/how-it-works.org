@@ -1624,18 +1624,17 @@ Trace: [[file:../lisp/ogent-issues.el::644][ogent-issues]] → project root chec
 Defcustoms start at [[file:../lisp/ogent-issues.el::83][ogent-issues-buffer-name]]
 (per-project buffers, default view, collapsed statuses, icons).
 
-*** [[file:../lisp/ogent-issues-bd.el::1][ogent-issues-bd.el]]: porcelain over the br CLI
+*** [[file:../lisp/ogent-issues-br.el::1][ogent-issues-br.el]]: porcelain over the br CLI
 :PROPERTIES:
-:CUSTOM_ID: mod-ogent-issues-bd
+:CUSTOM_ID: mod-ogent-issues-br
 :END:
 
 Role: Async data-access layer wrapping the =br= CLI; non-blocking
 process execution, JSON→plist parsing, TTL caching, and
-project/worktree detection. (The =-bd-= infix is historical and means
-"beads" generically.)
+project/worktree detection.
 
 Design: Everything funnels through
-[[file:../lisp/ogent-issues-bd.el::162][ogent-issues-bd--run-async]] (=make-process=, kill-after-timeout
+[[file:../lisp/ogent-issues-br.el::158][ogent-issues-br--run-async]] (=make-process=, kill-after-timeout
 timer, sentinel JSON-parses stdout). A global cache keyed by
 =(project-root . args)= with a 5s TTL absorbs refresh storms; mutations
 invalidate it. The worktree-redirect section writes =.beads/redirect= so
@@ -1644,17 +1643,17 @@ parallel agents in linked worktrees share one database.
 Intuition: The porcelain-over-plumbing boundary; like =magit-git-*= for
 git, this is the only place Emacs shells out to =br=.
 
-Trace: [[file:../lisp/ogent-issues-bd.el::327][ogent-issues-bd-list]] →
-[[file:../lisp/ogent-issues-bd.el::83][ogent-issues-bd-check-requirements]] → cache hit? callback :
+Trace: [[file:../lisp/ogent-issues-br.el::330][ogent-issues-br-list]] →
+[[file:../lisp/ogent-issues-br.el::79][ogent-issues-br-check-requirements]] → cache hit? callback :
 async run → cache set → callback. Mutations
-([[file:../lisp/ogent-issues-bd.el::434][ogent-issues-bd-close]],
-[[file:../lisp/ogent-issues-bd.el::404][ogent-issues-bd-create]], ...) skip the cache and invalidate via
-[[file:../lisp/ogent-issues-bd.el::307][ogent-issues-bd-cache-invalidate]]. Defcustoms:
-[[file:../lisp/ogent-issues-bd.el::20][ogent-issues-bd-executable]] (="br"=),
-[[file:../lisp/ogent-issues-bd.el::28][ogent-issues-bd-timeout]] (30s),
-[[file:../lisp/ogent-issues-bd.el::33][ogent-issues-bd-cache-ttl]] (5s). Worktree safety:
-[[file:../lisp/ogent-issues-bd.el::128][ogent-issues-bd-ensure-worktree-redirect]]. Root:
-[[file:../lisp/ogent-issues-bd.el::586][ogent-issues-bd-project-root]].
+([[file:../lisp/ogent-issues-br.el::437][ogent-issues-br-close]],
+[[file:../lisp/ogent-issues-br.el::407][ogent-issues-br-create]], ...) skip the cache and invalidate via
+[[file:../lisp/ogent-issues-br.el::303][ogent-issues-br-cache-invalidate]]. Defcustoms:
+[[file:../lisp/ogent-issues-br.el::19][ogent-issues-br-executable]] (="br"=),
+[[file:../lisp/ogent-issues-br.el::24][ogent-issues-br-timeout]] (30s),
+[[file:../lisp/ogent-issues-br.el::29][ogent-issues-br-cache-ttl]] (5s). Worktree safety:
+[[file:../lisp/ogent-issues-br.el::124][ogent-issues-br-ensure-worktree-redirect]]. Root:
+[[file:../lisp/ogent-issues-br.el::776][ogent-issues-br-project-root]].
 
 Org agenda projection: =M-x ogent-issues-agenda= projects open,
 in-progress, and blocked issues into a generated org file and opens
@@ -2269,7 +2268,7 @@ The rules the code actively enforces, each with the enforcing line.
     falling back silently.
 
 14. *Linked git worktrees share one issue database.* Before armory runs
-    and br calls, [[file:../lisp/ogent-issues-bd.el::128][ogent-issues-bd-ensure-worktree-redirect]] writes
+    and br calls, [[file:../lisp/ogent-issues-br.el::124][ogent-issues-br-ensure-worktree-redirect]] writes
     =.beads/redirect= in linked worktrees so parallel agents do not fork
     the tracker (gated by
     [[file:../lisp/ogent-armory-runner.el::143][ogent-armory-runner-ensure-beads-redirect]], default t).

@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `br update`, `C-c C-r` reverts the field at point, and every teardown
   path (`C-c C-k`, `C-x k`) confirms before discarding unsaved work.  On
   update failure the buffer stays intact and editable.
-  `ogent-issues-bd-update` now supports title, type, assignee, design,
+  `ogent-issues-br-update` now supports title, type, assignee, design,
   acceptance criteria, notes, and label add/remove flags.
 - GPT-5.6 model family (`gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`) and
   Claude Sonnet 5 in the model registry; `gpt-5.6-sol` is the new default.

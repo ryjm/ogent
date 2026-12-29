@@ -744,7 +744,7 @@ so the `ogent-keys-reserved-chords-stay-free' guard retired with it."
     ;; ogent-edit-display.el
     (ogent-edit-toggle-display-method
      . "Bound to `t' in the edit overlay and diff-preview keymaps")
-    ;; ogent-issues-bd.el / ogent-issues-transient.el
+    ;; ogent-issues-br.el / ogent-issues-transient.el
     (ogent-issues-agenda
      . "Documented M-x org-agenda bridge (docs/how-it-works.org)")
     (ogent-issues-dispatch

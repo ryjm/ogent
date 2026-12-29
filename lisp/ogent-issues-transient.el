@@ -8,7 +8,7 @@
 
 (require 'cl-lib)
 (require 'transient)
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 
 ;; Forward declarations
 (declare-function project-root "project" (project))
@@ -104,7 +104,7 @@ Returns a plist with :file, :line, :function, and :formatted keys."
 (defun ogent-issues-transient--format-header ()
   "Format header showing project stats and current issue context."
   (ogent-issues-transient--refresh-stats)
-  (let* ((project (or (ignore-errors (ogent-issues-bd-project-name)) "unknown"))
+  (let* ((project (or (ignore-errors (ogent-issues-br-project-name)) "unknown"))
          (stats ogent-issues-transient--cached-stats)
          (issue (ignore-errors (ogent-issues--current-issue)))
          (id (when issue (plist-get issue :id)))
@@ -211,7 +211,7 @@ Automatically captures context (file, line) if invoked from a file buffer."
          (title (read-string "Issue title: ")))
     (when (string-empty-p title)
       (user-error "Title cannot be empty"))
-    (ogent-issues-bd-create title
+    (ogent-issues-br-create title
                             (lambda (result)
                               (message "Created: %s%s"
                                        (plist-get result :id)
@@ -265,7 +265,7 @@ Captures context (file, line, function) from the current buffer."
     (let ((full-desc (concat description "\n\n## Subtasks\n"
                              (mapconcat (lambda (s) (format "- [ ] %s" s))
                                         subtasks "\n"))))
-      (ogent-issues-bd-create title
+      (ogent-issues-br-create title
                               (lambda (result)
                                 (message "Created epic: %s with %d subtasks"
                                          (plist-get result :id)
@@ -314,7 +314,7 @@ Captures context (file, line, function) from the current buffer."
       (unless (and title (not (string-empty-p title)))
         (user-error "Title is required"))
       ;; Create the issue
-      (ogent-issues-bd-create title
+      (ogent-issues-br-create title
                               (lambda (result)
                                 (message "Created: %s" (plist-get result :id))
                                 (kill-buffer)

@@ -9,7 +9,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 
 ;; Core ogent-issues helpers and buffer-local state referenced below live in
 ;; the facade (`ogent-issues').  Declare them here so this file byte-compiles
@@ -48,7 +48,7 @@
   (setq ogent-issues--current-view 'kanban)
   (let ((buf (current-buffer)))
     (ogent-issues--start-loading)
-    (ogent-issues-bd-list
+    (ogent-issues-br-list
      (lambda (issues)
        (when (buffer-live-p buf)
          (with-current-buffer buf
@@ -209,7 +209,7 @@
       (message "Issue already in %s" new-status))
      (t
       ;; Use br CLI to update status
-      (ogent-issues-bd-update id
+      (ogent-issues-br-update id
 			      (lambda ()
 				(message "Moved %s to %s" id new-status)
 				(ogent-issues-refresh))

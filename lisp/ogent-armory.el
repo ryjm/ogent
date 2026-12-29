@@ -1182,7 +1182,7 @@ nil when no export governs ROOT; skip malformed lines and read
 failures silently so graph builds never fail on br state.  Only the
 JSONL export and `br show --json' carry dependency records; `br
 list --json' emits just a dependency count and cannot supply
-parents (see `ogent-issues-bd--issue-parent')."
+parents (see `ogent-issues-br--issue-parent')."
   (when-let ((file (ogent-armory-cache-issues-jsonl root)))
     (condition-case nil
         (let ((lines (split-string

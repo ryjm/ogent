@@ -21,7 +21,7 @@
 (require 'subr-x)
 (require 'seq)
 (require 'ogent-ops-style)
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 
 ;; Core ogent-issues helpers referenced below live in the facade
 ;; (`ogent-issues') and the detail satellite (`ogent-issues-detail').
@@ -470,7 +470,7 @@ it selects the Nth choice (1-based)."
     (nreverse changes)))
 
 (defun ogent-issues-edit--update-props (changes)
-  "Build the `ogent-issues-bd-update' props plist.
+  "Build the `ogent-issues-br-update' props plist.
 CHANGES is the change list from `ogent-issues-edit--changes'."
   (let (props)
     (pcase-dolist (`(,field ,_label ,old ,new) changes)
@@ -592,13 +592,13 @@ CHANGES is the change list from `ogent-issues-edit--changes'."
     (with-current-buffer buf
       (cond
        ((and (derived-mode-p 'ogent-issues-mode)
-             (equal (ogent-issues-bd-project-root) root))
+             (equal (ogent-issues-br-project-root) root))
         (ogent-issues-refresh))
        ((and (derived-mode-p 'ogent-issues-detail-mode)
              (boundp 'ogent-issues-detail--issue)
              (equal (plist-get ogent-issues-detail--issue :id) id))
         (let ((name (buffer-name buf)))
-          (ogent-issues-bd-get
+          (ogent-issues-br-get
            id
            (lambda (fresh)
              (when (and fresh (get-buffer name))
@@ -619,13 +619,13 @@ remains editable with all changes preserved."
                            (ogent-issues-edit--field-value 'title)))
       (user-error "Title cannot be empty"))
     (let* ((id (plist-get ogent-issues-edit--original :id))
-           (root (ogent-issues-bd-project-root))
+           (root (ogent-issues-br-project-root))
            (buf (current-buffer))
            (summary (mapconcat (lambda (c) (nth 1 c)) changes ", "))
            (props (ogent-issues-edit--update-props changes)))
       (setq ogent-issues-edit--pending t)
       (force-mode-line-update)
-      (apply #'ogent-issues-bd-update id
+      (apply #'ogent-issues-br-update id
              (lambda ()
                (message "ogent: %s updated — %s" id summary)
                (when (buffer-live-p buf)
@@ -740,9 +740,9 @@ holds unsaved changes, resume it instead of clobbering them."
           (progn
             (pop-to-buffer existing '((display-buffer-same-window)))
             (message "ogent: resuming edit of %s (C-c C-k to discard)" id))
-        (let ((root (ogent-issues-bd-project-root)))
+        (let ((root (ogent-issues-br-project-root)))
           (message "ogent: fetching %s…" id)
-          (ogent-issues-bd-get
+          (ogent-issues-br-get
            id
            (lambda (issue)
              (if (null issue)

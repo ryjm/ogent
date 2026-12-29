@@ -8,7 +8,7 @@
 
 (require 'ert)
 (require 'ogent-test-helper)
-(require 'ogent-issues-bd)
+(require 'ogent-issues-br)
 (require 'ogent-issues)
 (require 'ogent-issues-edit)
 
@@ -241,7 +241,7 @@
 (ert-deftest ogent-issues-edit-apply-sends-only-changed-fields ()
   "Applying sends one update carrying exactly the changed props."
   (let (captured-id captured-props success-cb)
-    (cl-letf (((symbol-function 'ogent-issues-bd-update)
+    (cl-letf (((symbol-function 'ogent-issues-br-update)
                (lambda (id callback &rest props)
                  (setq captured-id id
                        captured-props props
@@ -270,7 +270,7 @@
 
 (ert-deftest ogent-issues-edit-apply-failure-keeps-buffer-editable ()
   "A failed update preserves the buffer, its changes, and clears pending."
-  (cl-letf (((symbol-function 'ogent-issues-bd-update)
+  (cl-letf (((symbol-function 'ogent-issues-br-update)
              (lambda (_id _callback &rest props)
                (funcall (plist-get props :error-callback) "boom"))))
     (ogent-issues-edit-tests--with-buffer ogent-issues-edit-tests--issue
@@ -322,18 +322,18 @@
     (should-not prompted)
     (should-not (buffer-live-p buf))))
 
-;;; bd Layer
+;;; br Layer
 
-(ert-deftest ogent-issues-edit-bd-update-builds-extended-flags ()
+(ert-deftest ogent-issues-edit-br-update-builds-extended-flags ()
   "The extended update props map to the right br flags, in order."
   (let (captured)
-    (cl-letf (((symbol-function 'ogent-issues-bd--run-async)
+    (cl-letf (((symbol-function 'ogent-issues-br--run-async)
                (lambda (args callback &rest _)
                  (setq captured args)
                  (funcall callback "ok")))
-              ((symbol-function 'ogent-issues-bd-check-requirements)
+              ((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil)))
-      (ogent-issues-bd-update "id-1" #'ignore
+      (ogent-issues-br-update "id-1" #'ignore
                               :title "T"
                               :assignee ""
                               :priority 4
@@ -347,16 +347,16 @@
                        "--add-label" "a" "--add-label" "b"
                        "--remove-label" "c"))))))
 
-(ert-deftest ogent-issues-edit-bd-update-skips-absent-fields ()
+(ert-deftest ogent-issues-edit-br-update-skips-absent-fields ()
   "Props not supplied produce no flags (legacy call shape unchanged)."
   (let (captured)
-    (cl-letf (((symbol-function 'ogent-issues-bd--run-async)
+    (cl-letf (((symbol-function 'ogent-issues-br--run-async)
                (lambda (args callback &rest _)
                  (setq captured args)
                  (funcall callback "ok")))
-              ((symbol-function 'ogent-issues-bd-check-requirements)
+              ((symbol-function 'ogent-issues-br-check-requirements)
                (lambda () nil)))
-      (ogent-issues-bd-update "id-2" #'ignore :status "in_progress")
+      (ogent-issues-br-update "id-2" #'ignore :status "in_progress")
       (should (equal captured '("update" "id-2" "--status" "in_progress"))))))
 
 (provide 'ogent-issues-edit-tests)

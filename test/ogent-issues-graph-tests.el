@@ -472,10 +472,10 @@
   "Test full buffer rendering."
   (let ((ogent-issues-graph-use-unicode t)
         (ogent-issues-graph-show-status t))
-    (cl-letf (((symbol-function 'ogent-issues-bd-list)
+    (cl-letf (((symbol-function 'ogent-issues-br-list)
                (lambda (callback)
                  (funcall callback ogent-issues-graph-test--simple-issues)))
-              ((symbol-function 'ogent-issues-bd-project-name)
+              ((symbol-function 'ogent-issues-br-project-name)
                (lambda () "test-project")))
       (with-temp-buffer
         ;; Simulate what ogent-issues-graph-view does
