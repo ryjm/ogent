@@ -196,6 +196,7 @@
 (defun ogent-edit-diff-show (edits)
   "Display EDITS in a magit-style diff buffer.
 EDITS is a list of `ogent-edit' structs."
+  (setq edits (cl-remove-if #'ogent-edit--resolved-p edits))
   (dolist (edit edits)
     (when (buffer-live-p (ogent-edit-source-buffer edit))
       (with-current-buffer (ogent-edit-source-buffer edit)
@@ -206,7 +207,7 @@ EDITS is a list of `ogent-edit' structs."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (ogent-edit-diff-mode)
-        (setq ogent-edit-diff--edits edits)
+        (setq-local ogent-edit-diff--edits (copy-sequence edits))
         ;; Group edits by file
         (ogent-edit-diff--render edits)
         (goto-char (point-min))))
@@ -447,9 +448,6 @@ _FILE is unused but kept for future per-file staging state."
   (if-let ((edit (ogent-edit-diff--current-edit)))
       (progn
         (ogent-edit-diff--apply-edit edit)
-        (setq ogent-edit-diff--edits
-              (delq edit ogent-edit-diff--edits))
-        (ogent-edit-diff-refresh)
         (message "Accepted edit"))
     (user-error "No edit at point")))
 
@@ -459,10 +457,6 @@ _FILE is unused but kept for future per-file staging state."
   (if-let ((edit (ogent-edit-diff--current-edit)))
       (progn
         (ogent-edit-diff--resolve edit 'rejected)
-        (remhash (ogent-edit-id edit) ogent-edit-diff--staged)
-        (setq ogent-edit-diff--edits
-              (delq edit ogent-edit-diff--edits))
-        (ogent-edit-diff-refresh)
         (message "Rejected edit"))
     (user-error "No edit at point")))
 
@@ -474,35 +468,27 @@ _FILE is unused but kept for future per-file staging state."
           (lambda (edit)
             (gethash (ogent-edit-id edit) ogent-edit-diff--staged))
           ogent-edit-diff--edits))
-        (count 0))
+        (applied nil))
     (unless staged-edits
       (user-error "No staged edits"))
-    ;; Validate all proposals first, then apply each buffer atomically.
-    (dolist (group (ogent-edit-diff--preflight staged-edits))
-      (with-current-buffer (car group)
-        (save-restriction
-          (widen)
-          (atomic-change-group
-            (dolist (edit (cdr group)) (ogent-edit-diff--replace edit)))))
-      (dolist (edit (cdr group))
-        (ogent-edit-diff--resolve edit 'accepted)
-        (setq ogent-edit-diff--edits (delq edit ogent-edit-diff--edits))
-        (remhash (ogent-edit-id edit) ogent-edit-diff--staged)
-        (cl-incf count)))
-    (clrhash ogent-edit-diff--staged)
-    (ogent-edit-diff-refresh)
-    (message "Accepted %d staged edits" count)))
+    ;; Settle every committed group even if a later replacement fails.
+    (unwind-protect
+        (dolist (group (ogent-edit-diff--preflight staged-edits))
+          (with-current-buffer (car group)
+            (save-restriction
+              (widen)
+              (atomic-change-group
+                (dolist (edit (cdr group)) (ogent-edit-diff--replace edit)))))
+          (setq applied (append (cdr group) applied)))
+      (ogent-edit--resolve applied 'accepted))
+    (message "Accepted %d staged edits" (length applied))))
 
 (defun ogent-edit-diff-reject-all ()
   "Reject all remaining edits."
   (interactive)
   (when (yes-or-no-p (format "Reject all %d edits? "
                              (length ogent-edit-diff--edits)))
-    (dolist (edit ogent-edit-diff--edits)
-      (ogent-edit-diff--resolve edit 'rejected))
-    (setq ogent-edit-diff--edits nil)
-    (clrhash ogent-edit-diff--staged)
-    (ogent-edit-diff-refresh)
+    (ogent-edit--resolve ogent-edit-diff--edits 'rejected)
     (message "Rejected all edits")))
 
 (defun ogent-edit-diff--apply-edit (edit)
@@ -512,9 +498,7 @@ _FILE is unused but kept for future per-file staging state."
     (save-restriction
       (widen)
       (atomic-change-group (ogent-edit-diff--replace edit))))
-  (ogent-edit-diff--resolve edit 'accepted)
-  (when (hash-table-p ogent-edit-diff--staged)
-    (remhash (ogent-edit-id edit) ogent-edit-diff--staged)))
+  (ogent-edit-diff--resolve edit 'accepted))
 
 (defun ogent-edit-diff--replace (edit)
   "Replace the preflighted source region for EDIT in the current buffer."
@@ -525,12 +509,20 @@ _FILE is unused but kept for future per-file staging state."
 
 (defun ogent-edit-diff--resolve (edit status)
   "Resolve EDIT with STATUS, untrack it and notify listeners once."
-  (unless (memq (ogent-edit-status edit) '(accepted rejected resolved))
-    (setf (ogent-edit-status edit) status)
-    (when (buffer-live-p (ogent-edit-source-buffer edit))
-      (with-current-buffer (ogent-edit-source-buffer edit)
-        (setq ogent-edit--pending-edits (delq edit ogent-edit--pending-edits))))
-    (run-hook-with-args 'ogent-edit-resolved-hook edit)))
+  (ogent-edit--resolve (list edit) status))
+
+(defun ogent-edit-diff--forget (edits)
+  "Remove EDITS from all diff buffers and their staging tables."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and ogent-edit-diff--edits
+                 (cl-intersection edits ogent-edit-diff--edits :test #'eq))
+        (setq-local ogent-edit-diff--edits
+                    (cl-set-difference ogent-edit-diff--edits edits :test #'eq))
+        (when (hash-table-p ogent-edit-diff--staged)
+          (dolist (edit edits)
+            (remhash (ogent-edit-id edit) ogent-edit-diff--staged)))
+        (ogent-edit-diff-refresh)))))
 
 (defun ogent-edit-diff--preflight (edits)
   "Validate EDITS without changing proposals or source on failure.
@@ -538,7 +530,7 @@ Return edits grouped by live buffer, sorted in descending source order.
 Reject overlapping ranges before committing newly anchored positions."
   (let (groups anchors)
     (dolist (edit edits)
-      (when (memq (ogent-edit-status edit) '(accepted rejected resolved superseded))
+      (when (ogent-edit--resolved-p edit)
         (user-error "Edit %s is already resolved" (ogent-edit-id edit)))
       ;; Workbench insertions have a live anchor.  A SEARCH block cannot
       ;; establish an insertion point from empty text.

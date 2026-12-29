@@ -140,6 +140,43 @@
                "update plan"
                (ogent-armory-git-test--git root "log" "--oneline"))))))
 
+(ert-deftest ogent-armory-git-refuses-in-progress-commit ()
+  "Refuse a partial commit before creating an index during either operation."
+  (ogent-armory-git-test-with-temp-dir root
+    (let ((page (ogent-armory-git-test--seed root))
+          (head (ogent-armory-git--call root "rev-parse" "HEAD")))
+      (with-temp-file page (insert "selected"))
+      (dolist (name '("MERGE_HEAD" "CHERRY_PICK_HEAD"))
+        (let ((path (expand-file-name (concat ".git/" name) root)))
+          (with-temp-file path (insert head "\n"))
+          (cl-letf (((symbol-function 'make-temp-file)
+                     (lambda (&rest _) (ert-fail "Created a temporary index"))))
+            (should-error (ogent-armory-git-commit root "selected" '("plan.org"))
+                          :type 'user-error))
+          (should (equal head (ogent-armory-git--call root "rev-parse" "HEAD")))
+          (delete-file path))))))
+
+(ert-deftest ogent-armory-git-commit-isolates-staging ()
+  "Keep unrelated staging intact across a successful and a failed commit."
+  (ogent-armory-git-test-with-temp-dir root
+    (let ((page (ogent-armory-git-test--seed root)))
+      (with-temp-file (expand-file-name "other.org" root) (insert "unrelated"))
+      (ogent-armory-git-test--git root "add" "other.org")
+      (with-temp-file page (insert "selected"))
+      (ogent-armory-git-commit root "selected" '("plan.org"))
+      (should (equal "plan.org"
+                     (ogent-armory-git--call root "show" "--format=" "--name-only" "HEAD")))
+      (should (equal "other.org"
+                     (ogent-armory-git--call root "diff" "--cached" "--name-only")))
+      (with-temp-file page (insert "partially staged"))
+      (ogent-armory-git-test--git root "add" "plan.org")
+      (with-temp-file page (insert "unstaged"))
+      (let ((before (ogent-armory-git--call root "write-tree")))
+        ;; An empty message fails after staging.
+        (should-error (ogent-armory-git-commit root "" '("plan.org")) :type 'user-error)
+        (should (equal before (ogent-armory-git--call root "write-tree")))
+        (should (equal "unrelated" (ogent-armory-git--call root "show" ":other.org")))))))
+
 (ert-deftest ogent-armory-git-pull-calls-fast-forward-only ()
   "Armory git pull uses a fast-forward-only pull."
   (let (captured)
