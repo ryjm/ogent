@@ -70,7 +70,7 @@
 
 (defun ogent-armory-ui--evil-local-keys ()
   "Install local Evil keys for Armory UI buffers."
-  (when-let ((map (ogent-armory-ui--evil-mode-map)))
+  (when-let* ((map (ogent-armory-ui--evil-mode-map)))
     (ogent-armory-evil-install-local-bindings map)))
 
 (defun ogent-armory-ui--evil-mode-specs ()

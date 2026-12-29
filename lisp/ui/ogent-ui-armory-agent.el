@@ -7,24 +7,12 @@
 
 (require 'ogent-ui-armory-core)
 
-(declare-function magit-current-section "ext:magit-section")
-(declare-function magit-insert-heading "ext:magit-section")
-(declare-function magit-insert-section--create "ext:magit-section")
-(declare-function magit-insert-section--finish "ext:magit-section")
-(declare-function magit-section-backward-sibling "ext:magit-section")
-(declare-function magit-section-cycle-global "ext:magit-section")
-(declare-function magit-section-forward-sibling "ext:magit-section")
-(declare-function magit-section-toggle "ext:magit-section")
-(declare-function magit-section-up "ext:magit-section")
 (defvar magit-section-mode-map)
 (defvar magit-section-visibility-indicator)
 (defvar magit-insert-section--current)
 (defvar magit-insert-section--oldroot)
 (defvar magit-insert-section--parent)
 (defvar magit-root-section)
-
-(declare-function ogent-armory-search "ogent-ui-armory-search")
-(declare-function ogent-armory-tasks "ogent-ui-armory-tasks")
 
 (defvar ogent-armory-agent-mode-map
   (let ((map (make-sparse-keymap)))
@@ -115,7 +103,7 @@ With FORCE non-nil, invalidate cached Armory data first."
   (let ((inhibit-read-only t))
     (ogent-section-preserve-point
         ((lambda ()
-           (when-let ((item (ogent-section-item-at-point 'ogent-armory-item)))
+           (when-let* ((item (ogent-section-item-at-point 'ogent-armory-item)))
              (or (plist-get item :path) (plist-get item :id)))))
       (erase-buffer)
       (ogent-armory-agent--insert-buffer))))

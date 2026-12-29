@@ -703,7 +703,7 @@ quit."
     (while (and (zerop (forward-line step))
                 (let ((next (ogent-ui-models--browser-model-at-point)))
                   (or (null next) (equal next id)))))
-    (if-let ((target (ogent-ui-models--browser-model-at-point)))
+    (if-let* ((target (ogent-ui-models--browser-model-at-point)))
         (ogent-ui-models--browser-goto target)
       (goto-char origin))))
 
@@ -845,7 +845,7 @@ such rows the columns are absent entirely."
                     (when roles
                       (concat " " (ogent-theme-bullet) " roles: "
                               (mapconcat #'symbol-name roles ", ")))
-                    (when-let ((entry (cdr (assoc id stats))))
+                    (when-let* ((entry (cdr (assoc id stats))))
                       (concat " " (ogent-theme-bullet) " recorded: "
                               (ogent-ui-models--evidence-string entry))))
             'font-lock-face 'ogent-theme-muted)

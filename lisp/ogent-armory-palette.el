@@ -248,8 +248,8 @@ When REBUILD is non-nil, refresh the persisted index first."
   "Return minibuffer annotation text for RECORD."
   (format "  %s%s"
           (upcase (symbol-name (plist-get record :kind)))
-          (if-let ((path (or (plist-get record :relative)
-                             (plist-get record :path))))
+          (if-let* ((path (or (plist-get record :relative)
+                              (plist-get record :path))))
               (format "  %s" path)
             "")))
 
@@ -262,7 +262,7 @@ When REBUILD is non-nil, refresh the persisted index first."
          (completion-extra-properties
           `(:annotation-function
             ,(lambda (choice)
-               (when-let ((record (cdr (assoc choice choices))))
+               (when-let* ((record (cdr (assoc choice choices))))
                  (ogent-armory-palette--annotation record)))))
          (choice (completing-read "Armory command or record: "
                                   choices

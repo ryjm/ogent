@@ -316,9 +316,9 @@ as unknown and never substitute a fabricated limit."
 Merge capabilities and supply missing MIME types without replacing
 gptel's own list.  Return the symbol."
   (let ((sym (intern (plist-get model :id))))
-    (when-let ((params (plist-get model :request-params)))
+    (when-let* ((params (plist-get model :request-params)))
       (put sym :request-params params))
-    (when-let ((caps (plist-get model :capabilities)))
+    (when-let* ((caps (plist-get model :capabilities)))
       (put sym :capabilities (cl-union caps (get sym :capabilities))))
     (when-let* ((types (plist-get model :mime-types))
                 ((not (plist-member (symbol-plist sym) :mime-types))))

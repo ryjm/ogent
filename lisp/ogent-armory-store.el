@@ -201,8 +201,8 @@ PROPERTIES is an alist of property names to values."
 
 (defun ogent-armory--invalidate-cache-for-file (file)
   "Invalidate cached Armory data for FILE's root, when FILE is inside one."
-  (when-let ((root (ignore-errors
-                     (ogent-armory-find-root (file-name-directory file)))))
+  (when-let* ((root (ignore-errors
+                      (ogent-armory-find-root (file-name-directory file)))))
     (ogent-armory-cache-invalidate
      (file-truename (ogent-armory--directory root)))))
 

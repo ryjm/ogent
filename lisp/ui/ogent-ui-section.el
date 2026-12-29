@@ -163,7 +163,7 @@ availability."
   "Toggle the section at point."
   (interactive)
   (if (ogent-section-usable-p)
-      (if-let ((section (magit-current-section)))
+      (if-let* ((section (magit-current-section)))
           (condition-case err
               (magit-section-toggle section)
             (user-error (message "%s" (error-message-string err))))

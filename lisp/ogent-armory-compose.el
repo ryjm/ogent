@@ -90,10 +90,10 @@
   "Return a job mention record for TOKEN under ROOT."
   (catch 'job
     (dolist (agent (ogent-armory-list-agents root))
-      (when-let ((job (seq-find
-                       (lambda (candidate)
-                         (equal (plist-get candidate :id) token))
-                       (ogent-armory-list-jobs root agent))))
+      (when-let* ((job (seq-find
+                        (lambda (candidate)
+                          (equal (plist-get candidate :id) token))
+                        (ogent-armory-list-jobs root agent))))
         (throw 'job
                (list :type 'job
                      :key token
@@ -191,8 +191,8 @@
 
 (defun ogent-armory-compose-completion-at-point ()
   "Return Armory mention completion at point."
-  (when-let ((root (or ogent-armory-compose--root
-                       (ogent-armory-find-root))))
+  (when-let* ((root (or ogent-armory-compose--root
+                        (ogent-armory-find-root))))
     (let ((end (point))
           (start (save-excursion
                    (skip-chars-backward "^ \t\n\r")

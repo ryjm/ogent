@@ -433,7 +433,7 @@ Each entry maps line ranges to history plists.")
 (defun ogent-tool-history-replay-at-point ()
   "Replay the tool call at point."
   (interactive)
-  (if-let ((entry (ogent-tool-history--entry-at-point)))
+  (if-let* ((entry (ogent-tool-history--entry-at-point)))
       (ogent-debug-replay-tool entry)
     (user-error "No tool entry at point")))
 
@@ -537,7 +537,7 @@ ENTRY should be a plist from `ogent-debug-tool-history'."
 (defun ogent-debug-replay-last-tool ()
   "Replay the most recent tool call."
   (interactive)
-  (if-let ((last (ogent-debug-last-tool)))
+  (if-let* ((last (ogent-debug-last-tool)))
       (ogent-debug-replay-tool last)
     (user-error "No tool calls in history")))
 

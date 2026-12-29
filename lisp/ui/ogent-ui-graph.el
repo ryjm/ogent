@@ -148,7 +148,7 @@ Handles the case where buffer is killed or node no longer exists."
   (if (not (buffer-live-p source-buffer))
       (message "Source buffer no longer exists")
     (pop-to-buffer source-buffer)
-    (if-let ((node (ogent-resolve-handle handle (list source-buffer))))
+    (if-let* ((node (ogent-resolve-handle handle (list source-buffer))))
         (let ((pos (ogent-context-node-begin node)))
           (if (and pos (>= pos (point-min)) (<= pos (point-max)))
               (progn

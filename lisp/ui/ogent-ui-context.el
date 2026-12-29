@@ -564,8 +564,8 @@ CONTEXT is a plist with keys:
         (erase-buffer)
         (insert (propertize (plist-get element :name) 'face 'ogent-theme-section-heading) "\n"
                 (format "Type: %s   %d captured chars\n" (plist-get element :type) (plist-get element :chars)))
-        (when-let ((file (plist-get element :file))) (insert "Source: " file "\n"))
-        (when-let ((id (plist-get element :node-id))) (insert "Node ID: " id "\n"))
+        (when-let* ((file (plist-get element :file))) (insert "Source: " file "\n"))
+        (when-let* ((id (plist-get element :node-id))) (insert "Node ID: " id "\n"))
         (cond ((plist-get element :missing-p)
                (insert (propertize "Missing handle: no text was captured.\n" 'face 'ogent-theme-warning)
                        "Return with q to remove it, or resolve it in your source before sending.\n"))

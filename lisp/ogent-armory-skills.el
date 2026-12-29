@@ -214,8 +214,8 @@ Read name and description as text only; never evaluate YAML tags or values."
       (dolist (root (ogent-armory-skill--roots directory))
         (let ((origin (car root))
               (dir (cdr root)))
-          (when-let ((skill (ogent-armory-skill--direct-match
-                             dir wanted origin)))
+          (when-let* ((skill (ogent-armory-skill--direct-match
+                              dir wanted origin)))
             (throw 'skill skill))
           (dolist (file (ogent-armory-skill--org-files dir))
             (let ((skill (ogent-armory-skill--read-metadata file origin)))
