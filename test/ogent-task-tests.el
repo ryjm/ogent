@@ -128,6 +128,45 @@
         (ogent-task--apply-bytes repo (ogent-task--verified-patch record nil) "--binary")
         (should (equal (funcall bytes original) "caf\351 2\r\n"))))))
 
+(ert-deftest ogent-task-ignore-superseded-completion ()
+  "Ignore an old plan with either a newer local or durable owner."
+  (ogent-task-tests--with-repo
+    (let (plans)
+      (cl-letf (((symbol-function 'ogent-armory-runner-start)
+                 (lambda (plan) (push plan plans))))
+        (let* ((old (ogent-task-delegate "coder" repo))
+               (file (plist-get old :file))
+               (new (ogent-task--start (copy-sequence old)))
+               (log (ogent-task--file new "checks.log")))
+          (should-not (equal (plist-get old :run-id) (plist-get new :run-id)))
+          (dolist (owner (list new old))
+            (puthash file owner ogent-task--active)
+            (ogent-task--finished (cadr plans) 1)
+            (should (eq owner (gethash file ogent-task--active)))
+            (should (equal "running" (plist-get (ogent-task--read file) :status)))
+            (should (string-match-p "waiting" (ogent-task-tests--contents log)))
+            (should-not (ogent-task--patch-bytes new))))))))
+
+(ert-deftest ogent-task-apply-preserves-edits-from-revert-hook ()
+  "Preserve a draft made in the next buffer by a revert hook."
+  (ogent-task-tests--with-repo
+    (let* ((record (ogent-task-delegate "coder" repo))
+           (first (find-file-noselect (expand-file-name "value.txt" repo)))
+           (next (find-file-noselect (expand-file-name "added.txt" repo))))
+      (ogent-task-tests--wait record)
+      (with-current-buffer first
+        (add-hook 'after-revert-hook
+                  (lambda ()
+                    (with-current-buffer next
+                      (set-visited-file-modtime)
+                      (insert "draft")))
+                  nil t))
+      (should-error (ogent-task-apply) :type 'user-error)
+      (should (buffer-modified-p next))
+      (should (equal "draft" (with-current-buffer next (buffer-string))))
+      (should (equal "applied" (plist-get (ogent-task--read (plist-get record :file))
+                                          :status))))))
+
 (ert-deftest ogent-task-conflicting-disk-and-unsaved-text-block-apply ()
   "Applying a patch never overwrites changed disk content or unsaved editor text."
   (ogent-task-tests--with-repo

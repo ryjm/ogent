@@ -268,6 +268,34 @@
       (funcall success-cb)
       (should-not (get-buffer "*ogent-issue-edit: test-42*")))))
 
+(ert-deftest ogent-issues-edit-apply-keeps-newer-draft ()
+  "Preserve edits made after submission and ignore stale callbacks."
+  (let (success failure)
+    (cl-letf (((symbol-function 'ogent-issues-br-update)
+               (lambda (_id callback &rest props)
+                 (setq success callback failure (plist-get props :error-callback))))
+              ((symbol-function 'ogent-issues-edit--propagate) #'ignore))
+      (ogent-issues-edit-tests--with-buffer ogent-issues-edit-tests--issue
+        (goto-char (ogent-issues-edit--field-start 'title))
+        (ogent-issues-edit-tests--type "Sent ")
+        (ogent-issues-edit-apply)
+        (ogent-issues-edit-tests--type "draft ")
+        (let ((old-success success)
+              (old-failure failure)
+              (draft (buffer-string)))
+          (funcall success)
+          (should (buffer-live-p buf))
+          (should-not ogent-issues-edit--pending)
+          (should (buffer-modified-p))
+          (should (equal draft (buffer-string)))
+          (should (equal "Sent Original title"
+                         (plist-get ogent-issues-edit--original :title)))
+          (ogent-issues-edit-apply)
+          (funcall old-failure "late")
+          (funcall old-success)
+          (should ogent-issues-edit--pending)
+          (should (equal draft (buffer-string))))))))
+
 (ert-deftest ogent-issues-edit-apply-failure-keeps-buffer-editable ()
   "A failed update preserves the buffer, its changes, and clears pending."
   (cl-letf (((symbol-function 'ogent-issues-br-update)

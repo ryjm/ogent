@@ -16,6 +16,7 @@
 (require 'ogent-zen-tools)
 (require 'ogent-zen-workspace)
 (require 'ogent-zen-edit)
+(require 'ogent-ui-core)
 (require 'ogent-ui-theme)
 (require 'ogent-ui-section)
 
@@ -2517,6 +2518,22 @@ MODELS, PRESET, and TEMPLATES are forwarded to request dispatch unchanged."
    (ogent-zen--scope-at-point nil instruction t)
    models preset templates))
 
+(defun ogent-zen--check-rerun (request)
+  "Refuse to replace a live or paused REQUEST subtree."
+  (save-excursion
+    (goto-char request)
+    (let ((end (ogent-zen--subtree-end)))
+      (when (or (member (car-safe (ogent-zen--src-info end))
+                        '("waiting" "typing" "tool" "paused"))
+                (seq-some
+                 (lambda (run)
+                   (let ((pos (or (ogent-ui-request-request-heading-pos run)
+                                  (ogent-ui-request-marker run))))
+                     (and (markerp pos) (eq (marker-buffer pos) (current-buffer))
+                          (<= request pos) (< pos end))))
+                 (ogent-ui-active-requests)))
+        (user-error "Abort the active or paused run before rerunning")))))
+
 ;;;###autoload
 (defun ogent-zen-rerun ()
   "Re-run the Zen transcript at point, or run the current bullet.
@@ -2531,11 +2548,7 @@ The deletion and the new run form one undoable change group."
   (let ((request (ogent-zen--transcript-request-heading)))
     (if (null request)
         (ogent-run-subtree)
-      (save-excursion
-        (goto-char request)
-        (let ((info (ogent-zen--src-info (ogent-zen--subtree-end))))
-          (when (member (car-safe info) '("waiting" "typing" "tool"))
-            (user-error "This run is still streaming; abort it first"))))
+      (ogent-zen--check-rerun request)
       (let* ((edit-p (equal (org-entry-get request "OGENT_KIND") "edit"))
              (scope (and edit-p
                          (ogent-zen-edit--scope-from-transcript request)))
@@ -2544,14 +2557,28 @@ The deletion and the new run form one undoable change group."
                        (and (org-up-heading-safe) (point)))))
         (unless parent
           (user-error "No user bullet above this run"))
-        (atomic-change-group
-          (goto-char request)
-          (delete-region (point)
-                         (save-excursion (org-end-of-subtree t t) (point)))
-          (if scope
-              (ogent-zen-run-scope scope)
-            (goto-char parent)
-            (ogent-run-subtree)))))))
+        (let* ((source (current-buffer))
+               (tick (buffer-chars-modified-tick))
+               (prepare ogent-response-function)
+               (deleted nil)
+               ;; Dispatch calls this only after prompt validation succeeds.
+               (ogent-response-function
+                (lambda (prompt context model)
+                  (unless deleted
+                    (with-current-buffer source
+                      (unless (= tick (buffer-chars-modified-tick))
+                        (user-error "Transcript changed during rerun"))
+                      (ogent-zen--check-rerun request)
+                      (save-excursion
+                        (goto-char request)
+                        (delete-region request (ogent-zen--subtree-end))))
+                    (setq deleted t))
+                  (funcall prepare prompt context model))))
+          (atomic-change-group
+            (if scope
+                (ogent-zen-run-scope scope)
+              (goto-char parent)
+              (ogent-run-subtree))))))))
 
 (defun ogent-zen--ctrl-c-ctrl-c ()
   "Re-run the Zen transcript at point for `org-ctrl-c-ctrl-c-hook'.

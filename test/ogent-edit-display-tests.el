@@ -785,6 +785,20 @@
 
 ;;; Accept/Reject All Tests
 
+(ert-deftest ogent-edit-display-preserves-unrelated-git-conflicts ()
+  "Leave Git conflicts untouched by repeated and single resolutions."
+  (with-temp-buffer
+    (let ((git "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> topic\n"))
+      (insert git "<<<<<<< original\nold\n=======\nnew\n>>>>>>> ogent\n")
+      (smerge-mode 1)
+      (ogent-edit-accept-all)
+      (ogent-edit-accept-all)
+      (ogent-edit-reject-all)
+      (goto-char (point-min))
+      (should-error (ogent-edit-accept-current) :type 'user-error)
+      (should-error (ogent-edit-reject-current) :type 'user-error)
+      (should (equal (buffer-string) (concat git "new\n"))))))
+
 (ert-deftest ogent-edit-display-test-accept-all-resolves-single ()
   "ogent-edit-accept-all resolves a single smerge conflict with new text."
   (unwind-protect

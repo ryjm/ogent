@@ -263,7 +263,7 @@ Streaming never marks the visiting buffer modified, so after the
 canonical write the buffer swaps its transient round echoes for the
 authoritative conversation record.  A buffer the user edited is left
 alone."
-  (when-let ((buffer (and file (get-file-buffer file))))
+  (when-let ((buffer (and file (file-regular-p file) (get-file-buffer file))))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (unless (buffer-modified-p)
@@ -273,7 +273,7 @@ alone."
   "Finalize STATE's conversation with EXIT-STATUS and ERROR-TEXT.
 Reuse the runner's sentinel finalize path so turns, status, and the
 conversation index behave exactly like a CLI-backed run.  Return the
-conversation file, or nil when STATE already finished."
+conversation file, or nil if deleted or STATE already finished."
   (unless (plist-get state :finished)
     (plist-put state :finished t)
     (let ((file (plist-get (plist-get state :plan) :conversation-file)))

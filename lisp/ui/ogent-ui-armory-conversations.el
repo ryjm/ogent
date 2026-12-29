@@ -740,8 +740,12 @@ With FORCE, skip confirmation."
               (yes-or-no-p
                (format "Delete Armory conversation %s? "
                        (abbreviate-file-name path))))
-      (if (ogent-armory-ui--canonical-conversation-path-p path)
-          (delete-directory (file-name-directory path) t)
+      (if-let ((id (ogent-armory-conversation--canonical-id)))
+          (progn
+            (when (ogent-armory-runner-conversation-live-p
+                   ogent-armory-conversation--root id)
+              (user-error "Stop the running conversation before deleting it"))
+            (delete-directory (file-name-directory path) t))
         (delete-file path))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))

@@ -599,6 +599,37 @@
                    (search-forward "Idea")
                    (line-beginning-position)))))))
 
+(ert-deftest ogent-zen-rerun-protects-live-paused-and-declined-transcripts ()
+  "Keep the transcript intact for paused, live and declined reruns."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Idea\nBody.\n** Request: Previous\n"
+            ":PROPERTIES:\n:OGENT_STYLE: zen\n:OGENT_KIND: request\n:END:\n"
+            "#+begin_src text :model m :status paused\nx\n#+end_src\n"
+            "*** Response (m)\nPrevious answer\n")
+    (goto-char (point-min))
+    (search-forward "Previous answer")
+    (let ((ogent-ui--request-table (make-hash-table :test #'equal))
+          (before (buffer-string)))
+      (should-error (ogent-zen-rerun) :type 'user-error)
+      (should (equal before (buffer-string)))
+      (search-backward "paused")
+      (replace-match "done")
+      (setq before (buffer-string))
+      (puthash "live" (make-ogent-ui-request
+                       :request-heading-pos
+                       (copy-marker (ogent-zen--transcript-request-heading)))
+               ogent-ui--request-table)
+      (should-error (ogent-zen-rerun) :type 'user-error)
+      (should (equal before (buffer-string)))
+      (clrhash ogent-ui--request-table)
+      (cl-letf (((symbol-function 'ogent-validate-and-prompt)
+                 (lambda (_context)
+                   (should (equal before (buffer-string)))
+                   nil)))
+        (should-not (ogent-zen-rerun)))
+      (should (equal before (buffer-string))))))
+
 (ert-deftest ogent-zen-rerun-refuses-streaming-run ()
   "Re-run refuses to delete a transcript that is still streaming."
   (with-temp-buffer

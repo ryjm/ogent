@@ -1173,6 +1173,21 @@
           (when (buffer-live-p buffer)
             (kill-buffer buffer)))))))
 
+(ert-deftest ogent-ui-armory-conversation-delete-refuses-live-run ()
+  "Refuse forced deletion while either runner owns the conversation."
+  (ogent-ui-armory-test-with-temp-dir root
+    (let ((file (ogent-armory-conversation-create root '(:id "live" :agent "cto"))))
+      (with-temp-buffer
+        (setq-local ogent-armory-conversation--root root
+                    ogent-armory-conversation--file file)
+        (dolist (native '(nil t))
+          (cl-letf (((symbol-function 'ogent-armory-runner--live-process)
+                     (lambda (_root _id) (not native)))
+                    ((symbol-function 'ogent-armory-native-running-p)
+                     (lambda (_root _id) native)))
+            (should-error (ogent-armory-conversation-delete t) :type 'user-error)
+            (should (file-exists-p file))))))))
+
 (ert-deftest ogent-ui-armory-conversation-delete-removes-record ()
   "Conversation delete removes the canonical record directory."
   (ogent-ui-armory-test-with-temp-dir root

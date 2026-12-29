@@ -269,7 +269,6 @@
 
 (defun ogent-armory-conversations--write-atomically (file &optional content)
   "Replace FILE with CONTENT or the current buffer and invalidate its cache."
-  (make-directory (file-name-directory file) t)
   (let ((coding-system-for-write 'utf-8-unix))
     (if content
         (with-temp-buffer
@@ -631,6 +630,8 @@ Hold the index lock while START checks for overlap and writes the turn."
                &key turn id ts session-id tokens awaiting-input pending
                exit-code error mentioned-paths attachment-paths artifacts skills)
   "Append a ROLE turn with CONTENT to CONVERSATION-ID under DIRECTORY."
+  (unless (file-regular-p (ogent-armory-conversation-file directory conversation-id))
+    (cl-return-from ogent-armory-conversation-append-turn nil))
   (let* ((role (downcase role))
          (turn (or turn
                    (ogent-armory-conversations--next-turn-number
@@ -750,6 +751,8 @@ Hold the index lock while START checks for overlap and writes the turn."
 (cl-defun ogent-armory-conversation-append-event
     (directory conversation-id type &key seq ts payload)
   "Append event TYPE to CONVERSATION-ID under DIRECTORY."
+  (unless (file-regular-p (ogent-armory-conversation-file directory conversation-id))
+    (cl-return-from ogent-armory-conversation-append-event nil))
   (let* ((events-file (ogent-armory-conversation-events-file
                        directory conversation-id))
          (events (ogent-armory-conversation-read-events
