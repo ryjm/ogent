@@ -469,7 +469,7 @@
 			     '(:json-false))))
 	    (funcall (ogent-tool-execution-wrapper (ogent-tool-spec-get 'mcp-ergo-required)) nil)
 	    (should (equal (json-encode (ogent-mcp--args-to-alist captured)) "{\"flag\":false}"))))
-      (ogent-mcp--unregister-tools "ergo"))))
+      (ogent-mcp--unregister-tools conn))))
 
 (ert-deftest ogent-agent-ergonomics-offline-contract-missing-dependencies ()
   "Missing offline prerequisites fail before fixtures, with data-free stdout."

@@ -279,7 +279,7 @@ ambiguously, the fallback
 [[file:../lisp/ui/ogent-ui-engine.el::778][ogent-ui--gptel-post-response-handler]]) calls
 [[file:../lisp/ui/ogent-ui-engine.el::589][ogent-ui--close-response]] for ="ogent-request-1"=: status → ='done=,
 the =:status waiting= cookie in the prompt block is rewritten, the prompt
-block stays folded, a green flash fires, and three ledgers settle up:
+block stays folded, and three ledgers settle up:
 [[file:../lisp/ogent-analytics.el::196][ogent-analytics-record-completion]] INSERTs a row (model
 ="claude-sonnet-5-6"=, estimated tokens, TTFT, latency) into
 =.ogent-analytics.db=; [[file:../lisp/ogent-ledger.el::147][ogent-ledger-record-request-finish]] appends the

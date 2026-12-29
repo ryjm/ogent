@@ -169,15 +169,25 @@ Point starts on the first heading, which becomes the request's parent."
      "* Topic\n"
      (lambda (request)
        (let ((callback (ogent-ui--make-callback (ogent-ui-request-id request)))
-             flashes)
+             flashes seen)
+         (setq-local ogent-notify-on-completion 'modeline-flash
+                     ogent-after-completion-hook
+                     (list (lambda (info) (push info seen))))
          (cl-letf (((symbol-function 'ogent-ui--surface-error) #'ignore)
+                   ((symbol-function 'ogent--flash-modeline)
+                    (lambda () (push 'configured flashes)))
                    ((symbol-function 'ogent-theme-flash)
                     (lambda (kind &rest _) (push kind flashes))))
            (funcall callback "partial" '(:stream t))
-           (funcall callback final info))
+           (with-temp-buffer
+             (funcall callback final info)
+             (funcall callback t nil)))
          (should (ogent-ui-request-closed request))
          (should (eq (ogent-ui-request-status request) status))
-         (should-not (memq 'success flashes)))))))
+         (should (equal flashes '(configured)))
+         (should (= (length seen) 1))
+         (should (eq (plist-get (car seen) :request) request))
+         (should (eq (plist-get (car seen) :status) status)))))))
 
 (ert-deftest ogent-ui-engine-heading-shift-ignores-chunk-boundaries ()
   "Shift stars split across chunks only when they start a heading."
@@ -580,7 +590,9 @@ Point starts on the first heading, which becomes the request's parent."
         (funcall callback "text" '(:stream t))
         (should-not seen)
         (funcall callback final '(:stream t))
+        (funcall callback final '(:stream t))
         (should (= (length seen) 1))
+        (should (eq (plist-get (car seen) :request) request))
         (should (equal (plist-get (car seen) :model) "m"))
         (should (eq (plist-get (car seen) :status) status))
         (should (time-less-p 0 (time-subtract (plist-get (car seen) :end-time)

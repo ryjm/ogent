@@ -2530,6 +2530,8 @@ transcript in one undoable change group after validation succeeds."
           (user-error "No user bullet above this run"))
         (let* ((source (current-buffer))
                (tick (buffer-chars-modified-tick))
+               (run-id (and (ogent-zen--tool-run-entry request)
+                            (get-text-property request 'ogent-zen-request-id)))
                (prepare ogent-response-function)
                (deleted nil)
                ;; Dispatch calls this only after prompt validation succeeds.
@@ -2546,12 +2548,15 @@ transcript in one undoable change group after validation succeeds."
                     (setq deleted t))
                   (funcall prepare prompt context model))))
           (catch 'ogent-zen--no-dispatch
-            (atomic-change-group
-              (or (if scope
-                      (ogent-zen-run-scope scope)
-                    (goto-char parent)
-                    (ogent-run-subtree))
-                  (throw 'ogent-zen--no-dispatch nil)))))))))
+            (prog1
+                (atomic-change-group
+                  (or (if scope
+                          (ogent-zen-run-scope scope)
+                        (goto-char parent)
+                        (ogent-run-subtree))
+                      (throw 'ogent-zen--no-dispatch nil)))
+              (when deleted
+                (ogent-zen--forget-tool-run run-id)))))))))
 
 (defun ogent-zen--ctrl-c-ctrl-c ()
   "Re-run the Zen transcript at point for `org-ctrl-c-ctrl-c-hook'.

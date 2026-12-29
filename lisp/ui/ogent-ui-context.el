@@ -597,12 +597,7 @@ CONTEXT is a plist with keys:
 CONTEXT is a context plist (defaults to building from current buffer).
 SOURCE-BUFFER is the originating buffer."
   (interactive)
-  (let* ((ctx (or context
-                  (if (derived-mode-p 'org-mode)
-                      (condition-case nil
-                          (ogent-context-build)
-                        (error (list :root nil :ancestors nil :dependencies nil)))
-                    (ogent-context-build-for-buffer))))
+  (let* ((ctx (or context (ogent-context-build-for-buffer)))
          (src-buf (or source-buffer (current-buffer)))
          (buf (get-buffer-create ogent-ui-context-buffer-name)))
     (with-current-buffer buf

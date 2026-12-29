@@ -473,6 +473,23 @@ BODY is the trimmed text between the headline and the next heading."
                            "^\\*+ Request: Compare")))
              (should (zerop (hash-table-count ogent-ui--fanout-groups))))))))))
 
+(ert-deftest ogent-request-stops-on-context-failure ()
+  "Send nothing and leave the transcript intact on dependency failure."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Topic\nSee @missing\n")
+    (let ((ogent-model-registry ogent-ui-send-tests--registry)
+          (ogent-context-excluded-handles nil)
+          (ogent-validate-before-send nil)
+          (before (buffer-string)))
+      (cl-letf (((symbol-function 'ogent-context--dependency)
+                 (lambda (_) (error "Cannot resolve dependency"))))
+        (ogent-test-with-mock-gptel
+          (should-error (ogent-request "Ask" '("test-model-1"))
+                        :type 'ogent-context-build-error)
+          (should (zerop (ogent-test-request-count)))
+          (should (equal before (buffer-string))))))))
+
 (ert-deftest ogent-fanout-builds-context-once ()
   "Fan-out builds the companion context exactly once for all members."
   (ogent-test-with-fixture

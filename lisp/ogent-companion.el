@@ -46,11 +46,6 @@ In companion Org buffers: points back to the source buffer.")
   "Return the canonical file name or unique buffer identity of SOURCE."
   (or (ogent-companion--get-source-identifier source) source))
 
-(defvar-local ogent-session-buffer-p nil
-  "Non-nil if this buffer is an ogent session buffer.
-Session buffers always append new content at `point-max',
-ignoring the current cursor position.")
-
 (defun ogent-companion--default-buffer-name (source-buffer)
   "Name the companion for SOURCE-BUFFER, qualifying duplicate file names."
   (let* ((file (buffer-file-name source-buffer))
@@ -112,9 +107,7 @@ The buffer is created but not displayed.  Returns the companion buffer."
     (with-current-buffer companion
       (unless (derived-mode-p 'org-mode)
         (org-mode))
-      ;; Mark as session buffer for append-at-end behavior
-      (setq-local ogent-session-buffer-p t)
-      (ogent-session-initialize)
+      (ogent-session-initialize 'companion)
       ;; Initialize with a basic header
       (when (zerop (buffer-size))
         (insert (format "#+title: Ogent Session for %s\n\n"
@@ -327,8 +320,7 @@ Handles both file-backed and temp companion buffers."
           (unless (derived-mode-p 'org-mode)
             (org-mode))
           (unless buffer-file-name
-            (setq-local ogent-session-buffer-p t)
-            (ogent-session-initialize)))
+            (ogent-session-initialize 'companion)))
         (ogent-companion--link-buffers (current-buffer) companion)))))
 
 ;;;###autoload

@@ -573,7 +573,7 @@
     (should (invisible-p (match-beginning 0)))))
 
 (ert-deftest ogent-zen-rerun-replaces-transcript ()
-  "Re-run deletes the transcript at point and dispatches the bullet again."
+  "Replace the transcript without inheriting the old run's tool results."
   (with-temp-buffer
     (org-mode)
     (insert "* Notebook\n** Idea\nIdea body.\n")
@@ -584,19 +584,24 @@
       (cl-letf (((symbol-function 'gptel-request)
                  (lambda (_prompt &rest args)
                    (setq calls (1+ calls))
-                   (when-let ((callback (plist-get args :callback)))
+                   (when-let* ((callback (plist-get args :callback)))
                      (funcall callback "Answer." nil)
                      (funcall callback nil '(:done t)))
                    'mock-request)))
         (ogent-run-subtree '("gpt-4o-mini"))
         (goto-char (point-min))
         (search-forward "Answer.")
-        (ogent-zen-rerun))
+        (let ((record (ogent-zen-record-tool-call "read" nil "Old result")))
+          (should (ogent-zen--recorded-tool-infos))
+          (ogent-zen-rerun)
+          (should-not (marker-buffer (ogent-zen-tool-record-heading record)))))
       (should (= calls 2))
       ;; Still exactly one transcript: the rerun replaced the old one.
       (goto-char (point-min))
       (let ((requests 0))
         (while (re-search-forward "^\\*+ Request:" nil t)
+          (should-not (ogent-zen--recorded-tool-infos))
+          (should-not (ogent-zen--request-tool-call-records (line-beginning-position)))
           (setq requests (1+ requests)))
         (should (= requests 1))))))
 
@@ -738,6 +743,7 @@
             "*** Response (m)\nPrevious answer\n* Next\n")
     (goto-char (point-min))
     (search-forward "Previous answer")
+    (ogent-zen-record-tool-call "read" nil "Kept result")
     (let ((ogent-ui--request-table (make-hash-table :test #'equal))
           (ogent-response-function (lambda (&rest _) (insert "Replacement\n")))
           (before (buffer-string)))
@@ -747,7 +753,25 @@
                    (should-not (string-match-p "Previous answer" (buffer-string)))
                    nil)))
         (should-not (ogent-zen-rerun)))
-      (should (equal before (buffer-string))))))
+      (should (equal before (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "Request: Previous")
+      (let ((records (ogent-zen--request-tool-call-records (line-beginning-position))))
+        (should (equal "Kept result" (plist-get (car records) :result)))))))
+
+(ert-deftest ogent-zen-tool-records-follow-request-identity ()
+  "Follow edits above a request but ignore a replacement at the same point."
+  (with-temp-buffer
+    (org-mode)
+    (let ((text "* Request: Work\n:PROPERTIES:\n:OGENT_STYLE: zen\n:END:\n"))
+      (insert text)
+      (goto-char (point-min))
+      (ogent-zen-record-tool-call "read" nil "Old result")
+      (insert "* Earlier\n")
+      (should (ogent-zen--request-tool-call-records (point)))
+      (delete-region (point) (point-max))
+      (save-excursion (insert text))
+      (should-not (ogent-zen--request-tool-call-records (point))))))
 
 (ert-deftest ogent-zen-rerun-refuses-streaming-run ()
   "Re-run refuses to delete a transcript that is still streaming."
