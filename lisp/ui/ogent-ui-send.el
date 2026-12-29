@@ -242,7 +242,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
           (setq backend (ogent-ui--resolve-backend model))
           (when (and (fboundp 'gptel-backend-p)
                      (not (gptel-backend-p backend)))
-            (user-error
+            (ogent-gptel-selection-error
              "Backend %S for model %s is not loaded.  Require the backend module or update `ogent-model-registry'"
              (plist-get model :backend) model-id))
           ;; Surface the ogent registry to gptel before `gptel--sanitize-model'
@@ -251,10 +251,12 @@ turns, compacted to `ogent-multi-turn-token-budget'."
           (ogent-models-apply-gptel-props model)
           (let* ((sender (lambda ()
                            (unless (eq gptel-backend backend)
-                             (user-error "Preset changes the selected backend for %s" model-id))
+                             (ogent-gptel-selection-error
+                              "Preset changes the selected backend for %s" model-id))
                            (unless (equal (ogent-gptel-model-display-name gptel-model) model-id)
-                             (user-error "Preset changes model %s to %s; choose that model explicitly in the picker"
-                                         model-id (ogent-gptel-model-display-name gptel-model)))
+                             (ogent-gptel-selection-error
+                              "Preset changes model %s to %s; choose that model explicitly in the picker"
+                              model-id (ogent-gptel-model-display-name gptel-model)))
                            (apply #'ogent-gptel-request
                                   (ogent-ui-request-wire-prompt request)
                                   :ogent-model model args)))
@@ -280,10 +282,17 @@ turns, compacted to `ogent-multi-turn-token-budget'."
                                (funcall sender))
                            (funcall sender))))
             (setf (ogent-ui-request-gptel-handle request) handle)))
-      (user-error
-       (ogent-ui--close-response request (error-message-string err) 'error t))
+      (ogent-selection-error
+       (ogent-ui--close-response request (or (cadr err) (error-message-string err)) 'error t))
       (error
        (ogent-ui--close-response request (error-message-string err))))))
+
+(defun ogent-ui--source-model (source-buffer org-point)
+  "Return the effective model in SOURCE-BUFFER at optional ORG-POINT."
+  (with-current-buffer source-buffer
+    (save-excursion
+      (when org-point (goto-char org-point))
+      (ogent-models-effective-model))))
 
 (defun ogent-ui--dispatch-request
     (source-buffer region-start region-end raw-prompt models preset templates
@@ -292,12 +301,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
 REGION-START and REGION-END bound the active region in SOURCE-BUFFER.
 PRESET and TEMPLATES shape the request, ORG-POINT anchors the transcript
 heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
-  (let* ((default-model
-          (unless models
-            (with-current-buffer source-buffer
-              (save-excursion
-                (when org-point (goto-char org-point))
-                (ogent-models-effective-model)))))
+  (let* ((default-model (unless models (ogent-ui--source-model source-buffer org-point)))
          (model-ids (or models (list (plist-get default-model :id))))
          (tool-settings (with-current-buffer source-buffer (ogent-ui--tool-settings)))
          (companion (with-current-buffer source-buffer

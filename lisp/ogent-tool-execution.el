@@ -265,6 +265,11 @@ Adapt native callback-last tools to the result contract."
             (and (processp process) process)))
       (error (funcall complete nil err) nil))))
 
+(defun ogent-tool-execution--not-run (result)
+  "Mark the executor's RESULT as produced without invoking the tool."
+  ;; Keep provenance off the wire and outside tool-controlled data.
+  (plist-put result :status (propertize (plist-get result :status) 'ogent-replay-safe t)))
+
 (defun ogent-tool-execution-call (name args &optional callback prompt legacy)
   "Dispatch NAME with ARGS, optional CALLBACK, PROMPT and LEGACY flags.
 Validate before approval.  Ask for approval only when PROMPT is non-nil.
@@ -302,13 +307,15 @@ the process for asynchronous tools.  Other tools can complete immediately."
 		     (user-error "This tool requires ogent-agent-call-async with a terminal callback"))
 		   (pcase (ogent-tool-approval-check name canonical (not prompt))
 		     ('required
-		      (ogent-tool-execution-result
-		       name "approval_required" nil "approval_required"
-		       "This call needs user approval under the current effects policy; use the normal tool review flow or an existing explicit allow rule"))
-		     ('denied
-		      (ogent-tool-execution-result
-		       name "denied" nil "denied" "Current approval policy denies this tool; ask the user to review the decision"))
-		     ('approved
+                      (ogent-tool-execution--not-run
+                       (ogent-tool-execution-result
+                        name "approval_required" nil "approval_required"
+                        "This call needs user approval under the current effects policy; use the normal tool review flow or an existing explicit allow rule")))
+                     ('denied
+                      (ogent-tool-execution--not-run
+                       (ogent-tool-execution-result
+                        name "denied" nil "denied" "Current approval policy denies this tool; ask the user to review the decision")))
+                     ('approved
 		      (setq phase "unavailable")
 		      (unless (ogent-tool-execution-snapshot-equal-p spec (ogent-tool-spec-get name))
 			(user-error "Registry entry changed before execution; rediscover the tool and retry"))
@@ -317,9 +324,9 @@ the process for asynchronous tools.  Other tools can complete immediately."
                       (setq phase "execution_failed")
 		      (cond
 		       ((ogent-ui--is-edit-tool-p (symbol-name name))
-			(progn
-			  (ogent-ui--show-diff-for-tool (symbol-name name) canonical)
-			  (ogent-tool-execution-result name "proposed" (list :review_required t))))
+                        (ogent-ui--show-diff-for-tool (symbol-name name) canonical)
+                        (ogent-tool-execution--not-run
+                         (ogent-tool-execution-result name "proposed" (list :review_required t))))
                        (legacy
                         (let ((text (ogent-ui--execute-tool name canonical)))
                           (if (eq (ogent-ui--tool-result-status text) 'error)
@@ -340,7 +347,10 @@ the process for asynchronous tools.  Other tools can complete immediately."
                     (ogent-tool-execution--ledger-failure
                      (ogent-tool-execution--terminal-result spec canonical (nth 1 err) (nth 2 err))
                      (nth 3 err))
-                  (ogent-tool-execution--failure name phase err))))))
+                  (let ((failure (ogent-tool-execution--failure name phase err)))
+                    (if (member phase '("unknown_tool" "invalid_arguments" "unavailable"))
+                        (ogent-tool-execution--not-run failure)
+                      failure)))))))
         (if (and callback (not deferred)) (progn (deliver result) nil) result)))))
 
 (defun ogent-tool-execution--json-call (spec values)
@@ -350,32 +360,43 @@ the process for asynchronous tools.  Other tools can complete immediately."
          (callback (and async (pop values))) delivered)
     (when (and async (not (functionp callback)))
       (user-error "Async tool %s requires a callback first" name))
-    (cl-labels ((serialize (result) (ogent-tool-execution-json result))
+    (cl-labels ((serialize (result)
+                  (let ((json (ogent-tool-execution-json result)))
+                    (if (get-text-property 0 'ogent-replay-safe (plist-get result :status))
+                        (propertize json 'ogent-replay-safe t)
+                      json)))
                 (deliver (result)
                   (unless delivered
                     (setq delivered t)
                     (funcall callback (serialize result)))))
-      (condition-case err
-          (let* ((schema (ogent-tool-execution--schema spec))
-                 (values (ogent-tool-contract-validate-values schema values))
-                 (args (cl-loop for arg in (plist-get schema :args)
-                                for value in values
-                                unless (and (plist-get arg :optional) (null value))
-                                append (list (intern (concat ":" (plist-get arg :name))) value))))
-            (if (not (ogent-tool-execution-snapshot-equal-p spec (ogent-tool-spec-get name)))
-                (let ((result (ogent-tool-execution-result
-                               name "error" nil "unavailable" "Tool registry entry changed; rediscover before retrying")))
-                  (if async (deliver result) (serialize result)))
-              (if async
-                  (ogent-tool-execution-call name args #'deliver t)
-                (serialize (ogent-tool-execution-call name args nil t)))))
-        (error
-         (let ((result (ogent-tool-execution--failure name "invalid_arguments" err)))
-           (if async (deliver result) (serialize result))))))))
+      (let (args refusal)
+        (condition-case err
+            (let* ((schema (ogent-tool-execution--schema spec))
+                   (validated (ogent-tool-contract-validate-values schema values)))
+              (setq args (cl-loop for arg in (plist-get schema :args)
+                                  for value in validated
+                                  unless (and (plist-get arg :optional) (null value))
+                                  append (list (intern (concat ":" (plist-get arg :name))) value)))
+              (unless (ogent-tool-execution-snapshot-equal-p spec (ogent-tool-spec-get name))
+                (setq refusal (ogent-tool-execution-result
+                               name "error" nil "unavailable" "Tool registry entry changed; rediscover before retrying"))))
+          (error (setq refusal (ogent-tool-execution--failure name "invalid_arguments" err))))
+        (cond
+         (refusal
+          (setq refusal (ogent-tool-execution--not-run refusal))
+          (if async (deliver refusal) (serialize refusal)))
+         (async (ogent-tool-execution-call name args #'deliver t))
+         (t (serialize (ogent-tool-execution-call name args nil t))))))))
 
 (defun ogent-tool-execution--model-text (result)
   "Return tool RESULT in a form that gptel can serialize for the model."
-  (if (stringp result) (ogent-gptel-safe-text result) result))
+  (if (stringp result)
+      (ogent-gptel-safe-text (substring-no-properties result))
+    result))
+
+(defun ogent-tool-execution--refusal-text (text)
+  "Mark TEXT as a local refusal after conversion for the model."
+  (propertize (ogent-tool-execution--model-text text) 'ogent-replay-safe t))
 
 (defun ogent-tool-execution-wrapper (spec &optional result-format)
   "Return a gptel function enforcing policy and ledger recording for SPEC.
@@ -391,7 +412,7 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
           (ogent-tool-execution--json-call snapshot values)
 	(let* ((async (plist-get snapshot :async))
                (callback (and async (pop values)))
-               args
+               args invoked
                (result
 		(condition-case err
                     (progn
@@ -406,29 +427,40 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
                                                        value)))
                       (cond
 		       ((not (ogent-tool-execution-snapshot-equal-p snapshot (ogent-tool-spec-get name)))
-			"Tool unavailable: its registry entry changed or was removed")
+                        (ogent-tool-execution--refusal-text
+                         "Tool unavailable: its registry entry changed or was removed"))
 		       ((not (eq (ogent-tool-approval-check name args) 'approved))
-			"Tool execution denied by user")
+                        (ogent-tool-execution--refusal-text
+                         "Tool execution denied by user"))
 		       ((not (ogent-tool-execution-snapshot-equal-p snapshot (ogent-tool-spec-get name)))
-			"Tool unavailable: its registry entry changed during approval")
+                        (ogent-tool-execution--refusal-text
+                         "Tool unavailable: its registry entry changed during approval"))
 		       (t
                         (require 'ogent-ui-toolcalls)
                         (ogent-ui-approval-check-active)
                         (cond
 			 ((ogent-ui--is-edit-tool-p (symbol-name name))
 			  (ogent-ui--show-diff-for-tool (symbol-name name) args)
-			  "Edit proposed for user review")
+                          (ogent-tool-execution--refusal-text
+                           "Edit proposed for user review"))
 			 (async
-			  (ogent-tool-execution--async snapshot args values callback)
+                          (setq invoked t)
+                          (ogent-tool-execution--async snapshot args values callback)
 			  :async)
-			 (t (ogent-ui--execute-tool name args))))))
-                  (error (concat "Tool error: " (error-message-string err))))))
+                         (t
+                          (setq invoked t)
+                          (ogent-tool-execution--model-text (ogent-ui--execute-tool name args)))))))
+                  (error
+                   (let ((message (concat "Tool error: " (error-message-string err))))
+                     (if invoked
+                         (ogent-tool-execution--model-text message)
+                       (ogent-tool-execution--refusal-text message)))))))
           (when (and async (not (functionp callback)))
             (user-error "Async tool %s requires a callback first; pass the result callback before arguments" name))
           (if async
               (unless (eq result :async)
-                (funcall callback (ogent-tool-execution--model-text result)))
-            (ogent-tool-execution--model-text result)))))))
+                (funcall callback result))
+            result))))))
 
 (defun ogent-tool-execution--async (spec args values callback)
   "Execute async SPEC with ARGS, positional VALUES and gptel CALLBACK."
