@@ -231,8 +231,8 @@ Both native and CLI runs use the same completion boundary.")
 
 (defun ogent-armory-runner--runtime-symbol (value)
   "Return VALUE as a runtime mode symbol, or nil when VALUE is blank."
-  (when-let ((text (ogent-armory-runner--blank-to-nil
-                    (and value (format "%s" value)))))
+  (when-let* ((text (ogent-armory-runner--blank-to-nil
+                     (and value (format "%s" value)))))
     (intern text)))
 
 (defun ogent-armory-runner--claude-permission-mode (agent)
@@ -246,9 +246,9 @@ Both native and CLI runs use the same completion boundary.")
       mode)))
 
 (defun ogent-armory-runner--format-context-value (label value)
-  "Return a Armory run context line for LABEL and VALUE."
-  (when-let ((text (ogent-armory-runner--blank-to-nil
-                    (and value (format "%s" value)))))
+  "Return an Armory run context line for LABEL and VALUE."
+  (when-let* ((text (ogent-armory-runner--blank-to-nil
+                     (and value (format "%s" value)))))
     (format "- %s: %s" label text)))
 
 (defun ogent-armory-runner--run-context-contract (context)
@@ -390,20 +390,6 @@ Use INSTRUCTION and CONTEXT to build the runner prompt."
      (ogent-armory-runner--self-check-contract)))
    "\n\n"))
 
-(defun ogent-armory-runner--session-file (root agent-slug &optional job-id)
-  "Return a fresh session file under ROOT for AGENT-SLUG and JOB-ID."
-  (let* ((timestamp (format-time-string "%Y%m%dT%H%M%S"))
-         (name (if job-id
-                   (format "%s-%s.org" timestamp job-id)
-                 (format "%s-run.org" timestamp)))
-         (file (expand-file-name
-                name
-                (expand-file-name "sessions"
-                                  (ogent-armory-agent-directory
-                                   root agent-slug)))))
-    (make-directory (file-name-directory file) t)
-    file))
-
 (defvar ogent-armory-runner--conversation-counter (random #x1000000)
   "Randomly seeded counter for conversation ids in this Emacs process.")
 
@@ -423,21 +409,21 @@ Use INSTRUCTION and CONTEXT to build the runner prompt."
     (list
      (format "You are the Org Armory agent named %s."
              (or (plist-get agent :name) (plist-get agent :slug) "agent"))
-     (when-let ((role (ogent-armory-runner--blank-to-nil
-                       (plist-get agent :role))))
+     (when-let* ((role (ogent-armory-runner--blank-to-nil
+                        (plist-get agent :role))))
        (format "Role: %s" role))
-     (when-let ((body (ogent-armory-runner--blank-to-nil
-                       (plist-get agent :body))))
+     (when-let* ((body (ogent-armory-runner--blank-to-nil
+                        (plist-get agent :body))))
        (format "Persona instructions:\n%s" body))
      (when job
        (format "Run this Armory job: %s."
                (or (plist-get job :name) (plist-get job :id))))
-     (when-let ((job-body (and job
-                               (ogent-armory-runner--blank-to-nil
-                                (plist-get job :body)))))
+     (when-let* ((job-body (and job
+                                (ogent-armory-runner--blank-to-nil
+                                 (plist-get job :body)))))
        (format "Job instructions:\n%s" job-body))
-     (when-let ((user-instruction
-                 (ogent-armory-runner--blank-to-nil instruction)))
+     (when-let* ((user-instruction
+                  (ogent-armory-runner--blank-to-nil instruction)))
        (format "User instruction:\n%s" user-instruction))
      (ogent-armory-runner--response-contract
       agent job instruction context)))
@@ -723,15 +709,6 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
                (ogent-armory-runner--org-src-text error-output)
                "#+end_src\n")))))
 
-(defun ogent-armory-runner--write-session (plan output error-output exit-status)
-  "Write PLAN transcript with OUTPUT, ERROR-OUTPUT, and EXIT-STATUS."
-  (let ((file (plist-get plan :session-file)))
-    (ogent-armory--write-file
-     file
-     (ogent-armory-runner--format-session
-      plan output error-output exit-status))
-    file))
-
 (defun ogent-armory-runner--conversation-title (plan)
   "Return a user-facing conversation title for PLAN."
   (or (plist-get plan :conversation-title)
@@ -784,8 +761,8 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
          (conversation-id (plist-get plan :conversation-id))
          (file (ogent-armory-conversation-file root conversation-id))
          (existing (file-exists-p file))
-         (attachments (if-let ((pending-id
-                                (plist-get plan :pending-attachment-id)))
+         (attachments (if-let* ((pending-id
+                                 (plist-get plan :pending-attachment-id)))
                           (ogent-armory-conversation-finalize-attachments
                            root pending-id conversation-id)
                         (plist-get plan :attachment-paths)))
@@ -811,9 +788,9 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
            ("OGENT_MENTIONS" . ,(plist-get plan :mentions))
            ("OGENT_SKILLS" . ,(plist-get plan :skills))
            ("OGENT_ATTACHMENTS" . ,attachments)
-           ,@(when-let ((time (plist-get plan :scheduled-at)))
+           ,@(when-let* ((time (plist-get plan :scheduled-at)))
                `(("OGENT_SCHEDULED_AT" . ,time)))
-           ,@(when-let ((key (plist-get plan :scheduled-key)))
+           ,@(when-let* ((key (plist-get plan :scheduled-key)))
                `(("OGENT_SCHEDULED_KEY" . ,key)))
            ("OGENT_PARENT_TASK" . ,(plist-get plan :parent-task))
            ("OGENT_TRIGGERING_AGENT" . ,(plist-get plan :triggering-agent))
@@ -950,16 +927,16 @@ can supply approval and dispatch state."
       (when (and (eq exit-status 0)
                  (ogent-armory-agent-lead-p (plist-get plan :agent)))
         (require 'ogent-armory-actions)
-        (when-let ((actions (ogent-armory-actions-parse output)))
+        (when-let* ((actions (ogent-armory-actions-parse output)))
           (let ((validated (ogent-armory-actions-validate
                             (plist-get plan :root)
                             actions
                             :triggering-agent
                             (plist-get (plist-get plan :agent) :slug))))
-            (when-let ((added (ogent-armory-actions--merge
-                               (plist-get plan :root)
-                               (plist-get plan :conversation-id)
-                               validated)))
+            (when-let* ((added (ogent-armory-actions--merge
+                                (plist-get plan :root)
+                                (plist-get plan :conversation-id)
+                                validated)))
               (message "ogent: %d lead action(s) pending approval; M-x ogent-armory-actions"
                        (length added))
               added))))
@@ -1050,7 +1027,7 @@ STDERR-BUFFER attached."
 A plan on the in-process gptel adapter never spawns a subprocess: it
 is dispatched to `ogent-armory-native-start', which returns the
 native run state plist instead of a process."
-  (when-let ((worktree (ogent-armory-runner--task-worktree plan)))
+  (when-let* ((worktree (ogent-armory-runner--task-worktree plan)))
     (unless (equal worktree (plist-get plan :workspace))
       (user-error "Task workspace changed before dispatch")))
   (if (equal (plist-get (plist-get plan :adapter) :adapter-type)

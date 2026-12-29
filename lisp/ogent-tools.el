@@ -202,7 +202,7 @@ TYPE is `stdout' or `stderr'."
       (and (fboundp 'projectile-project-root)
            (projectile-project-root))
       (and (fboundp 'project-root)
-           (when-let ((proj (project-current)))
+           (when-let* ((proj (project-current)))
              (project-root proj)))
       default-directory))
 
@@ -392,13 +392,12 @@ zero-based OFFSET and containing at most LIMIT files (default 100)."
       (progn
         (ogent-tool-results-format nil format)
         (ogent-tool-results-format (ogent-tool-results-glob pattern path offset limit) format))
-    (let ((files (ogent-tools--glob-files pattern path)))
-      (if files
-          (concat (string-join (seq-take files 100) "\n")
-                  (when (> (length files) 100)
-                    (format "\n\n[Showing 100 of %d files. Use ogent-agent-call with offset=100 for more.]"
-                            (length files))))
-        "No files found matching pattern"))))
+    (if-let* ((files (ogent-tools--glob-files pattern path)))
+        (concat (string-join (seq-take files 100) "\n")
+                (when (> (length files) 100)
+                  (format "\n\n[Showing 100 of %d files. Use ogent-agent-call with offset=100 for more.]"
+                          (length files))))
+      "No files found matching pattern")))
 
 ;;; Tool: Grep (Content Search)
 
@@ -506,7 +505,7 @@ and page LIMIT, including exact paths, positions, context and counts."
                                        (ogent-tools--stream-output 'grep
                                                                    'stdout
                                                                    chunk)))))
-                  (when-let ((stderr-proc (get-buffer-process stderr-buffer)))
+                  (when-let* ((stderr-proc (get-buffer-process stderr-buffer)))
                     (set-process-query-on-exit-flag stderr-proc nil)
                     (set-process-sentinel stderr-proc #'ignore))
                   (let ((deadline (+ (float-time) ogent-tools-grep-timeout)))
@@ -525,7 +524,7 @@ and page LIMIT, including exact paths, positions, context and counts."
                              (ogent-tools--format-timeout
                               ogent-tools-grep-timeout))))
                   (while (accept-process-output proc 0.01))
-                  (when-let ((stderr-proc (get-buffer-process stderr-buffer)))
+                  (when-let* ((stderr-proc (get-buffer-process stderr-buffer)))
                     (while (accept-process-output stderr-proc 0.01)))
                   (set-process-filter proc nil)
                   (setq exit-code (process-exit-status proc))
@@ -609,7 +608,7 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
                                                             'stdout
                                                             output)
 				(emit-output output))))
-          (when-let ((stderr-proc (get-buffer-process stderr-buffer)))
+          (when-let* ((stderr-proc (get-buffer-process stderr-buffer)))
             (set-process-query-on-exit-flag stderr-proc nil)
             (set-process-sentinel stderr-proc #'ignore)
             (set-process-filter
@@ -852,7 +851,7 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
 			  :filter (lambda (_process output)
                                     (emit 'stdout output))))
               ;; Set up stderr filter
-              (when-let ((stderr-proc (get-buffer-process stderr-buffer)))
+              (when-let* ((stderr-proc (get-buffer-process stderr-buffer)))
 		(set-process-query-on-exit-flag stderr-proc nil)
 		(set-process-sentinel stderr-proc #'ignore)
 		(set-process-filter
@@ -868,7 +867,7 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
 		   (ogent-tools--cancel-timer timer)
 		   (ogent-tools--drop-active-process process)
 		   (while (accept-process-output process 0.01))
-		   (when-let ((stderr-proc (get-buffer-process stderr-buffer)))
+		   (when-let* ((stderr-proc (get-buffer-process stderr-buffer)))
                      (while (accept-process-output stderr-proc 0.01)))
 		   (ogent-tools--kill-buffer-if-live stderr-buffer)
 		   (if timed-out
@@ -933,10 +932,10 @@ If CALLBACK is nil, results are only reported via `ogent-tools-stream-callback'.
             (kill-process proc))
           (cl-incf count))
         ;; Cancel associated timer if any
-        (when-let ((timer (plist-get info :timer)))
+        (when-let* ((timer (plist-get info :timer)))
           (ogent-tools--cancel-timer timer))
         ;; Kill stderr buffer if any
-        (when-let ((buf (plist-get info :stderr-buffer)))
+        (when-let* ((buf (plist-get info :stderr-buffer)))
           (ogent-tools--kill-buffer-if-live buf))
         (setq ogent-tools--active-processes
               (delq entry ogent-tools--active-processes))))
