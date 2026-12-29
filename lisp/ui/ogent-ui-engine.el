@@ -1022,8 +1022,9 @@ member simply fails.  Return the fallback action taken."
                  (markerp marker)
                  (marker-position marker))
         (with-current-buffer buffer
-          (ignore-errors
-            (ogent-zen-store-result-title (marker-position marker))))))))
+          (org-with-wide-buffer
+           (ignore-errors
+             (ogent-zen-store-result-title (marker-position marker)))))))))
 
 (defun ogent-ui--maybe-preview-zen-edit (request)
   "Preview a completed Zen edit REQUEST when it carries edit scope metadata."
@@ -1035,10 +1036,11 @@ member simply fails.  Return the fallback action taken."
                  (markerp marker)
                  (marker-position marker))
         (with-current-buffer buffer
-          (ignore-errors
-            (ogent-zen-preview-edit-from-request
-             (ogent-ui-request-context request)
-             (marker-position marker))))))))
+          (org-with-wide-buffer
+           (ignore-errors
+             (ogent-zen-preview-edit-from-request
+              (ogent-ui-request-context request)
+              (marker-position marker)))))))))
 
 (defun ogent-ui--analytics-completion-args (request)
   "Return the `ogent-analytics-record-completion' arguments for REQUEST.
@@ -1167,7 +1169,11 @@ Provides visual feedback via mode-line flash."
           (error
            (message "ogent-analytics: failed to record completion: %s"
                     (error-message-string err))))))
-    (ogent-ledger-record-request-finish request error-message)
+    (condition-case err
+        (ogent-ledger-record-request-finish request error-message)
+      (error
+       (message "ogent-ledger: failed to record request finish: %s"
+                (error-message-string err))))
     ;; Fold the prompt/context src block
     (ogent-ui--fold-prompt-block request)
     (setf (ogent-ui-request-closed request) t)

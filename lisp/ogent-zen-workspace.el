@@ -39,6 +39,72 @@
                        default-directory)))
    :test #'string=))
 
+(defun ogent-zen--delete-generated-subtrees ()
+  "Delete generated ogent child subtrees from the current temp Org buffer."
+  (let (positions)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward org-heading-regexp nil t)
+        (beginning-of-line)
+        (unless (= (point) (point-min))
+          (when (ogent-zen--generated-heading-p)
+            (push (copy-marker (point)) positions)))
+        (forward-line 1)))
+    (dolist (marker positions)
+      (when (marker-position marker)
+        (goto-char marker)
+        (let ((start (point))
+              (end (save-excursion
+                     (org-end-of-subtree t t)
+                     (point))))
+          (delete-region start end)))
+      (set-marker marker nil))))
+
+(defun ogent-zen--user-content (content)
+  "Return CONTENT without generated Org subtrees."
+  (if (not (string-match-p "^\\*+[ \t]" content))
+      content
+    (with-temp-buffer
+      (delay-mode-hooks (org-mode))
+      ;; Node content omits the root, which the prompt cleaner skips.
+      (insert "* Root\n" content)
+      (ogent-zen--delete-generated-subtrees)
+      (goto-char (point-min))
+      (forward-line 1)
+      (buffer-substring-no-properties (point) (point-max)))))
+
+(defun ogent-zen--user-context (context)
+  "Copy CONTEXT with generated descendants removed before inference."
+  (let ((next (copy-sequence context)))
+    (when-let* ((root (plist-get context :root))
+                (copy (copy-ogent-context-node root))
+                (content (or (ogent-context-node-content root) ""))
+                (clean (ogent-zen--user-content content)))
+      (setf (ogent-context-node-content copy) clean)
+      (setq next (plist-put next :root copy))
+      ;; Callers may supply a context built outside Zen dispatch.
+      (unless (equal clean content)
+        (let ((handles (ogent-context--collect-handles clean)))
+          (setq next (plist-put next :handles handles))
+          (setq next
+                (plist-put next :dependencies
+                           (cl-remove-if-not
+                            (lambda (dep)
+                              (member (plist-get dep :handle) handles))
+                            (plist-get context :dependencies)))))))
+    (when-let ((ancestors (plist-get context :ancestors)))
+      (setq next
+            (plist-put next :ancestors
+                       (mapcar (lambda (node)
+                                 (let ((copy (copy-ogent-context-node node)))
+                                   (setf (ogent-context-node-content copy)
+                                         (ogent-zen--own-body
+                                          (or (ogent-context-node-content node)
+                                              "")))
+                                   copy))
+                               ancestors))))
+    next))
+
 (defun ogent-zen--workspace-node-text (node)
   "Return searchable title and body text for NODE."
   (when node
@@ -233,8 +299,8 @@ Marks the context as a Zen run, records the bullet breadcrumb, resolves
 any workspace directive, empties the root content (the bullet text
 already is the prompt), and trims each ancestor to its own body so
 parents never duplicate the prompt, each other, or earlier transcripts."
-  (let* ((next (copy-sequence context))
-         (workspace-info (ogent-zen--workspace-info context))
+  (let* ((next (ogent-zen--user-context context))
+         (workspace-info (ogent-zen--workspace-info next))
          (workspace-root (plist-get workspace-info :root)))
     (setq next (plist-put next :zen-run t))
     (setq next (plist-put next :zen-path (ogent-zen--breadcrumb point)))
@@ -248,21 +314,8 @@ parents never duplicate the prompt, each other, or earlier transcripts."
                             (plist-get workspace-info :tool-intent)))
       (setq next (plist-put next :workspace-brief
                             (ogent-zen--workspace-brief workspace-root))))
-    (when-let* ((root (plist-get context :root))
-                (root-copy (copy-ogent-context-node root)))
-      (setf (ogent-context-node-content root-copy) "")
-      (setq next (plist-put next :root root-copy)))
-    (when-let* ((ancestors (plist-get context :ancestors)))
-      (setq next
-            (plist-put next :ancestors
-                       (mapcar (lambda (node)
-                                 (let ((copy (copy-ogent-context-node node)))
-                                   (setf (ogent-context-node-content copy)
-                                         (ogent-zen--own-body
-                                          (or (ogent-context-node-content node)
-                                              "")))
-                                   copy))
-                               ancestors))))
+    (when-let ((root (plist-get next :root)))
+      (setf (ogent-context-node-content root) ""))
     next))
 
 (defun ogent-zen--selection-plist (scope)

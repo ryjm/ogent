@@ -95,6 +95,41 @@
     (let ((result (ogent-presets--safe-read temp-file)))
       (should (= 7 (length result))))))
 
+(ert-deftest ogent-presets-configure-preserves-unknown-project-keys ()
+  "Update known settings without dropping newer project variables."
+  (let* ((root (ogent-test--provision-store-directory 'presets))
+         (file (expand-file-name ogent-presets-file-name root))
+         (ogent-presets--loaded-projects (make-hash-table :test #'equal)))
+    (with-temp-file file
+      (insert "((ogent-project-future . ((nested . 42)))\n"
+              " (ogent-project-context-files . (\"old\"))) ; end\n"))
+    (cl-letf (((symbol-function 'ogent-presets-project-root) (lambda () root))
+              ((symbol-function 'ogent-models-ids) #'ignore)
+              ((symbol-function 'ogent-presets-available) #'ignore)
+              ((symbol-function 'read-string) (lambda (&rest _) "new")))
+      (with-temp-buffer
+        (ogent-presets-configure)
+        (should (equal ogent-project-context-files '("new")))
+        (should-not (local-variable-p 'ogent-project-future))))
+    (let ((settings (ogent-presets--read-settings file)))
+      (should (equal (alist-get 'ogent-project-context-files settings)
+                     '("new")))
+      (should (equal (alist-get 'ogent-project-future settings)
+                     '((nested . 42)))))))
+
+(ert-deftest ogent-presets-configure-refuses-unsupported-files ()
+  "Leave malformed, unsupported and multi-form files untouched."
+  (let* ((root (ogent-test--provision-store-directory 'presets))
+         (file (expand-file-name ogent-presets-file-name root)))
+    (cl-letf (((symbol-function 'ogent-presets-project-root) (lambda () root)))
+      (dolist (text '("" "((broken" "(:version 2 :settings nil)"
+                      "((ogent-project-tools . nil))\n(extra)"))
+        (with-temp-file file (insert text))
+        (should-error (ogent-presets-configure) :type 'user-error)
+        (should (equal text (with-temp-buffer
+                              (insert-file-contents file)
+                              (buffer-string))))))))
+
 ;;; Apply Settings Tests
 
 (ert-deftest ogent-presets--apply-settings-sets-local-variables ()

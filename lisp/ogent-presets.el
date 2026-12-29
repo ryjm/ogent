@@ -153,23 +153,40 @@ Keys are project root directories, values are the load timestamp.")
   "List of variables that can be set via .ogent.el files.
 This is a safety measure to prevent arbitrary code execution.")
 
-(defun ogent-presets--safe-read (file)
-  "Safely read the .ogent.el FILE, returning an alist or nil.
-Only allows known ogent variables to be set."
+(defun ogent-presets--read-settings (file)
+  "Read one project settings alist from FILE or signal a user error.
+Keep unfamiliar project variables as data for the configuration editor."
   (condition-case err
       (with-temp-buffer
         (insert-file-contents file)
-        (let ((form (read (current-buffer))))
-          (if (and (listp form)
-                   (cl-every (lambda (entry)
-                               (and (consp entry)
-                                    (memq (car entry) ogent-presets--allowed-variables)))
-                             form))
-              form
-            (message "Warning: Invalid .ogent.el format in %s" file)
-            nil)))
+        (let* ((read-circle nil)
+               (form (read (current-buffer))))
+          (while (progn
+                   (skip-chars-forward " \t\r\n")
+                   (eq (char-after) ?\;))
+            (forward-line 1))
+          (unless (and (eobp)
+                       (proper-list-p form)
+                       (cl-every (lambda (entry)
+                                   (and (consp entry)
+                                        (symbolp (car entry))
+                                        (string-prefix-p
+                                         "ogent-project-"
+                                         (symbol-name (car entry)))))
+                                 form))
+            (error "Unsupported project settings"))
+          form))
     (error
-     (message "Error reading %s: %s" file (error-message-string err))
+     (user-error "Cannot read %s: %s" file (error-message-string err)))))
+
+(defun ogent-presets--safe-read (file)
+  "Read only allowlisted settings from FILE or return nil."
+  (condition-case err
+      (cl-remove-if-not
+       (lambda (entry) (memq (car entry) ogent-presets--allowed-variables))
+       (ogent-presets--read-settings file))
+    (user-error
+     (message "%s" (error-message-string err))
      nil)))
 
 (defun ogent-presets--apply-settings (settings)
@@ -259,14 +276,14 @@ Returns project-specific roots if set, otherwise the global default."
 
 ;;;###autoload
 (defun ogent-presets-configure ()
-  "Interactively configure ogent presets for the current project.
-Creates or updates the .ogent.el file in the project root."
+  "Configure ogent presets for the current project.
+Preserve unknown project variables and refuse unsupported file formats."
   (interactive)
   (let* ((root (ogent-presets-project-root))
          (preset-file (expand-file-name ogent-presets-file-name root))
-         (existing (when (file-exists-p preset-file)
-                     (ogent-presets--safe-read preset-file)))
-         (settings (copy-alist existing)))
+         (settings (when (or (file-exists-p preset-file)
+                             (file-symlink-p preset-file))
+                     (ogent-presets--read-settings preset-file))))
 
     ;; Model selection
     (when-let ((model-ids (when (fboundp 'ogent-models-ids)
