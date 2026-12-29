@@ -8,30 +8,30 @@ they are ordered from most to least fundamental.
 * Core prompting concepts
 
 - handle (=@handle=) :: An @-prefixed reference in Org text that resolves to
-  an Org subtree (by =OGENT_ID= property or title slug), a codemap, or an
+  an Org subtree (by =OGENT_ID= or =ID= property or title slug), a codemap, or an
   org-roam node, pulling that content into the request context. Syntax is
-  defined by [[file:../lisp/ogent-context.el::37][ogent-context-handle-regexp]]; resolution happens in
-  [[file:../lisp/ogent-context.el::833][ogent-resolve-handle]].
+  defined by [[file:../lisp/ogent-context.el::40][ogent-context-handle-regexp]]; resolution happens in
+  [[file:../lisp/ogent-context.el::870][ogent-resolve-handle]].
 - context :: The plist (=:root :ancestors :handles :dependencies
   :excluded-handles :pinned [:source-context]=) describing everything that
-  will be sent with a prompt. Built by [[file:../lisp/ogent-context.el::921][ogent-context-build]] and variants.
+  will be sent with a prompt. Built by [[file:../lisp/ogent-context.el::958][ogent-context-build]] and variants.
 - context node :: A resolved Org headline (title, id, bounds, content)
   carried inside a context. Struct [[file:../lisp/ogent-context.el::69][ogent-context-node]].
 - dependency :: One resolved (or missing) @handle inside a context,
-  produced by [[file:../lisp/ogent-context.el::850][ogent-context--dependency]]; unresolved ones carry
+  produced by [[file:../lisp/ogent-context.el::887][ogent-context--dependency]]; unresolved ones carry
   =:missing-p t=.
 - context manifest :: The provenance header prepended to every rendered
   prompt, listing each included item with kind, label, reason, char count, and
-  sha256. Computed by [[file:../lisp/ogent-context.el::481][ogent-context-manifest]].
+  sha256. Computed by [[file:../lisp/ogent-context.el::492][ogent-context-manifest]].
 - pinned context :: Files, buffers, or marker-tracked regions the user has
   pinned so they ride along with every request. Store
-  [[file:../lisp/ogent-context.el::87][ogent-pinned-context]], item struct [[file:../lisp/ogent-context.el::77][ogent-pinned-item]].
+  [[file:../lisp/ogent-context.el::90][ogent-pinned-context]], item struct [[file:../lisp/ogent-context.el::77][ogent-pinned-item]].
 - source context :: A snapshot of a non-Org code buffer (or region)
   included when prompting from source code. Struct
   [[file:../lisp/ogent-context.el::347][ogent-source-context]].
 - rendered prompt :: The exact text sent to the model: manifest + source
   context + root/ancestor payloads + dependencies + pinned items + the
-  user's prompt. Assembled by [[file:../lisp/ogent-context.el::643][ogent-context-render-prompt]].
+  user's prompt. Assembled by [[file:../lisp/ogent-context.el::654][ogent-context-render-prompt]].
 - companion buffer :: The Org transcript sidecar (=*ogent:<file>*=) paired
   with a non-Org source buffer; requests from code land there, and the
   edit pipeline logs proposals there. Created by

@@ -70,7 +70,7 @@ Handles in this list will be filtered out from the :dependencies
 list when building context payloads.")
 
 (cl-defstruct ogent-context-node
-  title id level begin end content properties buffer)
+  title id level begin end content buffer)
 
 ;;; Pinned Context
 ;;
@@ -753,12 +753,13 @@ Keep letters and digits of every script, as handles may contain them."
                 "[^[:alnum:]]+" "-" lower)))
     (string-trim slug "-" "-")))
 
-(defun ogent-context--element-properties (element buffer)
-  "Return an alist of properties for ELEMENT inside BUFFER."
+(defun ogent-context--element-handle (element buffer)
+  "Return the handle that names headline ELEMENT of BUFFER.
+Prefer its OGENT_ID, then its ID, over the slug of its title."
   (with-current-buffer buffer
-    (org-with-wide-buffer
-     (goto-char (org-element-property :begin element))
-     (org-entry-properties nil 'standard))))
+    (or (org-string-nw-p (org-element-property :OGENT_ID element))
+        (org-string-nw-p (org-element-property :ID element))
+        (ogent-context--slug (or (org-element-property :raw-value element) "")))))
 
 (defun ogent-context--node-from-element (element buffer)
   "Build an `ogent-context-node' from ELEMENT within BUFFER."
@@ -772,18 +773,13 @@ Keep letters and digits of every script, as handles may contain them."
                     (with-current-buffer buffer
                       (org-with-wide-buffer
                        (buffer-substring-no-properties
-                        contents-start contents-end)))))
-         (properties (ogent-context--element-properties element buffer))
-         (id (or (cdr (assoc "OGENT_ID" properties))
-                 (cdr (assoc "ID" properties))
-                 (ogent-context--slug (or title "")))))
+                        contents-start contents-end))))))
     (make-ogent-context-node :title title
-                             :id id
+                             :id (ogent-context--element-handle element buffer)
                              :level level
                              :begin begin
                              :end end
                              :content (or content "")
-                             :properties properties
                              :buffer buffer)))
 
 (defun ogent-context--ancestor-elements (element)
@@ -826,33 +822,49 @@ Keep letters and digits of every script, as handles may contain them."
                     collect (get-buffer entry)))
      :test #'eq)))
 
-(defun ogent-context--match-handle (element buffer handle)
-  "Return non-nil when ELEMENT in BUFFER represents HANDLE.
-Match its OGENT_ID or ID property, or the slug of its title."
-  (let ((props (ogent-context--element-properties element buffer))
-        (slug (ogent-context--slug handle))
-        (title (org-element-property :raw-value element)))
-    (or (seq-some (lambda (key)
-                    (when-let ((id (cdr (assoc key props))))
-                      (string= (downcase id) (downcase handle))))
-                  '("OGENT_ID" "ID"))
-        (and title
-             ;; Punctuation alone has an empty slug, which names nothing.
-             (not (string-empty-p slug))
-             (string= (ogent-context--slug title) slug)))))
+(defvar-local ogent-context--handle-index-cache nil
+  "Cons of a modification tick and the handle index built at that tick.")
+
+(defun ogent-context--handle-index (buffer)
+  "Return a hash table of the headings in BUFFER by handle.
+Keys are title slugs, and downcased OGENT_ID and ID properties after a
+\"#\", which no slug contains.  Values are the positions of the first
+heading with that key.  Changes to the text of BUFFER invalidate it."
+  (with-current-buffer buffer
+    (let ((tick (buffer-chars-modified-tick)))
+      (unless (eql tick (car ogent-context--handle-index-cache))
+        (let ((index (make-hash-table :test #'equal)))
+          (org-with-wide-buffer
+           (org-element-map (org-element-parse-buffer 'headline) 'headline
+             (lambda (headline)
+               (let ((slug (ogent-context--slug
+                            (or (org-element-property :raw-value headline) "")))
+                     (ids (delq nil
+                                (list (org-element-property :OGENT_ID headline)
+                                      (org-element-property :ID headline)))))
+                 (dolist (key (cons slug (mapcar (lambda (id)
+                                                   (concat "#" (downcase id)))
+                                                 ids)))
+                   (unless (gethash key index)
+                     (puthash key (org-element-property :begin headline)
+                              index)))))))
+          ;; Punctuation alone has an empty slug, which names nothing.
+          (remhash "" index)
+          (setq-local ogent-context--handle-index-cache (cons tick index))))
+      (cdr ogent-context--handle-index-cache))))
 
 (defun ogent-context--find-in-buffer (handle buffer)
-  "Find HANDLE inside BUFFER, returning an element or nil."
-  (with-current-buffer buffer
-    (save-excursion
-      (save-restriction
-        (widen)
-        (goto-char (point-min))
-        (org-element-map (org-element-parse-buffer 'headline) 'headline
-          (lambda (el)
-            (when (ogent-context--match-handle el buffer handle)
-              el))
-          nil t)))))
+  "Return the first headline element in BUFFER that HANDLE names, or nil.
+A handle names a heading by OGENT_ID, by ID or by the slug of its title."
+  (let* ((index (ogent-context--handle-index buffer))
+         (positions (delq nil
+                          (list (gethash (concat "#" (downcase handle)) index)
+                                (gethash (ogent-context--slug handle) index)))))
+    (when positions
+      (with-current-buffer buffer
+        (org-with-wide-buffer
+         (goto-char (apply #'min positions))
+         (org-element-at-point))))))
 
 ;;;###autoload
 (defun ogent-resolve-handle (handle &optional buffers)
@@ -1130,25 +1142,26 @@ A plist with :tick and :handles keys.")
   "Extract annotation string from NODE.
 Returns first ~50 chars of content, skipping property drawers."
   (when-let ((content (ogent-context-node-content node)))
-    (let ((lines (split-string content "\n")))
+    (let ((position 0)
+          (in-drawer nil))
       (catch 'found
-        (let ((in-drawer nil))
-          (dolist (line lines)
+        ;; The content may be a whole document: read only up to the first match.
+        (while (< position (length content))
+          (let* ((end (or (string-search "\n" content position)
+                          (length content)))
+                 (line (string-trim (substring content position end))))
+            (setq position (1+ end))
             (cond
-             ((string-match-p "^[ \t]*:PROPERTIES:" line)
+             ((string-match-p "\\`:PROPERTIES:" line)
               (setq in-drawer t))
-             ((string-match-p "^[ \t]*:END:" line)
+             ((string-match-p "\\`:END:" line)
               (setq in-drawer nil))
-             ((and (not in-drawer)
-                   (not (string-match-p "^[ \t]*$" line)))
-              (let ((trimmed (string-trim line)))
-                (when (> (length trimmed) 0)
-                  (throw 'found
-                         (concat ": "
-                                 (if (> (length trimmed) 50)
-                                     (concat (substring trimmed 0 50) "…")
-                                   trimmed)))))))))
-        nil))))
+             ((not (or in-drawer (string-empty-p line)))
+              (throw 'found
+                     (concat ": "
+                             (if (> (length line) 50)
+                                 (concat (substring line 0 50) "…")
+                               line)))))))))))
 
 (defun ogent-context--collect-handles-from-buffer (buffer)
   "Collect all handles from BUFFER with caching.
@@ -1169,7 +1182,8 @@ Returns a list of plists with :handle, :node, and :annotation keys."
                   (let* ((node (ogent-context--node-from-element el buffer))
                          (id (ogent-context-node-id node))
                          (annotation (ogent-context--extract-annotation node)))
-                    (when id
+                    ;; A title of punctuation alone has no handle.
+                    (unless (string-empty-p id)
                       (push (list :handle id
                                   :node node
                                   :annotation annotation)

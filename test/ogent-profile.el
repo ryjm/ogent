@@ -28,14 +28,14 @@
     ogent-context-build-for-buffer
     ogent-context-build-with-source
     ogent-context--node-from-element
-    ogent-context--element-properties
+    ogent-context--element-handle
     ogent-context--ancestor-elements
     ogent-context--collect-handles
     ogent-context--build-source-context
     ;; Handle resolution
     ogent-resolve-handle
     ogent-context--find-in-buffer
-    ogent-context--match-handle
+    ogent-context--handle-index
     ogent-context--slug
     ogent-context--buffers-to-search
     ;; Companion buffer

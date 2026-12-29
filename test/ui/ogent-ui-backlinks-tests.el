@@ -73,6 +73,13 @@
     (let ((handle (ogent-backlinks--handle-at-point)))
       (should (equal handle "test-handle")))))
 
+(ert-deftest ogent-backlinks-handle-at-point-from-org-id ()
+  "Use the Org ID when a heading has no OGENT_ID."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Title\n:PROPERTIES:\n:ID: 0f5c-abc\n:END:\n")
+    (should (equal (ogent-backlinks--handle-at-point) "0f5c-abc"))))
+
 (ert-deftest ogent-backlinks-handle-at-point-from-property ()
   "Test extracting handle from OGENT_ID property."
   (with-temp-buffer

@@ -91,6 +91,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the shared gptel model symbol.
 
 ### Changed
+- Handle slugs keep letters of every script: a heading `Über uns` is now
+  `@über-uns` instead of `@ber-uns`.
+- Large documents and trees respond faster.  Sending a prompt with handles
+  no longer parses the buffer once per handle, completing them reads less of
+  it, and structured grep no longer starts one process per file.
+  `make bench` measures these paths (see CONTRIBUTING.md).
 - Onboarding model catalogs now resolve from `ogent-model-registry` (single
   source of truth) instead of duplicating ids and descriptions.
 - Bumped minimum transient to 0.13.5 and Org to 9.8.7.
@@ -166,6 +172,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zen review badges and request labels use semantic `ogent-theme-*` faces,
   and active-run animation ticks now stay scoped to visible Zen buffers
   that still contain active request headings.
+- Requests stay open while a model sends reasoning.  The first reasoning
+  chunk used to end the request and drop the answer in chat, inline edits,
+  codemaps and Babel blocks.  Reasoning itself is still not shown.
+- Narrowing no longer changes what a request sends or where its answer goes.
+  Streaming, tool results and status updates went into the visible region,
+  a narrowed subtree lost its context, and saving a narrowed session
+  replaced the file with the visible part.
+- Streamed emphasis such as `*bold*` is no longer turned into headings when
+  it arrives in pieces.  Responses that end in a table finish normally, and
+  source blocks containing pipes are left as they are.
+- Prompts and tool output containing headings, `:END:` or `#+end_src` lines
+  stay inside their block or drawer.
+- Reviewing responses with `C-c . ]`, `[`, `z` and `x` no longer deletes text
+  it should not.  Accepting a response could delete responses in another
+  buffer or the answers to later questions, and kept the first response
+  instead of the one at point.  Responses that arrive later are included.
+- Answers to a `Question` heading keep the model's headings below their
+  `Response`, wherever the buffer is narrowed.
+- `ogent-notify-on-completion` and `ogent-after-completion-hook` work; no
+  request ever ran them.
+- Follow-up prompts send only what the model wrote, without error blocks of
+  failed exchanges.
+- Sessions are saved as UTF-8 and reload with their keywords, NUL characters
+  and unsaved edits intact.
+- `edit_file` keeps line endings, byte order marks, the file's encoding and
+  terminal escapes.  Bytes that are not valid text no longer make the whole
+  request fail.
+- Handles end before a colon, are not read from email addresses, and also
+  match a heading's `ID` property.
+- Globs below directories such as `app/[slug]` find files, and tools accept
+  lists of thousands of items.
+- The handle and issue dependency graphs stop at their maximum depth instead
+  of failing with `no-catch`, and list shared handles once.
+- Tool events with alists, line breaks or long values are recorded in the
+  ledger as one readable block each.
 
 ## [0.1.0] - 2026-06-17
 

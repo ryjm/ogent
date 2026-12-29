@@ -14,7 +14,7 @@ ogent is *a newsroom that publishes everything it does as Org text*.
 Think of a newspaper office. Reporters don't wander in with rumors; every
 story is filed with its sources stapled to it. That is the *context
 engine*: a prompt never travels alone; the bibliographer
-([[file:../lisp/ogent-context.el::864][ogent-context-build]]) chases each =@handle= citation, staples in pinned
+([[file:../lisp/ogent-context.el::958][ogent-context-build]]) chases each =@handle= citation, staples in pinned
 exhibits, and prepends a table of contents listing every source with its
 fingerprint ([[file:../lisp/ogent-context.el::480][the manifest]]). The editor-in-chief is the *dispatcher*
 ([[file:../lisp/ui/ogent-ui-dispatch.el::456][ogent-prompt-dispatch]]): it assigns the story to a wire service (a
@@ -124,7 +124,7 @@ Your source buffer is elisp, not Org, so
 =*ogent:ogent-tool-effects.el*= is created, linked both ways, and recorded
 in the persistent link registry so the pairing survives restarts.
 
-Inside the companion, [[file:../lisp/ogent-context.el::931][ogent-context-build-with-source]] builds the
+Inside the companion, [[file:../lisp/ogent-context.el::1026][ogent-context-build-with-source]] builds the
 context plist: an [[file:../lisp/ogent-context.el::346][ogent-source-context]] snapshot of
 =ogent-tool-effects.el= (mode =emacs-lisp-mode=, full buffer content), any
 =@handles= found (none in this prompt), and the global
@@ -164,7 +164,7 @@ indicator ([[file:../lisp/ui/ogent-ui-status.el::250][ogent-status-set-request]]
 ** 4. The provider call
 
 [[file:../lisp/ui/ogent-ui-send.el::174][ogent-ui--send-request]] renders the final payload with
-[[file:../lisp/ogent-context.el::625][ogent-context-render-prompt]], manifest first:
+[[file:../lisp/ogent-context.el::654][ogent-context-render-prompt]], manifest first:
 
 #+begin_example
 Context manifest:
@@ -745,31 +745,32 @@ Intuition: A bibliographer assembling a dossier; it chases every
 "@citation" in your note, staples in pinned exhibits, and prepends a
 table of contents listing every source with its fingerprint.
 
-Trace: [[file:../lisp/ogent-context.el::931][ogent-context-build-with-source]] →
-[[file:../lisp/ogent-context.el::885][ogent-context-build-filtered]] →
-[[file:../lisp/ogent-context.el::864][ogent-context-build]] →
-([[file:../lisp/ogent-context.el::694][ogent-context--node-from-element]],
-[[file:../lisp/ogent-context.el::728][ogent-context--collect-handles]],
-[[file:../lisp/ogent-context.el::793][ogent-context--dependency]] →
-[[file:../lisp/ogent-context.el::776][ogent-resolve-handle]]); later
-[[file:../lisp/ogent-context.el::625][ogent-context-render-prompt]] →
-[[file:../lisp/ogent-context.el::559][ogent-context--format-manifest]]. When
+Trace: [[file:../lisp/ogent-context.el::1026][ogent-context-build-with-source]] →
+[[file:../lisp/ogent-context.el::980][ogent-context-build-filtered]] →
+[[file:../lisp/ogent-context.el::958][ogent-context-build]] →
+([[file:../lisp/ogent-context.el::764][ogent-context--node-from-element]],
+[[file:../lisp/ogent-context.el::794][ogent-context--collect-handles]],
+[[file:../lisp/ogent-context.el::887][ogent-context--dependency]] →
+[[file:../lisp/ogent-context.el::870][ogent-resolve-handle]]); later
+[[file:../lisp/ogent-context.el::654][ogent-context-render-prompt]] →
+[[file:../lisp/ogent-context.el::585][ogent-context--format-manifest]]. When
 =:zen-run= is present, the renderer swaps the compact =# Org Ancestors=
 section for full =# Parent Bullets= payloads.
 
-Key definitions: defcustoms [[file:../lisp/ogent-context.el::37][ogent-context-handle-regexp]],
-[[file:../lisp/ogent-context.el::48][ogent-context-extra-buffers]],
-[[file:../lisp/ogent-context.el::54][ogent-context-max-item-chars]] (120k per item, truncated with notice
-by [[file:../lisp/ogent-context.el::248][ogent-context--truncate-content]]). Pinning:
-[[file:../lisp/ogent-context.el::101][ogent-pin-file]], [[file:../lisp/ogent-context.el::120][ogent-pin-buffer]],
-[[file:../lisp/ogent-context.el::139][ogent-pin-region]], [[file:../lisp/ogent-context.el::230][ogent-pin-dwim]],
-[[file:../lisp/ogent-context.el::157][ogent-unpin]], [[file:../lisp/ogent-context.el::206][ogent-list-pinned]]; store
-[[file:../lisp/ogent-context.el::87][ogent-pinned-context]]. Exclusions:
-[[file:../lisp/ogent-context.el::829][ogent-context-exclude-handle]] et al. Completion: the capf
-[[file:../lisp/ogent-context.el::1144][ogent-context-completion-at-point]] backed by a
-[[file:../lisp/ogent-context.el::1033][tick-keyed handle cache]]. Manifest:
-[[file:../lisp/ogent-context.el::480][ogent-context-manifest]]. Laziness: the
-[[file:../lisp/ogent-context.el::976][ogent-context-with-lazy]] macro.
+Key definitions: defcustoms [[file:../lisp/ogent-context.el::40][ogent-context-handle-regexp]],
+[[file:../lisp/ogent-context.el::51][ogent-context-extra-buffers]],
+[[file:../lisp/ogent-context.el::57][ogent-context-max-item-chars]] (120k per item, truncated with notice
+by [[file:../lisp/ogent-context.el::253][ogent-context--truncate-content]]). Pinning:
+[[file:../lisp/ogent-context.el::106][ogent-pin-file]], [[file:../lisp/ogent-context.el::125][ogent-pin-buffer]],
+[[file:../lisp/ogent-context.el::144][ogent-pin-region]], [[file:../lisp/ogent-context.el::235][ogent-pin-dwim]],
+[[file:../lisp/ogent-context.el::162][ogent-unpin]], [[file:../lisp/ogent-context.el::211][ogent-list-pinned]]; store
+[[file:../lisp/ogent-context.el::90][ogent-pinned-context]]. Exclusions:
+[[file:../lisp/ogent-context.el::923][ogent-context-exclude-handle]] et al. Completion: the capf
+[[file:../lisp/ogent-context.el::1243][ogent-context-completion-at-point]] backed by a
+[[file:../lisp/ogent-context.el::1130][tick-keyed handle cache]]; resolution uses an
+[[file:../lisp/ogent-context.el::828][index of headings]] with the same key. Manifest:
+[[file:../lisp/ogent-context.el::492][ogent-context-manifest]]. Laziness: the
+[[file:../lisp/ogent-context.el::1073][ogent-context-with-lazy]] macro.
 
 *** [[file:../lisp/ogent-prompts.el::1][ogent-prompts.el]]: the template spice rack
 :PROPERTIES:
@@ -2116,9 +2117,8 @@ Design: 14 semantic =defface=s (lines 72–176), one icon catalog
 [[file:../lisp/ui/ogent-ui-theme.el::47][ogent-theme-use-unicode]] and a load-time nerd-icons probe. Feedback:
 [[file:../lisp/ui/ogent-ui-theme.el::317][ogent-theme-flash]] (face-remap + self-clearing timer),
 [[file:../lisp/ui/ogent-ui-theme.el::361][ogent-theme-pulse-line]],
-[[file:../lisp/ui/ogent-ui-theme.el::382][ogent-theme-progress-bar]]. Known latent bug: =cl-return-from= inside
-plain =defun=s in flash/pulse signals =no-catch= when
-[[file:../lisp/ui/ogent-ui-theme.el::58][ogent-theme-animation-speed]] is ='none=.
+[[file:../lisp/ui/ogent-ui-theme.el::382][ogent-theme-progress-bar]]. Setting
+[[file:../lisp/ui/ogent-ui-theme.el::58][ogent-theme-animation-speed]] to ='none= turns flash and pulse off.
 
 *** [[file:../lisp/ui/ogent-ui-context.el::1][ui/ogent-ui-context.el]]: the luggage scale
 :PROPERTIES:
@@ -2153,11 +2153,11 @@ Key definitions (graph): [[file:../lisp/ui/ogent-ui-graph.el::200][ogent-show-de
 [[file:../lisp/ui/ogent-ui-graph.el::41][ogent-graph--build-adjacency-list]] →
 [[file:../lisp/ui/ogent-ui-graph.el::53][ogent-graph--detect-cycles]] →
 [[file:../lisp/ui/ogent-ui-graph.el::102][ogent-graph--insert-tree-node]] (depth cap
-[[file:../lisp/ui/ogent-ui-graph.el::18][ogent-graph-max-depth]]; the over-depth =cl-return-from= shares the
-no-catch latent bug).
+[[file:../lisp/ui/ogent-ui-graph.el::18][ogent-graph-max-depth]]; shared handles are listed once and then
+marked "(see above)").
 
 Key definitions (backlinks): [[file:../lisp/ui/ogent-ui-backlinks.el::186][ogent-show-backlinks]] →
-[[file:../lisp/ui/ogent-ui-backlinks.el::108][ogent-backlinks--handle-at-point]] (OGENT_ID or title slug) →
+[[file:../lisp/ui/ogent-ui-backlinks.el::110][ogent-backlinks--handle-at-point]] (OGENT_ID, ID or title slug) →
 [[file:../lisp/ui/ogent-ui-backlinks.el::97][ogent-backlinks-for-handle]] →
 [[file:../lisp/ui/ogent-ui-backlinks.el::71][ogent-backlinks--find-in-buffer]]; scan cap
 [[file:../lisp/ui/ogent-ui-backlinks.el::31][ogent-backlinks-max-buffers]] (50 open buffers; deliberately cheap,
@@ -2353,7 +2353,7 @@ What realistically breaks, and where it is detected.
 
 - *Handles that don't resolve.* A typo'd =@handle= becomes a
   =:missing-p= dependency reported in the rendered prompt's "Missing
-  @handles" section ([[file:../lisp/ogent-context.el::625][ogent-context-render-prompt]]) and optionally
+  @handles" section ([[file:../lisp/ogent-context.el::654][ogent-context-render-prompt]]) and optionally
   gates sending via [[file:../lisp/ogent-core.el::64][ogent-validate-before-send]]. In babel blocks it
   is embedded as "(unresolved)" ([[file:../lisp/ob-ogent.el::79][ob-ogent--resolve-context]]); the
   model silently answers without that context.
@@ -2420,7 +2420,7 @@ and the adapter registry resets when =ogent-armory-adapter= loads
   =with-eval-after-load 'evil= block; nothing Evil-related runs unless
   Evil loads.
 
-- *Smaller ones:* [[file:../lisp/ogent-context.el::976][ogent-context-with-lazy]] (thunk-deferred context
+- *Smaller ones:* [[file:../lisp/ogent-context.el::1073][ogent-context-with-lazy]] (thunk-deferred context
   builds), [[file:../lisp/ogent-armory-schedule.el::424][ogent-armory-with-agenda-files]] (dynamically shadows
   =org-agenda-files=), and the transient prefixes
   (=ogent-prompt-dispatch=, =ogent-edit-menu=, =ogent-navigate=,
@@ -2481,7 +2481,7 @@ header-line clock are repeating timers in
 In-memory: the request table ([[file:../lisp/ui/ogent-ui-core.el::129][ogent-ui--request-table]]), the tool
 registries ([[file:../lisp/ogent-models.el::202][ogent-tool-registry]] +
 [[file:../lisp/ogent-models.el::264][ogent--tools-registered]] cache), pinned context
-([[file:../lisp/ogent-context.el::87][ogent-pinned-context]]), MCP connections, tool-call history. On disk:
+([[file:../lisp/ogent-context.el::90][ogent-pinned-context]]), MCP connections, tool-call history. On disk:
 companion link registry (=user-emacs-directory=), sessions
 (=~/.emacs.d/ogent-sessions/=), analytics (=.ogent-analytics.db= per
 project), the ledger (=.ogent/ledger.org= per project), OAuth tokens
