@@ -26,6 +26,8 @@
 (declare-function ogent-abort-request "ogent-ui-engine")
 (declare-function ogent-retry-request "ogent-ui-engine")
 (declare-function ogent-ui--setup-highlight-mode "ogent-ui-format")
+(declare-function ogent-ui--insert-streamed-text "ogent-ui-format"
+                  (text &optional response-heading-level))
 (declare-function ogent-zen-mode "ogent-zen" (&optional arg))
 (defvar ogent-zen-enable-in-org)
 (declare-function ogent-show-backlinks "ui/ogent-ui-backlinks")
@@ -619,32 +621,16 @@ Returns the text content as a string, excluding the headline itself."
              (buffer-substring-no-properties contents-begin contents-end))))))))
 
 (defun ogent-session--count-response-siblings ()
-  "Count existing Response headlines that are siblings of current headline.
-Returns the number of Response headlines found."
+  "Count the Response headlines that answer the current headline.
+They are the siblings after it, up to the next sibling of another kind."
   (save-excursion
     (org-back-to-heading t)
-    (let ((level (org-current-level))
-          (count 0))
-      ;; Find the end of the parent subtree (or buffer if at top level)
-      (let ((limit (save-excursion
-                     (if (org-up-heading-safe)
-                         (progn
-                           (org-end-of-subtree t t)
-                           (point))
-                       (point-max)))))
-        ;; Move past the current headline
-        (forward-line 1)
-        ;; Scan forward for siblings at the same level
-        (while (< (point) limit)
-          (when (and (org-at-heading-p)
-                     (= (org-current-level) level))
-            (let ((heading-text (org-get-heading t t t t)))
-              (when (and heading-text
-                         (string-match-p "\\`[Rr]esponse" heading-text))
-                (setq count (1+ count)))))
-          ;; Move to next line
-          (forward-line 1))
-        count))))
+    (let ((count 0))
+      (while (and (org-get-next-sibling)
+                  (string-match-p "\\`[Rr]esponse"
+                                  (or (org-get-heading t t t t) "")))
+        (setq count (1+ count)))
+      count)))
 
 (defun ogent-session--has-response-sibling-p ()
   "Return non-nil if current Question headline has a Response sibling."
@@ -718,50 +704,62 @@ in or under a Question headline."
       (unless (require 'gptel nil 'noerror)
         (user-error "Gptel is required for ogent session prompting.  Install gptel first"))
       
-      (message "Sending question to %s..."
-               (if (and (boundp 'gptel-model) gptel-model)
-                   (if (fboundp 'gptel--model-name)
-                       (gptel--model-name gptel-model)
-                     gptel-model)
-                 "LLM"))
-      
-      ;; Use gptel-request with streaming to the Response headline
-      (ogent-gptel-request question-content
-			   :stream (if (boundp 'gptel-stream) gptel-stream t)
-			   :callback (lambda (text info)
-                                       (ogent-session--stream-callback
-					text info response-marker))))))
+      (let ((model (if (and (boundp 'gptel-model) gptel-model)
+                       (if (fboundp 'gptel--model-name)
+                           (gptel--model-name gptel-model)
+                         gptel-model)
+                     "LLM"))
+            (level (save-excursion
+                     (org-back-to-heading t)
+                     (org-current-level))))
+        (message "Sending question to %s..." model)
+        ;; Use gptel-request with streaming to the Response headline
+        (ogent-gptel-request question-content
+                             :stream (if (boundp 'gptel-stream) gptel-stream t)
+                             :callback (ogent-session--make-callback
+                                        response-marker level model))))))
 
-(defun ogent-session--stream-callback (text info marker)
-  "Callback for streaming responses to MARKER.
-TEXT is the chunk of response, INFO contains metadata."
-  (cond
-   ;; Error case
-   ((and (listp info) (plist-get info :error))
-    (when (marker-buffer marker)
-      (with-current-buffer (marker-buffer marker)
-        (save-excursion
-          (goto-char marker)
-          (insert (format "\n#+begin_quote\nError: %s\n#+end_quote\n"
-                          (plist-get info :error))))))
-    (message "Request failed: %s" (plist-get info :error)))
-   
-   ;; Streaming text
-   ((stringp text)
-    (when (and text (> (length text) 0) (marker-buffer marker))
-      (with-current-buffer (marker-buffer marker)
-        (save-excursion
-          (goto-char marker)
-          (insert text)
-          (set-marker marker (point))))))
-   
-   ;; Completion
-   ((or (and (listp info)
-             (or (plist-get info :done)
-                 (plist-get info :final)
-                 (equal (plist-get info :status) "success")))
-        (and (not (stringp text)) (listp info) info))
-    (message "Response complete"))))
+(defun ogent-session--make-callback (marker level model)
+  "Return a gptel callback that streams a response of MODEL to MARKER.
+Org headings in the response are nested below its headline of LEVEL."
+  (require 'ogent-ui-format)
+  (let ((start-time (current-time))
+        finished)
+    (lambda (text info)
+      (let* ((failure (plist-get info :error))
+             (status (cond
+                      (failure 'error)
+                      ((eq text 'abort) 'aborted)
+                      ((plist-get info :tool-use) nil)
+                      ((ogent-gptel-intermediate-response-p text) nil)
+                      ;; Without streaming, the text arrives in one call.
+                      ((stringp text)
+                       (and (plist-get info :http-status)
+                            (not (plist-get info :stream))
+                            'done))
+                      (t 'done))))
+        (when (and (not finished) (or failure (stringp text))
+                   (marker-buffer marker))
+          (with-current-buffer (marker-buffer marker)
+            ;; The user may have narrowed to another part of the buffer.
+            (org-with-wide-buffer
+             (goto-char marker)
+             (if failure
+                 (insert (format "\n#+begin_quote\nError: %s\n#+end_quote\n"
+                                 (org-escape-code-in-string
+                                  (format "%s" failure))))
+               (ogent-ui--insert-streamed-text text level))
+             (set-marker marker (point)))))
+        (when (and status (not finished))
+          (setq finished t)
+          (message (pcase status
+                     ('error "Request failed: %s")
+                     ('aborted "Request aborted")
+                     (_ "Response complete"))
+                   failure)
+          (ogent-notify-completion
+           (list :model model :status status
+                 :start-time start-time :end-time (current-time))))))))
 
 (defun ogent-session--ctrl-c-ctrl-c-handler ()
   "Handle \\[org-ctrl-c-ctrl-c] in ogent session buffers.

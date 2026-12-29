@@ -177,18 +177,19 @@ in that case."
 ;;; Validation
 
 (defun ogent-edit--search-matches (text)
-  "Return advancing literal matches of nonempty TEXT in the current buffer."
-  (unless (string-empty-p text)
-    (save-excursion
-      (goto-char (point-min))
-      (let ((case-fold-search nil)
-            (previous (point)) matches)
-        (while (and (search-forward text nil t)
-                    (> (point) previous)
-                    (< (match-beginning 0) (match-end 0)))
-          (push (cons (match-beginning 0) (match-end 0)) matches)
-          (setq previous (point)))
-        matches))))
+  "Return the bounds of each exact occurrence of TEXT in the current buffer.
+Include occurrences that overlap, such as those of two closing braces
+among three.  Letter case matters whatever `case-fold-search' says, as
+it does in code.  The empty string occurs nowhere."
+  (let ((case-fold-search nil)
+        (occurrences nil))
+    (unless (string-empty-p text)
+      (save-excursion
+        (goto-char (point-min))
+        (while (search-forward text nil t)
+          (push (cons (match-beginning 0) (match-end 0)) occurrences)
+          (goto-char (1+ (match-beginning 0))))))
+    (nreverse occurrences)))
 
 (defun ogent-edit-validate (edit)
   "Validate EDIT against its source buffer.

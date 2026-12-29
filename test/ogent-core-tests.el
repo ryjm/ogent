@@ -868,6 +868,65 @@
     (forward-line 1)  ; Move into Question content
     (should (= 2 (ogent-session--count-response-siblings)))))
 
+(ert-deftest ogent-session--count-response-siblings-stops-at-next-question ()
+  "Exclude responses to later questions."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Chat\n** Question\n1?\n** Question\n2?\n** Response\nContent\n")
+    (goto-char (point-min))
+    (search-forward "1?")
+    (should (= 0 (ogent-session--count-response-siblings)))))
+
+(defun ogent-core-tests--ask ()
+  "Send the question at point and return the callback given to gptel."
+  (let (callback)
+    (cl-letf (((symbol-function 'ogent-gptel-request)
+               (lambda (_prompt &rest args)
+                 (setq callback (plist-get args :callback)))))
+      (ogent-session-prompt-from-question))
+    callback))
+
+(ert-deftest ogent-session-response-stays-below-its-headline ()
+  "Stream into the Response whatever is visible, nesting model headings."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Notes\nmine\n* Chat\n** Question\nWhat?\n* Later\n")
+    (search-backward "What?")
+    (let ((callback (ogent-core-tests--ask))
+          (info '(:stream t :http-status "200")))
+      (goto-char (point-min))
+      (org-narrow-to-subtree)
+      (dolist (chunk '((reasoning . "hm") "Intro\n*" " Part\n" "text\n" t))
+        (funcall callback chunk info))
+      (should (equal (buffer-string) "* Notes\nmine"))
+      (widen)
+      (search-forward ":END:\n")
+      (should (equal (buffer-substring (point) (point-max))
+                     "Intro\n*** Part\ntext\n* Later\n")))))
+
+(ert-deftest ogent-session-response-notifies-once ()
+  "Report the end of a response, however it ends, exactly once."
+  (pcase-dolist (`(,status . ,calls)
+                 '((done ((reasoning . "hm") . (:stream t :http-status "200"))
+                         ("text" . (:stream t :http-status "200"))
+                         (t . (:stream t :http-status "200")))
+                   (done ("text" . (:http-status "200")))
+                   (error (nil . (:error "* broken\n#+end_quote")))
+                   (aborted ("te" . (:stream t :http-status "200"))
+                            (abort . (:stream t)))))
+    (with-temp-buffer
+      (org-mode)
+      (insert "** Question\nWhat?\n")
+      (let* ((seen nil)
+             (ogent-after-completion-hook
+              (list (lambda (request) (push (plist-get request :status) seen))))
+             (callback (ogent-core-tests--ask)))
+        (pcase-dolist (`(,text . ,info) calls)
+          (funcall callback text info))
+        (should (equal seen (list status)))
+        ;; Error messages cannot add headings either.
+        (should (= (count-matches "^\\*" (point-min) (point-max)) 2))))))
+
 (ert-deftest ogent-session--count-response-siblings-ignores-nested ()
   "ogent-session--count-response-siblings should ignore nested headlines."
   (with-temp-buffer
@@ -1138,6 +1197,27 @@
         ;; Some backends send t as text with info plist on done
         (funcall callback t '(:done t))
         (should (equal displayed "accumulated"))))))
+
+
+(ert-deftest ogent-session-callback-continues-after-tool-use ()
+  "Tool-use turns do not latch completion before follow-up text arrives."
+  (let ((completions nil))
+    (cl-letf (((symbol-function 'ogent-notify-completion)
+               (lambda (event) (push event completions)))
+              ((symbol-function 'message) #'ignore))
+      (with-temp-buffer
+        (org-mode)
+        (insert "** Response\n")
+        (let* ((marker (copy-marker (point-max)))
+               (cb (ogent-session--make-callback marker 2 "test-model")))
+          (funcall cb "first " '(:stream t))
+          (funcall cb t '(:tool-use ((:name "read_file"))))
+          (should (null completions))
+          (funcall cb "second" '(:stream t))
+          (funcall cb t nil)
+          (should (string-match-p "first second" (buffer-string)))
+          (should (= 1 (length completions)))
+          (should (eq 'done (plist-get (car completions) :status))))))))
 
 (provide 'ogent-core-tests)
 ;;; ogent-core-tests.el ends here

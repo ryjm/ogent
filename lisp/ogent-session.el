@@ -18,6 +18,7 @@
 ;;; Code:
 
 (require 'org)
+(require 'ogent-file)
 
 (defgroup ogent-session nil
   "Session persistence for ogent."
@@ -119,6 +120,17 @@ Use `project-root' if available, or `vc-root-dir' as fallback."
       (vc-root-dir)
       default-directory))
 
+(defconst ogent-persist--keyword-regexp
+  "^#\\+\\([^: \t\n]+\\):[ \t]*\\(.*\\)$"
+  "Regexp matching an Org keyword line, but not a block delimiter.")
+
+(defun ogent-persist--insert-file (file &optional bytes)
+  "Insert session FILE, or its first BYTES, decoded as UTF-8.
+Without an explicit coding system, one NUL in a transcript makes Emacs
+treat the whole file as binary."
+  (let ((coding-system-for-read 'utf-8-unix))
+    (insert-file-contents file nil (and bytes 0) bytes)))
+
 (defun ogent-persist--preamble-keywords ()
   "Return Org file keywords from the initial metadata preamble.
 The result is an alist mapping upper-case keyword names to values."
@@ -129,7 +141,7 @@ The result is an alist mapping upper-case keyword names to values."
           (case-fold-search t))
       (while (and (not done) (not (eobp)))
         (cond
-         ((looking-at "^#\\+\\([^: \t]+\\):[ \t]*\\(.*\\)$")
+         ((looking-at ogent-persist--keyword-regexp)
           (push (cons (upcase (match-string-no-properties 1))
                       (match-string-no-properties 2))
                 keywords)
@@ -150,19 +162,23 @@ The result is an alist mapping upper-case keyword names to values."
     (looking-at-p "^#\\+\\(?:title:\\|OGENT-SESSION-\\)")))
 
 (defun ogent-persist--strip-metadata-preamble ()
-  "Remove ogent-managed metadata lines from the initial Org preamble."
+  "Remove ogent-managed metadata lines from the initial Org preamble.
+Also remove the blank line that `ogent-persist--format-metadata-header'
+puts after them, so saving again does not add another one."
   (goto-char (point-min))
-  (let ((done nil))
+  (let ((done nil)
+        (after-metadata nil))
     (while (and (not done) (not (eobp)))
-      (cond
-       ((ogent-persist--metadata-line-p)
-        (delete-region (line-beginning-position)
-                       (min (point-max) (1+ (line-end-position)))))
-       ((or (looking-at-p "^#\\+")
-            (looking-at-p "^[ \t]*$"))
-        (forward-line 1))
-       (t
-        (setq done t))))))
+      (let ((metadata (ogent-persist--metadata-line-p)))
+        (cond
+         ((or metadata (and after-metadata (eolp)))
+          (delete-region (point) (min (point-max) (1+ (line-end-position)))))
+         ((or (looking-at-p ogent-persist--keyword-regexp)
+              (looking-at-p "^[ \t]*$"))
+          (forward-line 1))
+         (t
+          (setq done t)))
+        (setq after-metadata metadata)))))
 
 (defun ogent-persist--format-metadata-header (metadata)
   "Format METADATA plist as Org file-level keywords."
@@ -244,9 +260,11 @@ Returns the path to the saved file."
       (ogent-persist--strip-metadata-preamble)
       (goto-char (point-min))
       (insert (ogent-persist--format-metadata-header metadata))
-      ;; Claim a generated path exclusively, even across Emacs processes.
-      (write-region (point-min) (point-max) file nil 'silent nil
-                    (unless path 'excl)))
+      (let ((coding-system-for-write 'utf-8-unix))
+        (if path
+            (ogent-file-write-atomically file)
+          ;; Claim a generated path exclusively, even across Emacs processes.
+          (write-region (point-min) (point-max) file nil 'silent nil 'excl))))
     (ogent-persist--apply-metadata metadata)
     (setq-local ogent-persist--file-path file)
     (when (or (null buffer-file-name) (file-equal-p buffer-file-name file))
@@ -257,7 +275,8 @@ Returns the path to the saved file."
 ;;;###autoload
 (defun ogent-session-load (filename)
   "Load a saved session from FILENAME and return its Org buffer.
-Reuse a matching session buffer only if it is unmodified."
+Keep unsaved changes when reloading the active session.  When opening
+from elsewhere, read a separate copy if the session has unsaved edits."
   (interactive
    (list (read-file-name "Load session: "
                          ogent-session-directory
@@ -270,38 +289,36 @@ Reuse a matching session buffer only if it is unmodified."
     (user-error "Session file does not exist: %s" filename))
   
   (let* ((filename (expand-file-name filename))
-         (content (with-temp-buffer
-                    (insert-file-contents filename)
-                    (buffer-string)))
-         (buffer-name (format "*ogent-session: %s*"
-                              (file-name-base filename)))
+         (buffer-name (format "*ogent-session: %s*" (file-name-base filename)))
          (existing (get-buffer buffer-name))
-         (buffer (if (and existing
-                          (not (buffer-modified-p existing))
-                          (equal filename
-                                 (buffer-local-value 'ogent-persist--file-path
-                                                     existing)))
-                     existing
-                   (generate-new-buffer buffer-name))))
-    
-    (with-current-buffer buffer
-      (org-mode)
-      (erase-buffer)
-      (insert content)
-      (goto-char (point-min))
-      
-      ;; Parse and apply metadata
-      (when-let ((metadata (ogent-persist--parse-metadata-from-buffer)))
-        (ogent-persist--apply-metadata metadata))
-      (setq-local ogent-persist--file-path filename)
-      (set-buffer-modified-p nil)
-      
-      ;; Move point to end of buffer (typical for conversation)
-      (goto-char (point-max)))
-    
-    (switch-to-buffer buffer)
-    (message "Session loaded: %s" (file-name-nondirectory filename))
-    buffer))
+         (path (and existing
+                    (buffer-local-value 'ogent-persist--file-path existing)))
+         (same-file (and path (file-equal-p path filename))))
+    (if (and same-file (eq existing (current-buffer)) (buffer-modified-p))
+        (progn
+          (message "Session already open with unsaved changes: %s"
+                   (file-name-nondirectory filename))
+          existing)
+      (let* ((content (with-temp-buffer
+                        (ogent-persist--insert-file filename)
+                        (buffer-string)))
+             (buffer (if (and same-file (not (buffer-modified-p existing)))
+                         existing
+                       (generate-new-buffer buffer-name))))
+        (with-current-buffer buffer
+          (org-mode)
+          (widen)
+          (erase-buffer)
+          (insert content)
+          (goto-char (point-min))
+          (when-let* ((metadata (ogent-persist--parse-metadata-from-buffer)))
+            (ogent-persist--apply-metadata metadata))
+          (setq-local ogent-persist--file-path filename)
+          (set-buffer-modified-p nil)
+          (goto-char (point-max)))
+        (switch-to-buffer buffer)
+        (message "Session loaded: %s" (file-name-nondirectory filename))
+        buffer))))
 
 ;;;###autoload
 (defun ogent-session-list ()
@@ -349,7 +366,7 @@ Shows session name, date, and models used."
   "Parse metadata from session file FILENAME.
 Returns a plist with :file, :id, :models, :start-time, :title."
   (with-temp-buffer
-    (insert-file-contents filename nil 0 2048) ; Read first 2K
+    (ogent-persist--insert-file filename 2048) ; Read first 2K
     (let ((metadata (ogent-persist--parse-metadata-from-buffer)))
       (if metadata
           (plist-put metadata :file filename)
@@ -520,7 +537,7 @@ Uses grep for fast full-text search."
          (results '()))
     (dolist (file files)
       (with-temp-buffer
-        (insert-file-contents file)
+        (ogent-persist--insert-file file)
         (goto-char (point-min))
         (let ((metadata (ogent-persist--parse-metadata-from-buffer))
               (matches '()))
@@ -586,7 +603,7 @@ Uses grep for fast full-text search."
               (node (org-roam-node-read)))
     (let ((roam-id (org-roam-node-id node)))
       (with-temp-buffer
-        (insert-file-contents file)
+        (ogent-persist--insert-file file)
         (goto-char (point-min))
         ;; Update or add roam ID
         (if (re-search-forward "^#\\+OGENT-SESSION-ROAM:.*$" nil t)
@@ -595,7 +612,8 @@ Uses grep for fast full-text search."
           (when (re-search-forward "^#\\+OGENT-SESSION-" nil t)
             (end-of-line)
             (insert (format "\n#+OGENT-SESSION-ROAM: %s" roam-id))))
-        (write-region (point-min) (point-max) file nil 'silent))
+        (let ((coding-system-for-write 'utf-8-unix))
+          (ogent-file-write-atomically file)))
       (message "Linked to org-roam node: %s" roam-id)
       (ogent-history-refresh))))
 

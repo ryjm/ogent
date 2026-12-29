@@ -293,6 +293,41 @@ d
             (should-not (ogent-edit-start-pos edit))))
       (kill-buffer source-buffer))))
 
+(ert-deftest ogent-edit-parse/validate-empty-search-no-blank-line ()
+  "Reject adjacent SEARCH and separator lines without searching."
+  (with-temp-buffer
+    (insert "existing\n")
+    (let ((edit (ogent-edit-validate
+                 (car (ogent-edit-parse-response
+                       "<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n"
+                       (current-buffer))))))
+      (should (ogent-edit-error-p edit))
+      (should (string-match-p "empty" (ogent-edit-error-message edit))))))
+
+(ert-deftest ogent-edit-parse/validate-minds-letter-case ()
+  "Distinguish names that differ only in case."
+  (let ((case-fold-search t)
+        (response "<<<<<<< SEARCH\ntotal = 1;\n=======\ntotal = 2;\n>>>>>>> REPLACE\n"))
+    (pcase-dolist (`(,source . ,start) '(("TOTAL = 1;\n" . nil)
+                                         ("Total = 1;\ntotal = 1;\n" . 12)))
+      (with-temp-buffer
+        (insert source)
+        (should (equal (ogent-edit-start-pos
+                        (ogent-edit-validate
+                         (car (ogent-edit-parse-response response (current-buffer)))))
+                       start))))))
+
+(ert-deftest ogent-edit-parse/validate-counts-overlapping-matches ()
+  "Reject overlapping matches for two closing braces among three."
+  (with-temp-buffer
+    (insert "{\n}\n}\n}\n")
+    (let ((edit (ogent-edit-validate
+                 (make-ogent-edit :old-text "}\n}" :new-text "}"
+                                  :source-buffer (current-buffer)
+                                  :status 'pending))))
+      (should (ogent-edit-error-p edit))
+      (should (string-match-p "2 locations" (ogent-edit-error-message edit))))))
+
 (ert-deftest ogent-edit-parse/validate-multiple-matches ()
   "Validation fails when text matches multiple times."
   (let ((source-buffer (get-buffer-create "*validate-multi*")))
