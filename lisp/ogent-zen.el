@@ -2507,12 +2507,10 @@ MODELS, PRESET, and TEMPLATES are forwarded to request dispatch unchanged."
 
 ;;;###autoload
 (defun ogent-zen-rerun ()
-  "Re-run the Zen transcript at point, or run the current bullet.
-On a generated `Request:' / `Response' transcript, delete that
-transcript and dispatch the owning bullet again: edit the bullet, then
-re-run.  Anywhere else this behaves like `ogent-run-subtree'.  A
-live or paused request must be aborted before it can be re-run.
-The deletion and the new run form one undoable change group."
+  "Rerun the Zen transcript at point, or run the current bullet.
+Reuse the recorded selection and instruction for edits and questions.
+Refuse changed selections and live or paused requests.  Replace the
+transcript in one undoable change group after validation succeeds."
   (interactive)
   (unless (derived-mode-p 'org-mode)
     (user-error "Run subtree requires an Org buffer"))
@@ -2520,8 +2518,10 @@ The deletion and the new run form one undoable change group."
     (if (null request)
         (ogent-run-subtree)
       (ogent-zen--check-rerun request)
-      (let* ((edit-p (equal (org-entry-get request "OGENT_KIND") "edit"))
-             (scope (and edit-p
+      (let* ((kind (org-entry-get request "OGENT_SCOPE_KIND"))
+             (scope (and (or (and kind (not (equal kind "subtree")))
+                             (equal (org-entry-get request "OGENT_KIND") "edit")
+                             (org-entry-get request "OGENT_TARGET_BEGIN"))
                          (ogent-zen-edit--scope-from-transcript request)))
              (parent (save-excursion
                        (goto-char request)

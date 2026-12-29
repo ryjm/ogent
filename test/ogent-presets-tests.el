@@ -102,6 +102,8 @@
          (ogent-presets--loaded-projects (make-hash-table :test #'equal)))
     (with-temp-file file
       (insert "((ogent-project-future . ((nested . 42)))\n"
+              " (ogent-project-model-roles . ((deep . \"future\")))\n"
+              " (ogent-project-tools . nil)\n"
               " (ogent-project-context-files . (\"old\"))) ; end\n"))
     (cl-letf (((symbol-function 'ogent-presets-project-root) (lambda () root))
               ((symbol-function 'ogent-models-ids) #'ignore)
@@ -114,8 +116,30 @@
     (let ((settings (ogent-presets--read-settings file)))
       (should (equal (alist-get 'ogent-project-context-files settings)
                      '("new")))
+      (should (equal (alist-get 'ogent-project-model-roles settings)
+                     '((deep . "future"))))
+      (should (equal (assq 'ogent-project-tools settings)
+                     '(ogent-project-tools . nil)))
       (should (equal (alist-get 'ogent-project-future settings)
                      '((nested . 42)))))))
+
+(ert-deftest ogent-presets-configure-refuses-newer-settings-during-edit ()
+  "Preserve a newer configuration written while the editor is prompting."
+  (let* ((root (ogent-test--provision-store-directory 'presets))
+         (file (expand-file-name ogent-presets-file-name root))
+         (new "((ogent-project-model-roles . ((deep . \"future\"))))"))
+    (with-temp-file file (insert "((ogent-project-tools . nil))"))
+    (cl-letf (((symbol-function 'ogent-presets-project-root) (lambda () root))
+              ((symbol-function 'ogent-models-ids) #'ignore)
+              ((symbol-function 'ogent-presets-available) #'ignore)
+              ((symbol-function 'read-string)
+               (lambda (&rest _)
+                 (with-temp-file file (insert new))
+                 "src")))
+      (should-error (ogent-presets-configure) :type 'user-error))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (should (equal new (buffer-string))))))
 
 (ert-deftest ogent-presets-configure-refuses-unsupported-files ()
   "Leave malformed, unsupported and multi-form files untouched."
@@ -232,6 +256,13 @@
     (setq-local ogent-project-tools t)
     (should (eq (ogent-presets-effective-tools) t))))
 
+(ert-deftest ogent-presets-effective-tools-buffer-off-beats-project ()
+  "Keep tools disabled locally even when the project enables all tools."
+  (with-temp-buffer
+    (setq-local ogent-tools-enabled nil
+                ogent-project-tools t)
+    (should-not (ogent-presets-effective-tools))))
+
 (ert-deftest ogent-presets-effective-tools-falls-back-to-global ()
   "Effective tools should fall back to global when not locally set."
   (with-temp-buffer
@@ -343,6 +374,10 @@
           ;; Second load (should skip)
           (ogent-presets-load)
           (should (= 1 load-count))
+          (with-temp-buffer
+            (ogent-presets-load)
+            (should (equal ogent-project-model "test"))
+            (should (= 1 load-count)))
           ;; Force reload
           (ogent-presets-load t)
           (should (= 2 load-count)))))))

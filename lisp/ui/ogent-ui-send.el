@@ -12,6 +12,7 @@
 (require 'ogent-ui-engine)
 (require 'ogent-context)
 (require 'ogent-models)
+(require 'ogent-presets)
 (require 'ogent-gptel)
 (require 'ogent-companion)
 (require 'ogent-prompts)
@@ -42,7 +43,6 @@
 (declare-function ogent-anthropic-oauth-using-bearer-p "ogent-anthropic-oauth")
 (declare-function ogent-tools-enabled-list "ogent-models")
 (declare-function ogent-presets-available "ogent-models")
-(declare-function ogent-presets-effective-tools "ogent-presets")
 (declare-function ogent-prompt-compose-with-params "ogent-prompts")
 
 (defun ogent--get-effective-prompt ()
@@ -64,8 +64,9 @@
 
 (defun ogent-ui--model-id-or-default (&optional model-id)
   "Return canonical MODEL-ID or the effective model id at point."
-  (or (and model-id (ogent-models-canonical-id model-id))
-      (ogent-models-effective-id)))
+  (if model-id
+      (plist-get (ogent-models-ensure model-id) :id)
+    (ogent-models-effective-id)))
 
 (defun ogent-ui--announce-token-budget (final-prompt context model-ids)
   "Echo the estimated prompt token budget before dispatching.
@@ -150,11 +151,9 @@ preset name strings found in the prompt."
                          (concat "\\s-*" cookie "\\s-*") " " cleaned)))))
     (cons (string-trim cleaned) (nreverse presets))))
 
-(defun ogent-ui--tool-settings ()
-  "Capture the source buffer's tool selection and approval policy."
-  (let ((tools (if (or (local-variable-p 'ogent-tools-enabled)
-                       (not (fboundp 'ogent-presets-effective-tools)))
-                   ogent-tools-enabled
+(defun ogent-ui--tool-settings (&optional settings)
+  "Capture source tool policy using the effective project SETTINGS."
+  (let ((tools (if settings (plist-get settings :tools)
                  (ogent-presets-effective-tools))))
     (append (list (cons 'ogent-tools-enabled tools)
                   (cons 'ogent-tool-approval-buffer (current-buffer)))
@@ -194,8 +193,15 @@ turns, compacted to `ogent-multi-turn-token-budget'."
          (preset (or (ogent-ui-request-preset request)
                      (plist-get model :preset)))
          (target-buffer (ogent-ui-request-buffer request))
-         (use-org-format (with-current-buffer target-buffer
-                           (derived-mode-p 'org-mode)))
+         (system (string-join
+                  (delq nil
+                        (list (plist-get (ogent-ui-request-context request)
+                                         :project-system-prompt)
+                              (and ogent-org-format-responses
+                                   (with-current-buffer target-buffer
+                                     (derived-mode-p 'org-mode))
+                                   ogent-org-format-directive)))
+                  "\n\n"))
          ;; Check if OAuth is active (system message is locked)
          (oauth-active (and (fboundp 'ogent-anthropic-oauth-using-bearer-p)
                             (ogent-anthropic-oauth-using-bearer-p)))
@@ -216,13 +222,10 @@ turns, compacted to `ogent-multi-turn-token-budget'."
          (args (list :buffer target-buffer
                      :stream (plist-get model :stream?)
                      :callback callback)))
-    ;; Add org-format directive when target is org-mode and enabled
-    (when (and ogent-org-format-responses use-org-format)
+    (unless (string-empty-p system)
       (if oauth-active
-          ;; OAuth locks the system message, so prepend directive to user prompt
-          (setq prompt-text (concat ogent-org-format-directive "\n\n" prompt-text))
-        ;; Normal mode: use system message
-        (setq args (plist-put args :system ogent-org-format-directive))))
+          (setq prompt-text (concat system "\n\n" prompt-text))
+        (setq args (plist-put args :system system))))
     (unless (ogent-ui-request-wire-prompt request)
       (setf (ogent-ui-request-wire-prompt request)
             (copy-tree (if history (append history (list prompt-text))
@@ -253,21 +256,21 @@ turns, compacted to `ogent-multi-turn-token-budget'."
                              (ogent-gptel-selection-error
                               "Preset changes model %s to %s; choose that model explicitly in the picker"
                               model-id (ogent-gptel-model-display-name gptel-model)))
-                           (apply #'ogent-gptel-request
-                                  (ogent-ui-request-wire-prompt request)
-                                  :ogent-model model args)))
+                           ;; A preset may further restrict the source tools.
+                           (let* ((gptel-tools
+                                   (if (eq gptel-tools tools) tools
+                                     (seq-intersection gptel-tools tools)))
+                                  (gptel-use-tools (and gptel-tools gptel-use-tools)))
+                             (apply #'ogent-gptel-request
+                                    (ogent-ui-request-wire-prompt request)
+                                    :ogent-model model args))))
                  (gptel-backend backend)
                  (gptel-model model-id)
                  (gptel-cache ogent-gptel-cache)
                  (ogent-tools-project-root
                   (plist-get (ogent-ui-request-context request) :workspace-root))
-                 ;; Bind all registered tools
                  (gptel-tools tools)
-                 (gptel-use-tools (when tools t))
-                 ;; Bound after the tool variables above: some models
-                 ;; need extra body params only when tools ride along
-                 ;; (gpt-5.6 rejects function tools unless
-                 ;; reasoning_effort is "none").
+                 (gptel-use-tools (and tools t))
                  (gptel--request-params
                   (and (boundp 'gptel--request-params) gptel--request-params))
                  (handle (if preset
@@ -346,7 +349,10 @@ Build context from SOURCE-BUFFER, REGION-START, REGION-END and ORG-POINT.
 Apply CONTEXT-TRANSFORM before tagging members of GROUP."
   (let* ((default-model (unless models (ogent-ui--source-model source-buffer org-point)))
          (model-ids (or models (list (plist-get default-model :id))))
-         (tool-settings (with-current-buffer source-buffer (ogent-ui--tool-settings)))
+         (settings (with-current-buffer source-buffer
+                     (ogent-presets-effective-settings)))
+         (tool-settings (with-current-buffer source-buffer
+                          (ogent-ui--tool-settings settings)))
          (companion (with-current-buffer source-buffer
                       (ogent-ui--ensure-companion-context)))
          (extracted (ogent-ui--extract-preset-cookies raw-prompt))
@@ -354,7 +360,8 @@ Apply CONTEXT-TRANSFORM before tagging members of GROUP."
          (cookie-presets (cdr extracted))
          (effective-preset (or preset
                                (car cookie-presets)
-                               ogent-ui--selected-preset))
+                               ogent-ui--selected-preset
+                               (plist-get settings :preset)))
          (final-prompt (ogent-ui--apply-prompt-templates
                         clean-prompt
                         (or templates ogent-ui--selected-templates))))
@@ -364,10 +371,18 @@ Apply CONTEXT-TRANSFORM before tagging members of GROUP."
       ;; response skeleton must attach to the user bullet, not to point.
       (when (and org-point (eq companion source-buffer))
         (goto-char org-point))
-      (let* ((context (ogent-context-build-with-source
-                       source-buffer region-start region-end org-point))
+      (let* ((context
+              (let ((ogent-project-codemap-roots
+                     (buffer-local-value 'ogent-project-codemap-roots source-buffer))
+                    (default-directory
+                     (buffer-local-value 'default-directory source-buffer)))
+                (ogent-context-build-with-source
+                 source-buffer region-start region-end org-point)))
              (context (if context-transform
                           (funcall context-transform context)
+                        context))
+             (context (if-let* ((system (plist-get settings :system-prompt)))
+                          (plist-put context :project-system-prompt system)
                         context))
              (context (if group
                           (plist-put (copy-sequence context)
@@ -448,7 +463,7 @@ the empty set with fan-out specific guidance."
   (when ogent-model-registry
     (delete-dups
      (delq nil
-           (mapcar #'ogent-models-resolve-role
+           (mapcar (lambda (role) (ogent-models-resolve-role role t))
                    (ogent-models-known-roles))))))
 
 (defun ogent-fanout--model-set (&optional models)

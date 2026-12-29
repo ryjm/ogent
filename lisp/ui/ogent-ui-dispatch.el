@@ -126,7 +126,8 @@ PROMPT is the completion prompt."
 
 (defun ogent--tools-description ()
   "Return description string for tools infix showing current state."
-  (let* ((all-tools (when (fboundp 'ogent-tools-all)
+  (let* ((selection (ogent-presets-effective-tools))
+         (all-tools (when (fboundp 'ogent-tools-all)
                       (ogent-tools-all)))
          (total (length all-tools))
          (enabled (when (fboundp 'ogent-tools-enabled-list)
@@ -134,13 +135,13 @@ PROMPT is the completion prompt."
          (enabled-count (length enabled)))
     (concat "Tools: "
             (cond
-             ((null ogent-tools-enabled)
+             ((null selection)
               (propertize "[disabled]" 'face 'font-lock-comment-face))
-             ((eq ogent-tools-enabled t)
+             ((eq selection t)
               (if (zerop total)
                   (propertize "[none registered]" 'face 'font-lock-comment-face)
                 (propertize (format "[all %d]" total) 'face 'success)))
-             ((listp ogent-tools-enabled)
+             ((listp selection)
               (propertize (format "[%d of %d]" enabled-count total)
                           'face 'font-lock-keyword-face))
              (t "[?]")))))
@@ -151,10 +152,12 @@ PROMPT is the completion prompt."
 (defun ogent--toggle-tools ()
   "Toggle tools in this buffer and preserve the last enabled selection."
   (interactive)
-  (if ogent-tools-enabled
-      (setq-local ogent--saved-tools ogent-tools-enabled
+  (if-let* ((selection (ogent-presets-effective-tools)))
+      (setq-local ogent--saved-tools selection
                   ogent-tools-enabled nil)
     (setq-local ogent-tools-enabled ogent--saved-tools))
+  (when (local-variable-p 'ogent-project-tools)
+    (setq-local ogent-project-tools ogent-tools-enabled))
   (message "Tools %s for this session"
            (if ogent-tools-enabled "enabled" "disabled")))
 
@@ -172,8 +175,9 @@ PROMPT is the completion prompt."
 (defun ogent--preset-description ()
   "Return description string for preset infix showing current selection."
   (concat "Preset: "
-          (if ogent-ui--selected-preset
-              (propertize ogent-ui--selected-preset 'face 'font-lock-function-name-face)
+          (if-let* ((preset (or ogent-ui--selected-preset
+                                (ogent-presets-effective-preset))))
+              (propertize (format "%s" preset) 'face 'font-lock-function-name-face)
             (propertize "[none]" 'face 'font-lock-comment-face))))
 
 (defun ogent--read-preset (_prompt _initial _history)

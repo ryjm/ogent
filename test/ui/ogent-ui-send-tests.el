@@ -23,6 +23,7 @@
 (require 'ogent-test-helper)
 (require 'ogent-ui)
 (require 'ogent-context)
+(require 'ogent-codemap)
 (require 'ogent-analytics)
 (require 'cl-lib)
 
@@ -79,6 +80,103 @@ BODY is the trimmed text between the headline and the next heading."
   (let ((text (buffer-substring-no-properties (point-min) (point-max))))
     (setq text (replace-regexp-in-string ":latency [0-9.]+s" ":latency X" text))
     (replace-regexp-in-string ":OGENT_FANOUT_GROUP: [^\n]*\n" "" text)))
+
+(ert-deftest ogent-ui-send-uses-source-project-settings-in-companion ()
+  "Send project instructions and keep disabled tools off across buffers."
+  (with-temp-buffer
+    (setq-local ogent-tools-enabled t
+                ogent-project-tools nil
+                ogent-project-preset 'ogent-explain
+                ogent-project-system-prompt "Project instructions")
+    (let ((ogent-model-registry ogent-ui-send-tests--registry)
+          (ogent-ui--selected-preset nil)
+          (ogent-ui--request-table (make-hash-table :test #'equal))
+          (ogent-multi-turn-history nil)
+          (ogent-org-format-responses t)
+          (companion (ogent-companion-get-or-create))
+          sent locked)
+      (unwind-protect
+          (cl-letf (((symbol-function 'ogent-companion-display-buffer) #'ignore)
+                    ((symbol-function 'ogent-tools-all) (lambda () '(global-tool)))
+                    ((symbol-function 'ogent-anthropic-oauth-using-bearer-p)
+                     (lambda () locked))
+                    ((symbol-function 'gptel-request)
+                     (lambda (prompt &rest args)
+                       (setq sent (list prompt (plist-get args :system)
+                                        gptel-tools gptel-use-tools))
+                       (funcall (plist-get args :callback) t nil))))
+            (should-not (ogent-tools-enabled-list))
+            (should (string-search "[disabled]" (ogent--tools-description)))
+            (should (string-search "ogent-explain" (ogent--preset-description)))
+            (with-current-buffer companion (setq-local ogent-project-tools t))
+            (let ((request (ogent-request "Explain" '("test-model-1"))))
+              (should (eq (ogent-ui-request-preset request) 'ogent-explain)))
+            (should (equal (cdr sent)
+                           (list (concat "Project instructions\n\n"
+                                         ogent-org-format-directive) nil nil)))
+            (setq locked t sent nil)
+            (ogent-request "Again" '("test-model-1"))
+            (should (string-prefix-p "Project instructions\n\n" (car sent)))
+            (should (equal (cdr sent) '(nil nil nil)))
+            (setq-local ogent-project-tools '(probe))
+            (ogent--toggle-tools)
+            (should-not (ogent-presets-effective-tools))
+            (ogent--toggle-tools)
+            (should (equal (ogent-presets-effective-tools) '(probe))))
+        (kill-buffer companion)))))
+
+(ert-deftest ogent-ui-send-tools-stay-off-after-project-reload ()
+  "Keep the source buffer's tools toggle off after reloading project settings."
+  (let ((root (ogent-test--provision-store-directory 'presets))
+        (ogent-presets--loaded-projects (make-hash-table :test #'equal)))
+    (with-temp-file (expand-file-name ogent-presets-file-name root)
+      (insert "((ogent-project-tools . t))"))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'ogent-presets-project-root) (lambda () root)))
+        (ogent-presets-load)
+        (should (eq (ogent-presets-effective-tools) t))
+        (ogent--toggle-tools)
+        (ogent-presets-load t)
+        (should (eq ogent-project-tools t))
+        (should-not (ogent-presets-effective-tools))
+        (let ((settings (ogent-presets-effective-settings)))
+          (should (equal (assq 'ogent-tools-enabled (ogent-ui--tool-settings settings))
+                         '(ogent-tools-enabled . nil))))))))
+
+(ert-deftest ogent-ui-send-preserves-codemap-annotations-with-default-roots ()
+  "Keep source annotations when sending @codemap from a subdirectory."
+  (let* ((root (ogent-test--provision-store-directory 'codemap))
+         (src (expand-file-name "src/" root))
+         (ogent-codemap-source-directories '("src"))
+         (ogent-codemap-buffer-name "*ogent-send-codemap-test*")
+         (ogent-codemap--last-file-snapshot nil)
+         (ogent-codemap--file-cache (make-hash-table :test #'equal))
+         (ogent-model-registry ogent-ui-send-tests--registry)
+         (ogent-ui--request-table (make-hash-table :test #'equal))
+         (ogent-ui--request-history nil)
+         (ogent-multi-turn-history nil))
+    (make-directory src)
+    (make-empty-file (expand-file-name "README.md" root))
+    (make-empty-file (expand-file-name "unit.el" src))
+    (unwind-protect
+        (with-temp-buffer
+          (org-mode)
+          (setq-local default-directory src)
+          (insert "* Review\n@codemap\n")
+          ;; Only the default codemap lookup walks up to README.md.
+          (cl-letf (((symbol-function 'project-current) #'ignore)
+                    ((symbol-function 'ogent-presets-project-root) (lambda () src)))
+            (with-current-buffer (ogent-codemap-refresh)
+              (search-forward "src/unit.el")
+              (end-of-line)
+              (insert "\n# Check return values")
+              (setq-local default-directory (concat root "./")))
+            (ogent-test-with-mock-gptel
+              (ogent-request "Review" '("test-model-1"))
+              (should (string-search "# Check return values"
+                                     (plist-get (ogent-test-last-request) :prompt))))))
+      (when-let* ((buffer (get-buffer ogent-codemap-buffer-name)))
+        (kill-buffer buffer)))))
 
 (ert-deftest ogent-ui-send-cancels-handle-returned-after-abort ()
   "Cancel a late transport without reopening the aborted request."

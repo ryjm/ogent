@@ -139,14 +139,13 @@
         (ogent-model-registry '((:id "alpha" :backend gptel-openai)))
         (ogent-model-roles nil))
     (should-not (ogent-models-resolve-designator "@no-such-role"))
-    ;; An OGENT_MODEL property with a typo binds nothing; resolution
-    ;; falls through to the next layer instead of lying.
+    ;; Dispatch must reject the unresolved property even without a session.
     (with-temp-buffer
       (org-mode)
       (insert "* Heading\n:PROPERTIES:\n:OGENT_MODEL: @no-such-role\n:END:\n")
       (goto-char (point-max))
       (let ((gptel-model nil))
-        (should (equal (ogent-models-effective) '("alpha" . default)))))))
+        (should-error (ogent-models-effective) :type 'ogent-selection-error)))))
 
 (ert-deftest ogent-models-registry-omits-stale-models ()
   "Deprecated or superseded models must not ship in the default registry."
@@ -628,6 +627,37 @@ Without it, gptel auto-executes risky tools (the P0 bypass)."
       (should (equal (ogent-models-resolve-role 'edit) "beta")))))
 
 ;;; Effective Model Tests
+
+(ert-deftest ogent-models-effective-rejects-unknown-inherited-pins ()
+  "Reject unavailable model ids and misspelled roles before session lookup."
+  (ogent-models-tests--with-roles nil
+    (dolist (pin '("future-model" "@deeep"))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Parent\n:PROPERTIES:\n:OGENT_MODEL: " pin "\n:END:\n** Child\n")
+        (let ((gptel-model "beta"))
+          (should-error (ogent-models-effective-model) :type 'ogent-selection-error)
+          (should-error (ogent-models-effective nil t) :type 'user-error))))))
+
+(ert-deftest ogent-models-effective-rejects-broken-assignments ()
+  "Reject cycles, dangling aliases and stale ids when selecting a model."
+  (dolist (roles '(((edit . deep) (deep . edit))
+                   ((edit . missing)) ((edit . "retired"))))
+    (ogent-models-tests--with-roles roles
+      (with-temp-buffer
+        (let ((gptel-model "beta"))
+          (should-error (ogent-models-effective 'edit) :type 'ogent-selection-error)
+          (org-mode)
+          (insert "* Task\n:PROPERTIES:\n:OGENT_MODEL: @edit\n:END:\n")
+          (should-error (ogent-models-effective) :type 'ogent-selection-error))))))
+
+(ert-deftest ogent-models-effective-rejects-stale-project-model ()
+  "Reject an unknown project model while keeping an unpinned default."
+  (ogent-models-tests--with-roles nil
+    (with-temp-buffer
+      (should (equal (ogent-models-effective nil t) '("alpha" . default)))
+      (setq-local ogent-project-model "retired")
+      (should-error (ogent-models-effective nil t) :type 'ogent-selection-error))))
 
 (ert-deftest ogent-models-effective-org-property-wins ()
   "An inherited OGENT_MODEL property beats every other layer."

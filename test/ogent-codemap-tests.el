@@ -5,6 +5,31 @@
 (require 'ogent-codemap-task)
 (require 'cl-lib)
 
+(ert-deftest ogent-codemap-renders-only-project-roots ()
+  "Honor project scan directories on initial render and later refreshes."
+  (let* ((root (ogent-test--provision-store-directory 'codemap))
+         (ogent-codemap-source-directories '("global"))
+         (ogent-codemap-buffer-name "*ogent-project-codemap-test*")
+         (ogent-codemap--last-file-snapshot nil)
+         (ogent-codemap--file-cache (make-hash-table :test #'equal)))
+    (dolist (dir '("global" "src" "lib"))
+      (make-directory (expand-file-name dir root))
+      (with-temp-file (expand-file-name (concat dir "/unit.el") root)
+        (insert "(defun ogent-unit () nil)")))
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local default-directory root)
+          (cl-letf (((symbol-function 'ogent-presets-project-root) (lambda () root)))
+            (dolist (dir '("src" "lib"))
+              (setq-local ogent-project-codemap-roots (list dir))
+              (let ((content (ogent-codemap-resolve-handle "codemap")))
+                (should (string-search (concat dir "/unit.el") content))
+                (should-not (string-search "global/unit.el" content))
+                (should (equal (mapcar #'car ogent-codemap--last-file-snapshot)
+                               (list (expand-file-name (concat dir "/unit.el") root))))))))
+      (when-let* ((buffer (get-buffer ogent-codemap-buffer-name)))
+        (kill-buffer buffer)))))
+
 (ert-deftest ogent-codemap-finds-context-file ()
   "The codemap scans known source files."
   (let ((files (ogent-codemap--source-files)))

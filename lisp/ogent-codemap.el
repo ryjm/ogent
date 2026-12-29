@@ -7,6 +7,7 @@
 
 (require 'cl-lib)
 (require 'org)
+(require 'ogent-presets)
 
 ;; Forward declarations for optional project.el integration
 (declare-function project-root "project")
@@ -135,13 +136,20 @@ Each list contains absolute file paths."
           :unchanged (nreverse unchanged))))
 
 (defun ogent-codemap--project-root ()
-  "Return the project root, using project.el when available.
+  "Use the presets root for project-specific scan directories.
 Falls back to locating README.md or the current directory."
-  (or (when-let* (((fboundp 'project-current))
+  (or (and ogent-project-codemap-roots (ogent-presets-project-root))
+      (when-let* (((fboundp 'project-current))
                   (proj (project-current)))
         (project-root proj))
       (locate-dominating-file default-directory "README.md")
       default-directory))
+
+(defun ogent-codemap--normalize-root (dir)
+  "Return an absolute directory name for DIR, resolving existing symlinks."
+  (let ((path (expand-file-name dir)))
+    (file-name-as-directory
+     (if (file-directory-p path) (file-truename path) path))))
 
 (defconst ogent-codemap--definition-rx
   (rx "(def" (or "un" "custom" "macro" "var")
@@ -265,7 +273,7 @@ Returns the relative path to the source file, or nil if not found."
 (defun ogent-codemap--source-files ()
   "Return every supported file under the configured directories."
   (let ((root (ogent-codemap--project-root)))
-    (cl-loop for dir in ogent-codemap-source-directories
+    (cl-loop for dir in (ogent-presets-effective-codemap-roots)
              for abs = (expand-file-name dir root)
              when (file-directory-p abs)
              append (cl-remove-if-not
@@ -441,18 +449,28 @@ standard codemap patterns)."
 (defun ogent-codemap--render-full ()
   "Do a full render of the codemap buffer.
 Erases buffer and rebuilds from scratch, preserving annotations."
-  (let ((buffer (get-buffer-create ogent-codemap-buffer-name)))
+  (let* ((root (ogent-codemap--project-root))
+         (normalized-root (ogent-codemap--normalize-root root))
+         (project-roots ogent-project-codemap-roots)
+         (directories ogent-codemap-source-directories)
+         (files (ogent-codemap--source-files))
+         (buffer (get-buffer-create ogent-codemap-buffer-name)))
     (with-current-buffer buffer
       (let* ((inhibit-read-only t)
              ;; Parse existing sections before erasing
-             (old-sections (when (> (buffer-size) 0)
-                             (ogent-codemap--parse-sections)))
-             (files (ogent-codemap--source-files)))
+             (old-sections
+              (when (and (> (buffer-size) 0)
+                         (equal normalized-root
+                                (ogent-codemap--normalize-root default-directory)))
+                (ogent-codemap--parse-sections))))
+        (setq-local default-directory root)
         (erase-buffer)
+        (org-mode)
+        (setq-local ogent-project-codemap-roots project-roots
+                    ogent-codemap-source-directories directories)
         (insert "* Codemap\n")
         (dolist (file files)
-          (let* ((root (ogent-codemap--project-root))
-                 (relative (file-relative-name file root))
+          (let* ((relative (file-relative-name file root))
                  (old-section (when old-sections
                                 (gethash relative old-sections)))
                  (annotations (when old-section
@@ -476,7 +494,6 @@ Erases buffer and rebuilds from scratch, preserving annotations."
                 ;; Insert annotations
                 (dolist (ann annotations)
                   (insert ann "\n"))))))
-        (org-mode)
         (goto-char (point-min))))
     ;; Update snapshot after full render
     (setq ogent-codemap--last-file-snapshot (ogent-codemap--snapshot-files))
@@ -490,6 +507,12 @@ Returns the codemap buffer, or nil if full render is needed."
     (when (and buffer
                (buffer-live-p buffer)
                (> (buffer-size buffer) 0)
+               ;; Snapshot keys use the original absolute file names.
+               (equal (ogent-codemap--project-root)
+                      (buffer-local-value 'default-directory buffer))
+               (equal (ogent-presets-effective-codemap-roots)
+                      (with-current-buffer buffer
+                        (ogent-presets-effective-codemap-roots)))
                ogent-codemap--last-file-snapshot)
       (let* ((changes (ogent-codemap--detect-changes))
              (added (plist-get changes :added))
@@ -532,9 +555,13 @@ Uses incremental refresh when possible, falls back to full render."
   "Schedule a codemap refresh using an idle timer."
   (when ogent-codemap--refresh-timer
     (cancel-timer ogent-codemap--refresh-timer))
-  (setq ogent-codemap--refresh-timer
-        (run-with-idle-timer ogent-codemap-refresh-delay nil
-                             #'ogent-codemap-refresh)))
+  (let ((source (current-buffer)))
+    (setq ogent-codemap--refresh-timer
+          (run-with-idle-timer
+           ogent-codemap-refresh-delay nil
+           (lambda ()
+             (when (buffer-live-p source)
+               (with-current-buffer source (ogent-codemap-refresh))))))))
 
 (defun ogent-codemap--maybe-refresh-after-save ()
   "Refresh codemap after saving a tracked file when enabled."

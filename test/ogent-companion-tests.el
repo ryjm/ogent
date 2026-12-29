@@ -139,6 +139,29 @@ footprint."
       (when (buffer-live-p first) (kill-buffer first))
       (when (buffer-live-p second) (kill-buffer second)))))
 
+(ert-deftest ogent-companion-restore-rejects-another-projects-history ()
+  "Keep an orphaned transcript private even when a saved name collides."
+  (ogent-test-with-real-store 'companion
+    (let (first second)
+      (unwind-protect
+          (progn
+            (with-temp-buffer
+              (setq-local buffer-file-name (expand-file-name "one/shared.el"))
+              (setq first (ogent-companion-get-or-create))
+              (with-current-buffer first (insert "Private history\n")))
+            (with-temp-buffer
+              (setq-local buffer-file-name (expand-file-name "two/shared.el")
+                          ogent-companion-file (buffer-name first))
+              (ogent-companion--restore-link)
+              (should-not ogent-companion--linked-buffer)
+              (setq second (ogent-companion-get-or-create))
+              (should (string-search "two/" (buffer-name second)))
+              (should (eq (current-buffer) (ogent-companion-source-buffer second)))
+              (with-current-buffer second
+                (should-not (string-search "Private history" (buffer-string))))))
+        (when (buffer-live-p first) (kill-buffer first))
+        (when (buffer-live-p second) (kill-buffer second))))))
+
 (ert-deftest ogent-companion-preserves-transcript-through-save-and-rename ()
   "Keep the same transcript through mode changes, first save and rename."
   (let* ((dir (ogent-test--provision-store-directory 'companion))

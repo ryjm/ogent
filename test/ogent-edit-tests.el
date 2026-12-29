@@ -653,6 +653,7 @@ missing separator and end marker")
             (setq buffer-file-name "/nonexistent/ogent-edit-model.el")
             (emacs-lisp-mode)
             (let ((ogent-default-model "fresh-model")
+                  (ogent-model-roles nil)
                   (ogent-model-registry
                    '((:id "fresh-model"
                           :backend ogent-edit-tests--backend)))
@@ -692,6 +693,7 @@ model the request never reached - and the entry's :capabilities and
             (setq buffer-file-name "/nonexistent/ogent-edit-registry.el")
             (emacs-lisp-mode)
             (let ((ogent-default-model "registry-model")
+                  (ogent-model-roles nil)
                   (ogent-model-registry
                    '((:id "registry-model"
                           :backend ogent-edit-tests--backend

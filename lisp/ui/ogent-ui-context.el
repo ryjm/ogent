@@ -53,6 +53,7 @@ This estimate is separate from the dispatcher's model-specific token budget."
     (define-key map (kbd "p") #'ogent-ui-context-previous-element)
     (define-key map (kbd "d") #'ogent-ui-context-delete-element)
     (define-key map (kbd "a") #'ogent-ui-context-add-element)
+    (define-key map (kbd "r") #'ogent-ui-context-restore-handle)
     (define-key map (kbd "RET") #'ogent-ui-context-preview-element)
     (define-key map (kbd "o") #'ogent-ui-context-visit-element)
     (define-key map (kbd "g") #'ogent-ui-context-refresh)
@@ -529,12 +530,25 @@ CONTEXT is a plist with keys:
           (unless existing
             (setq ogent-ui-context--context
                   (plist-put ogent-ui-context--context :dependencies
-                             (append deps (list (list :handle handle :missing-p (null node) :node node)))))
-            (ogent-context-include-handle handle))
+                             (append deps (list (list :handle handle :missing-p (null node) :node node))))))
           (ogent-ui-context--render-buffer)
           (goto-char (ogent-ui-layout--position
                       'ogent-context-identity (list (list 'dependency handle) 0 (point-min))))
-          (message "Inspecting @%s; add the handle to your source to send it" handle))))))
+          (when (cl-member handle (ogent-context-get-exclusions)
+                           :test #'string-equal-ignore-case)
+            (message "@%s remains excluded.  Press r to restore it" handle)))))))
+
+(defun ogent-ui-context-restore-handle ()
+  "Restore the selected excluded handle for future requests."
+  (interactive)
+  (let* ((element (ogent-ui-context--element-at-point))
+         (handle (and (eq (plist-get element :type) 'dependency)
+                      (plist-get (plist-get element :data) :handle))))
+    (unless (and handle (cl-member handle (ogent-context-get-exclusions)
+                                   :test #'string-equal-ignore-case))
+      (user-error "Select an excluded handle"))
+    (ogent-context-include-handle handle)
+    (message "Restored @%s for future requests" handle)))
 
 ;;;###autoload
 (defun ogent-ui-context-visit-element ()

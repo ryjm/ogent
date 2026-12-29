@@ -62,7 +62,7 @@ When non-nil, sessions can be linked to org-roam nodes."
 
 (defvar-local ogent-persist--id nil
   "Unique identifier for the current session.
-Generated on first save and preserved across loads.")
+Generated on creation or first save and preserved across loads.")
 
 (defvar-local ogent-persist--models nil
   "List of model names used in this session.
@@ -73,6 +73,9 @@ Tracked automatically when requests are made.")
 
 (defvar-local ogent-persist--file-path nil
   "File path of the loaded session, if any.")
+
+(defvar-local ogent-persist--revision nil
+  "Hash of the transcript as last loaded or written to disk.")
 
 (defvar-local ogent-persist--project nil
   "Project root directory for this session.")
@@ -91,6 +94,12 @@ Returns a string in the format: ogent-YYYYMMDD-HHMMSS-RANDOM"
   (format "ogent-%s-%04x"
           (format-time-string "%Y%m%d-%H%M%S")
           (random 65536)))
+
+(defun ogent-session-initialize ()
+  "Give a new conversation a persistent identity before its first save."
+  (unless ogent-persist--id
+    (setq-local ogent-persist--id (ogent-persist--generate-id)
+                ogent-persist--start-time (current-time))))
 
 (defun ogent-persist--extract-metadata ()
   "Extract session metadata from the current buffer.
@@ -158,8 +167,11 @@ The result is an alist mapping upper-case keyword names to values."
 
 (defun ogent-persist--metadata-line-p ()
   "Return non-nil when point is on an ogent-managed metadata line."
-  (let ((case-fold-search t))
-    (looking-at-p "^#\\+\\(?:title:\\|OGENT-SESSION-\\)")))
+  (and (looking-at ogent-persist--keyword-regexp)
+       (member (upcase (match-string-no-properties 1))
+               '("TITLE" "OGENT-SESSION-ID" "OGENT-SESSION-START"
+                 "OGENT-SESSION-MODELS" "OGENT-SESSION-PROJECT"
+                 "OGENT-SESSION-ROAM"))))
 
 (defun ogent-persist--strip-metadata-preamble ()
   "Remove ogent-managed metadata lines from the initial Org preamble.
@@ -237,6 +249,21 @@ puts after them, so saving again does not add another one."
          (base (expand-file-name leaf ogent-session-directory)))
     (if custom-name base (concat (make-temp-name base) ".org"))))
 
+(defun ogent-persist--write-session (file revision)
+  "Write the current transcript to FILE if REVISION still matches.
+Skip the comparison for a new destination with no recorded revision."
+  (ogent-file-call-with-lock
+   file
+   (lambda ()
+     (unless (or (null revision)
+                 (and (file-exists-p file)
+                      (with-temp-buffer
+                        (ogent-persist--insert-file file)
+                        (equal revision (buffer-hash)))))
+       (user-error "Session changed on disk.  Reload or save a copy of %s"
+                   file))
+     (ogent-file-write-atomically file))))
+
 ;;;###autoload
 (defun ogent-session-save (&optional filename)
   "Save the current session buffer to a file.
@@ -250,6 +277,10 @@ Returns the path to the saved file."
   (let* ((path (or filename ogent-persist--file-path))
          (file (if path (expand-file-name path)
                  (ogent-persist--generate-filename)))
+         (revision (and ogent-persist--file-path
+                        (or (equal file ogent-persist--file-path)
+                            (file-equal-p file ogent-persist--file-path))
+                        ogent-persist--revision))
          metadata content)
     (save-restriction
       (widen)
@@ -262,11 +293,13 @@ Returns the path to the saved file."
       (insert (ogent-persist--format-metadata-header metadata))
       (let ((coding-system-for-write 'utf-8-unix))
         (if path
-            (ogent-file-write-atomically file)
+            (ogent-persist--write-session file revision)
           ;; Claim a generated path exclusively, even across Emacs processes.
-          (write-region (point-min) (point-max) file nil 'silent nil 'excl))))
+          (write-region (point-min) (point-max) file nil 'silent nil 'excl)))
+      (setq revision (buffer-hash)))
     (ogent-persist--apply-metadata metadata)
-    (setq-local ogent-persist--file-path file)
+    (setq-local ogent-persist--file-path file
+                ogent-persist--revision revision)
     (when (or (null buffer-file-name) (file-equal-p buffer-file-name file))
       (set-buffer-modified-p nil))
     (message "Session saved to %s" file)
@@ -317,7 +350,8 @@ Keep edits in the active session or open a separate copy from elsewhere."
           (goto-char (point-min))
           (when-let* ((metadata (ogent-persist--parse-metadata-from-buffer)))
             (ogent-persist--apply-metadata metadata))
-          (setq-local ogent-persist--file-path filename)
+          (setq-local ogent-persist--file-path filename
+                      ogent-persist--revision (buffer-hash))
           (set-buffer-modified-p nil)
           (goto-char (point-max)))
         (switch-to-buffer buffer)
@@ -383,10 +417,12 @@ Adds to `ogent-persist--models' if not already present."
     (push model-name ogent-persist--models)))
 
 (defun ogent-persist--maybe-auto-save ()
-  "Auto-save session if configured to do so."
+  "Save a new or modified session on buffer kill when configured."
   (when (and (derived-mode-p 'org-mode)
-             ogent-persist--id
-             ogent-session-auto-save)
+             ogent-session-auto-save
+             (or ogent-persist--id ogent-persist--file-path
+                 (bound-and-true-p ogent-session-buffer-p))
+             (or (null ogent-persist--file-path) (buffer-modified-p)))
     (cond
      ((eq ogent-session-auto-save t)
       (ogent-session-save))

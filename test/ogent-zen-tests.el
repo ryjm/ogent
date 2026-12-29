@@ -631,11 +631,49 @@
                       (plist-get captured :region-end))
                      "target text"))
       (should (string-match-p "Tighten it" (plist-get captured :raw-prompt)))
+      (should (string-search "#+begin_quote\ntarget text\n#+end_quote"
+                             (plist-get captured :raw-prompt)))
       (should (= (plist-get captured :org-point)
                  (save-excursion
                    (goto-char (point-min))
                    (search-forward "Idea")
                    (line-beginning-position)))))))
+
+(ert-deftest ogent-zen-rerun-verifies-selection-and-decodes-instructions ()
+  "Preserve the exact edit or question and refuse a changed selection."
+  (dolist (edit-p '(nil t))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Idea\nBefore ")
+      (let* ((beg (point))
+             (text "selected text")
+             (end (+ beg (length text)))
+             (instruction "First line\nKeep \\n literal")
+             (ogent-ui--request-table (make-hash-table :test #'equal))
+             prompt)
+        (insert text " after.\n** Request: Previous\n:PROPERTIES:\n"
+                ":OGENT_STYLE: zen\n:OGENT_KIND: " (if edit-p "edit" "request")
+                "\n:OGENT_SCOPE_KIND: region\n:OGENT_TARGET_BEGIN: " (number-to-string beg)
+                "\n:OGENT_TARGET_END: " (number-to-string end)
+                "\n:OGENT_TARGET_SHA256: " (secure-hash 'sha256 text)
+                "\n:OGENT_INSTRUCTION: " (ogent-ui--encode-prompt-property instruction)
+                "\n:END:\n*** Response (m)\nAnswer\n")
+        (forward-line -1)
+        (cl-letf (((symbol-function 'ogent-ui--dispatch-request)
+                   (lambda (&rest args) (setq prompt (nth 3 args)))))
+          (ogent-zen-rerun)
+          (should (string-search instruction prompt))
+          (should (string-search "#+begin_quote\nselected text\n#+end_quote" prompt))
+          (should (eq edit-p (string-prefix-p "Rewrite" prompt)))
+          (setq prompt nil)
+          (save-excursion
+            (goto-char beg)
+            (delete-char 1)
+            (insert "X"))
+          (let ((before (buffer-string)))
+            (should-error (ogent-zen-rerun) :type 'user-error)
+            (should-not prompt)
+            (should (equal before (buffer-string)))))))))
 
 (ert-deftest ogent-zen-rerun-protects-live-paused-and-declined-transcripts ()
   "Keep the transcript intact for paused, live and declined reruns."
