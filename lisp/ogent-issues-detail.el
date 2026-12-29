@@ -79,25 +79,21 @@ refresh only re-renders and never touches the window layout."
          (buf (ogent-issues--render-detail issue project-root detail-buf-name)))
     (ogent-issues--display-detail buf)
     ;; Background refresh to get fresh data (comments, full description, etc.)
-    (when (and (boundp 'ogent-issues-detail-auto-refresh)
-               ogent-issues-detail-auto-refresh)
-      (let ((id (plist-get issue :id)))
-        ;; Run br from the correct project directory
-        (let ((default-directory project-root))
-          (ogent-issues-br-get id
-                               (lambda (fresh-issue)
-                                 (when (and (buffer-live-p buf)
-                                            (get-buffer-window buf t)
-                                            fresh-issue
-                                            ;; Only re-render if still viewing same issue
-                                            (with-current-buffer buf
-                                              (equal (plist-get ogent-issues-detail--issue :id)
-                                                     (plist-get fresh-issue :id))))
-                                   ;; Contents only -- re-displaying here is what
-                                   ;; used to split the detail window into an
-                                   ;; unreadable sliver showing the same issue.
-                                   (ogent-issues--render-detail fresh-issue project-root detail-buf-name)))
-                               nil))))))
+    (when (bound-and-true-p ogent-issues-detail-auto-refresh)
+      (let ((id (plist-get issue :id))
+            (default-directory project-root))
+        (ogent-issues-br-get
+         id
+         (lambda (fresh-issue)
+           (when (and (buffer-live-p buf)
+                      (get-buffer-window buf t)
+                      fresh-issue
+                      (with-current-buffer buf
+                        (equal (plist-get ogent-issues-detail--issue :id)
+                               (plist-get fresh-issue :id))))
+             ;; Refresh contents without splitting the detail window again.
+             (ogent-issues--render-detail fresh-issue project-root detail-buf-name)))
+         nil)))))
 
 (defun ogent-issues--render-detail (issue &optional project-root buffer-name)
   "Render ISSUE into the detail buffer and return that buffer.
@@ -167,26 +163,18 @@ window into a duplicate unreadable sliver."
      ((window-live-p existing)
       (select-window existing)
       existing)
-     ((eq action 'below)
-      ;; Split below, like magit-show-commit
-      (let* ((display-buffer-overriding-action
-              '((display-buffer-below-selected)
-                (window-height . 0.4)
-                (preserve-size . (nil . t))))
-             (window (display-buffer buf)))
-        (when window
-          (select-window window))
-        window))
      ((eq action 'other-window)
       (pop-to-buffer buf)
       (selected-window))
      (t
-      ;; Default: side-by-side to the right, reusing a right-hand
-      ;; window when one exists (magit-style two-pane layout).
       (let* ((display-buffer-overriding-action
-              '((display-buffer-in-direction)
-                (direction . right)
-                (window-width . 0.5)))
+              (if (eq action 'below)
+                  '((display-buffer-below-selected)
+                    (window-height . 0.4)
+                    (preserve-size . (nil . t)))
+                '((display-buffer-in-direction)
+                  (direction . right)
+                  (window-width . 0.5))))
              (window (display-buffer buf)))
         (when window
           (select-window window))
@@ -332,7 +320,7 @@ the subtask from anywhere on the line, not just on the ID link."
 (defun ogent-issues--insert-detail-comments (issue)
   "Insert comments section for ISSUE."
   (let ((comments (plist-get issue :comments)))
-    (insert (propertize (format "Comments (%d)" (length (or comments '())))
+    (insert (propertize (format "Comments (%d)" (length comments))
                         'face 'ogent-issues-section-heading))
     (insert "\n")
     (if (and comments (> (length comments) 0))
@@ -439,7 +427,7 @@ the subtask from anywhere on the line, not just on the ID link."
 (defun ogent-issues-detail-close ()
   "Close the issue being viewed."
   (interactive)
-  (when-let ((issue ogent-issues-detail--issue))
+  (when-let* ((issue ogent-issues-detail--issue))
     (let* ((id (plist-get issue :id))
            (reason (read-string (format "Close %s with reason: " id))))
       (when (yes-or-no-p (format "Close issue %s? " id))
@@ -453,7 +441,7 @@ the subtask from anywhere on the line, not just on the ID link."
 (defun ogent-issues-detail-reopen ()
   "Reopen the issue being viewed."
   (interactive)
-  (when-let ((issue ogent-issues-detail--issue))
+  (when-let* ((issue ogent-issues-detail--issue))
     (let ((id (plist-get issue :id)))
       (ogent-issues-br-reopen id
                               (lambda ()
@@ -465,7 +453,7 @@ the subtask from anywhere on the line, not just on the ID link."
 (defun ogent-issues-detail-start ()
   "Start working on the issue being viewed."
   (interactive)
-  (when-let ((issue ogent-issues-detail--issue))
+  (when-let* ((issue ogent-issues-detail--issue))
     (let ((id (plist-get issue :id)))
       (ogent-issues-br-start id
                              (lambda ()
@@ -477,7 +465,7 @@ the subtask from anywhere on the line, not just on the ID link."
 (defun ogent-issues-detail-comment ()
   "Add a comment to the issue being viewed."
   (interactive)
-  (when-let ((issue ogent-issues-detail--issue))
+  (when-let* ((issue ogent-issues-detail--issue))
     (let* ((id (plist-get issue :id))
            (text (read-string (format "Comment on %s: " id))))
       (when (string-empty-p text)
@@ -492,7 +480,7 @@ the subtask from anywhere on the line, not just on the ID link."
 (defun ogent-issues-detail-follow-link ()
   "Follow the issue link at point."
   (interactive)
-  (if-let ((id (get-text-property (point) 'ogent-issue-id)))
+  (if-let* ((id (get-text-property (point) 'ogent-issue-id)))
       ;; Capture this buffer's context now; the async callback may fire
       ;; with a different current buffer/default-directory.
       (let ((buf (current-buffer))

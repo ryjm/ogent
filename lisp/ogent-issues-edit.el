@@ -131,7 +131,7 @@ the chrome properties, and is tagged so field bounds can be recovered."
 
 (defun ogent-issues-edit--field-bounds (field)
   "Return (START . END) of FIELD's editable region, or nil."
-  (when-let ((start (ogent-issues-edit--field-start field)))
+  (when-let* ((start (ogent-issues-edit--field-start field)))
     (cons start
           (if (get-text-property start 'ogent-edit-chrome)
               start                     ; empty field
@@ -234,8 +234,8 @@ Constant width keeps undo positions stable across pill re-renders."
 
 (defun ogent-issues-edit--pill-bounds (field)
   "Return (START . END) of pill FIELD's rendered span."
-  (when-let ((start (text-property-any (point-min) (point-max)
-                                       'ogent-edit-pill field)))
+  (when-let* ((start (text-property-any (point-min) (point-max)
+                                        'ogent-edit-pill field)))
     (cons start (or (next-single-property-change start 'ogent-edit-pill)
                     (point-max)))))
 
@@ -331,17 +331,18 @@ it selects the Nth choice (1-based)."
 (defconst ogent-issues-edit--meta-label-width 11
   "Column width of labels in the metadata block.")
 
+(defun ogent-issues-edit--original-text (field spec)
+  "Return the original text for FIELD according to SPEC."
+  (let ((raw (plist-get ogent-issues-edit--original (plist-get spec :source))))
+    (cond ((eq field 'labels) (string-join raw ", "))
+          ((plist-get spec :line) (ogent-issues-edit--norm-line raw))
+          (t (ogent-issues-edit--norm-block raw)))))
+
 (defun ogent-issues-edit--insert-text-field (field)
   "Insert label chrome and the editable region for text FIELD."
   (let* ((spec (alist-get field ogent-issues-edit--text-fields))
          (label (plist-get spec :label))
-         (source (plist-get spec :source))
-         (raw (plist-get ogent-issues-edit--original source))
-         (value (cond ((eq field 'labels)
-                       (string-join (plist-get ogent-issues-edit--original :labels) ", "))
-                      ((plist-get spec :line)
-                       (ogent-issues-edit--norm-line raw))
-                      (t (ogent-issues-edit--norm-block raw)))))
+         (value (ogent-issues-edit--original-text field spec)))
     (if (plist-get spec :block)
         (ogent-issues-edit--chrome (concat label "\n")
                                    'face 'ogent-issues-edit-label)
@@ -446,7 +447,7 @@ it selects the Nth choice (1-based)."
                (ogent-issues-edit--norm-line (plist-get orig :title))
                (plist-get cur :title))
       (dolist (pill '(priority type status))
-        (when-let ((new (plist-get cur (intern (format ":%s" pill)))))
+        (when-let* ((new (plist-get cur (intern (format ":%s" pill)))))
           (push-if pill (symbol-name pill)
                    (ogent-issues-edit--pill-original pill) new)))
       (push-if 'assignee "assignee"
@@ -541,7 +542,7 @@ CHANGES is the change list from `ogent-issues-edit--changes'."
                    (car points))))
     (when next
       (goto-char next)
-      (when-let ((pill (ogent-issues-edit--pill-at-point)))
+      (when-let* ((pill (ogent-issues-edit--pill-at-point)))
         (message "%s: RET/SPC to cycle, = to choose" (capitalize (symbol-name pill)))))))
 
 (defun ogent-issues-edit-prev-field ()
@@ -566,7 +567,7 @@ CHANGES is the change list from `ogent-issues-edit--changes'."
 (defun ogent-issues-edit-revert-field ()
   "Restore the field or pill at point to its original value."
   (interactive)
-  (if-let ((pill (ogent-issues-edit--pill-at-point)))
+  (if-let* ((pill (ogent-issues-edit--pill-at-point)))
       (progn
         (ogent-issues-edit--pill-set pill (ogent-issues-edit--pill-original pill))
         (message "Reverted %s" pill))
@@ -574,13 +575,7 @@ CHANGES is the change list from `ogent-issues-edit--changes'."
       (unless field (user-error "No field at point"))
       (pcase-let ((`(,start . ,end) (ogent-issues-edit--field-bounds field)))
         (let* ((spec (alist-get field ogent-issues-edit--text-fields))
-               (raw (plist-get ogent-issues-edit--original (plist-get spec :source)))
-               (value (cond ((eq field 'labels)
-                             (string-join (plist-get ogent-issues-edit--original :labels)
-                                          ", "))
-                            ((plist-get spec :line)
-                             (ogent-issues-edit--norm-line raw))
-                            (t (ogent-issues-edit--norm-block raw)))))
+               (value (ogent-issues-edit--original-text field spec)))
           (goto-char start)
           (delete-region start end)
           (insert value)

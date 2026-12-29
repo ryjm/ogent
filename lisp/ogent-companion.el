@@ -134,7 +134,7 @@ The buffer is created but not displayed.  Returns the companion buffer."
 Reuses existing companion if linked, otherwise creates a new one.
 Returns the companion buffer."
   (or (ogent-companion--get-linked-buffer source-buffer)
-      (when-let ((companion (ogent-companion--find-live source-buffer)))
+      (when-let* ((companion (ogent-companion--find-live source-buffer)))
         (ogent-companion--link-buffers source-buffer companion)
         companion)
       (ogent-companion--create-companion source-buffer)))
@@ -157,10 +157,9 @@ If BUFFER is a companion Org buffer, return its linked source buffer.
 If BUFFER is not a companion, return BUFFER itself.
 BUFFER defaults to the current buffer."
   (let ((buf (or buffer (current-buffer))))
-    (if (and (ogent-companion--org-buffer-p buf)
+    (or (and (ogent-companion--org-buffer-p buf)
              (ogent-companion--get-linked-buffer buf))
-        (ogent-companion--get-linked-buffer buf)
-      buf)))
+        buf)))
 
 ;;;###autoload
 (defun ogent-companion-display (&optional buffer)
@@ -200,7 +199,7 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
 
 (defun ogent-companion--get-source-identifier (buffer)
   "Return the persistent source identifier for BUFFER."
-  (when-let ((file (buffer-file-name buffer)))
+  (when-let* ((file (buffer-file-name buffer)))
     (file-truename file)))
 
 (defun ogent-companion--read-link-registry ()
@@ -217,7 +216,7 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
 
 (defun ogent-companion--write-link-registry (registry)
   "Write REGISTRY to `ogent-companion-link-registry-file'."
-  (when-let ((dir (file-name-directory ogent-companion-link-registry-file)))
+  (when-let* ((dir (file-name-directory ogent-companion-link-registry-file)))
     (make-directory dir t))
   (with-temp-file ogent-companion-link-registry-file
     (insert ";; ogent companion links\n")
@@ -236,7 +235,7 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
 
 (defun ogent-companion--lookup-persistent-link (source-buffer)
   "Return the persisted companion identifier for SOURCE-BUFFER."
-  (when-let ((source-id (ogent-companion--get-source-identifier source-buffer)))
+  (when-let* ((source-id (ogent-companion--get-source-identifier source-buffer)))
     (let ((registry (ogent-companion--read-link-registry)))
       (or (cdr (assoc source-id registry))
           (when-let* ((old (expand-file-name (buffer-file-name source-buffer)))
@@ -248,7 +247,7 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
 
 (defun ogent-companion--delete-persistent-link (source-buffer)
   "Remove SOURCE-BUFFER from the persistent companion link registry."
-  (when-let ((source-id (ogent-companion--get-source-identifier source-buffer)))
+  (when-let* ((source-id (ogent-companion--get-source-identifier source-buffer)))
     (let ((registry (assoc-delete-all
                      source-id
                      (copy-sequence (ogent-companion--read-link-registry)))))
@@ -258,17 +257,12 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
   "Find or create a companion buffer from IDENTIFIER.
 If IDENTIFIER is a file path, open the file.
 If IDENTIFIER is a buffer name, get or create that buffer."
-  (cond
-   ;; File path - open it
-   ((and (stringp identifier)
-         (file-name-absolute-p identifier)
-         (file-exists-p identifier))
-    (find-file-noselect identifier))
-   ;; Buffer name - get or create it
-   ((and (stringp identifier)
-         (string-prefix-p "*ogent:" identifier))
-    (get-buffer-create identifier))
-   (t nil)))
+  (when (stringp identifier)
+    (cond
+     ((and (file-name-absolute-p identifier) (file-exists-p identifier))
+      (find-file-noselect identifier))
+     ((string-prefix-p "*ogent:" identifier)
+      (get-buffer-create identifier)))))
 
 (defun ogent-companion--save-link (source-buffer companion-buffer)
   "Save the link from SOURCE-BUFFER to COMPANION-BUFFER persistently.
@@ -277,10 +271,10 @@ Saves either the companion's file path or buffer name."
   (when (and ogent-companion-persist-links
              (buffer-file-name source-buffer))
     (with-current-buffer source-buffer
-      (let ((identifier (ogent-companion--get-companion-identifier companion-buffer)))
-        (when identifier
-          (setq-local ogent-companion-file identifier)
-          (ogent-companion--save-persistent-link source-buffer companion-buffer))))))
+      (when-let* ((identifier (ogent-companion--get-companion-identifier
+                               companion-buffer)))
+        (setq-local ogent-companion-file identifier)
+        (ogent-companion--save-persistent-link source-buffer companion-buffer)))))
 
 (defun ogent-companion--restorable-p (companion source)
   "Return non-nil if COMPANION can safely be restored for SOURCE."
@@ -417,7 +411,7 @@ When called interactively, prompts for the new companion Org buffer."
     (if (and new-companion (buffer-live-p new-companion))
         (progn
           ;; Clear old link if exists
-          (when-let ((old-companion (ogent-companion--get-linked-buffer buf)))
+          (when-let* ((old-companion (ogent-companion--get-linked-buffer buf)))
             (with-current-buffer old-companion
               (setq-local ogent-companion--linked-buffer nil
                           ogent-companion--source-id nil)))
