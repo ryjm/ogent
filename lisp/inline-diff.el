@@ -106,6 +106,9 @@ Each record is a plist with:
   "Original text snapshots for reversible inline diffs.
 Each entry is a plist with :beg marker, :end marker, and :old-text.")
 
+(defvar-local inline-diff--preview-tick nil
+  "Character modification tick after the last preview replacement.")
+
 (defvar-local inline-diff--apply-function nil
   "Function to apply a deferred preview before clearing its overlays.")
 
@@ -120,12 +123,15 @@ Each entry is a plist with :beg marker, :end marker, and :old-text.")
         (set-marker beg nil))
       (when (markerp end)
         (set-marker end nil))))
-  (setq inline-diff--snapshots nil))
+  (setq inline-diff--snapshots nil
+        inline-diff--preview-tick nil))
 
 (defun inline-diff--record-snapshot (beg end old-text)
   "Remember that [BEG, END) replaced OLD-TEXT."
+  (setq inline-diff--preview-tick (buffer-chars-modified-tick))
   (push (list :beg (copy-marker beg)
               :end (copy-marker end t)
+              :new-text (buffer-substring-no-properties beg end)
               :old-text old-text)
         inline-diff--snapshots))
 
@@ -133,6 +139,18 @@ Each entry is a plist with :beg marker, :end marker, and :old-text.")
   "Restore every pending inline-diff snapshot.
 Snapshots are restored from bottom to top so earlier replacements do
 not invalidate later marker positions."
+  (dolist (snapshot inline-diff--snapshots)
+    (let ((beg (plist-get snapshot :beg))
+          (end (plist-get snapshot :end))
+          (new-text (plist-get snapshot :new-text)))
+      (when (or (not (markerp beg))
+                (not (markerp end))
+                (not (marker-position beg))
+                (not (marker-position end))
+                (not (equal (buffer-substring-no-properties
+                             (marker-position beg) (marker-position end))
+                            new-text)))
+        (user-error "Buffer changed since preview; refusing to overwrite edits"))))
   (dolist (snapshot (sort (copy-sequence inline-diff--snapshots)
                           (lambda (a b)
                             (> (marker-position (plist-get a :beg))
@@ -328,12 +346,16 @@ The text is shown but not actually in the buffer."
                     inline-diff--change-list))
             (setq pos next)))))))
 
+(defun inline-diff-check-available (&optional append)
+  "Require a free buffer unless APPEND continues a snapshot batch."
+  (when (or inline-diff--apply-function (and inline-diff--snapshots (not append)))
+    (user-error "Resolve the current inline diff first")))
+
 (defun inline-diff-preview (replacements apply-function)
   "Show REPLACEMENTS without changing buffer text until APPLY-FUNCTION is called.
 Supply (BEG END TEXT) triples in ascending order.  Signal an error from
 APPLY-FUNCTION to keep the preview available for rejection."
-  (when (or inline-diff--apply-function inline-diff--snapshots)
-    (user-error "Resolve the current inline diff first"))
+  (inline-diff-check-available)
   (condition-case err
       (progn
         (dolist (replacement replacements)
@@ -350,9 +372,8 @@ APPLY-FUNCTION to keep the preview available for rejection."
   "Show word-level diff between OLD-TEXT and buffer text in [BEG, END).
 Creates overlays to highlight additions, removals, and changes.
 The buffer text is treated as the new/current version.
-Unless APPEND is non-nil, clear existing inline diffs first."
-  (unless append
-    (inline-diff-clear))
+Use APPEND to continue the current batch of replacements."
+  (inline-diff-check-available append)
   (inline-diff--record-snapshot beg end old-text)
   (let* ((new-text (buffer-substring-no-properties beg end))
          (old-tokens (inline-diff--tokenize old-text))

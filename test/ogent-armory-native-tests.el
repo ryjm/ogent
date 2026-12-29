@@ -772,6 +772,40 @@ returning such a list.  Captures land in
                      :root dir :conversation-id "cap-conv"))
                    '("Hi.")))))
 
+(ert-deftest ogent-armory-native-start-failure-retires-run ()
+  "Mark the conversation failed after a startup write or request error."
+  (dolist (failure '(ogent-armory-conversation-append-event ogent-gptel-request))
+    (ogent-armory-native-test-with-temp-dir dir
+      (let* ((ogent-armory-native--runs (make-hash-table :test #'equal))
+             (ogent-armory-runner-ensure-beads-redirect nil)
+             (plan (ogent-armory-native-test--plan :root dir))
+             (id (plist-get plan :conversation-id)))
+        (cl-letf (((symbol-function failure)
+                   (lambda (&rest _) (error "Startup failed"))))
+          (if (eq failure 'ogent-gptel-request)
+              (should (plist-get (ogent-armory-native-start plan) :finished))
+            (should-error (ogent-armory-native-start plan))))
+        (should (zerop (hash-table-count ogent-armory-native--runs)))
+        (should (equal (plist-get (ogent-armory-conversation-read dir id) :status)
+                       "failed"))))))
+
+(ert-deftest ogent-armory-native-finalize-failure-retires-run ()
+  "Release the run and persist failure when the final turn cannot be saved."
+  (ogent-armory-native-test-with-temp-dir dir
+    (let* ((ogent-armory-native--runs (make-hash-table :test #'equal))
+           (ogent-armory-runner-ensure-beads-redirect nil)
+           (plan (ogent-armory-native-test--plan :root dir))
+           (id (plist-get plan :conversation-id))
+           (state (cl-letf (((symbol-function 'ogent-gptel-request) #'ignore))
+                    (ogent-armory-native-start plan))))
+      (should (ogent-armory-native-running-p dir id))
+      (cl-letf (((symbol-function 'ogent-armory-conversation-append-turn)
+                 (lambda (&rest _) (error "Turn write failed"))))
+        (should-error (ogent-armory-native--finalize state 0 nil)))
+      (should (zerop (hash-table-count ogent-armory-native--runs)))
+      (should (equal (plist-get (ogent-armory-conversation-read dir id) :status)
+                     "failed")))))
+
 (provide 'ogent-armory-native-tests)
 
 ;;; ogent-armory-native-tests.el ends here

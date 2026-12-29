@@ -269,29 +269,47 @@ alone."
         (unless (buffer-modified-p)
           (revert-buffer :ignore-auto :noconfirm :preserve-modes))))))
 
+(defun ogent-armory-native--release-run (state)
+  "Remove STATE from the registry without disturbing a successor."
+  (let ((file (plist-get (plist-get state :plan) :conversation-file)))
+    (when (eq state (gethash file ogent-armory-native--runs))
+      (remhash file ogent-armory-native--runs)))
+  (ogent-armory-native--stream-release state))
+
+(defun ogent-armory-native--mark-failed (plan)
+  "Record failure for PLAN even when its transcript could not be saved."
+  (condition-case err
+      (ogent-armory-conversation-update-properties
+       (plist-get plan :root) (plist-get plan :conversation-id)
+       `(("OGENT_STATUS" . "failed")
+         ("OGENT_COMPLETED_AT" . ,(ogent-armory-runner--iso-now))
+         ("OGENT_EXIT_CODE" . 1)))
+    (error
+     (message "Cannot record native run failure: %s" (error-message-string err)))))
+
 (defun ogent-armory-native--finalize (state exit-status error-text)
   "Finalize STATE's conversation with EXIT-STATUS and ERROR-TEXT.
-Reuse the runner's sentinel finalize path so turns, status, and the
-conversation index behave exactly like a CLI-backed run.  Return the
-conversation file, or nil if deleted or STATE already finished."
+Return the conversation file, or nil if deleted or STATE already finished."
   (unless (plist-get state :finished)
     (plist-put state :finished t)
-    (let ((file (plist-get (plist-get state :plan) :conversation-file)))
-      (when (eq state (gethash file ogent-armory-native--runs))
-        (remhash file ogent-armory-native--runs)))
-    (ogent-armory-native--stream-release state)
-    (let* ((plan (plist-get state :plan))
-           (output (ogent-armory-native--output state)))
-      (plist-put plan :duration
-                 (format "%.2fs"
-                         (- (float-time) (plist-get state :started-at))))
-      (let ((file (ogent-armory-native--finalize-write
-                   plan output error-text exit-status)))
-        (ogent-armory-runner--capture-actions plan output exit-status)
-        (ogent-armory-native--finalize-refresh file)
-        (plist-put state :conversation-file file)
-        (message "Armory agent finished: %s (native gptel)" file)
-        file))))
+    (let ((plan (plist-get state :plan)))
+      (unwind-protect
+          (let ((output (ogent-armory-native--output state)))
+            (plist-put plan :duration
+                       (format "%.2fs" (- (float-time) (plist-get state :started-at))))
+            (let ((file
+                   (condition-case err
+                       (ogent-armory-native--finalize-write
+                        plan output error-text exit-status)
+                     ((error quit)
+                      (ogent-armory-native--mark-failed plan)
+                      (signal (car err) (cdr err))))))
+              (ogent-armory-runner--capture-actions plan output exit-status)
+              (ogent-armory-native--finalize-refresh file)
+              (plist-put state :conversation-file file)
+              (message "Armory agent finished: %s (native gptel)" file)
+              file))
+        (ogent-armory-native--release-run state)))))
 
 (defun ogent-armory-native--record-completion (state response)
   "Record RESPONSE for STATE in the analytics eval loop.
@@ -380,7 +398,10 @@ Bind the resolved backend, model, and ogent's enabled tools around
   (condition-case err
       (ogent-armory-native--send state)
     (error
-     (ogent-armory-native--fail state (error-message-string err)))))
+     ;; A synchronous callback may already have failed during persistence.
+     (if (plist-get state :finished)
+         (signal (car err) (cdr err))
+       (ogent-armory-native--fail state (error-message-string err))))))
 
 (defun ogent-armory-native--tool-state (state)
   "Return the tool delivery state for native run STATE."
@@ -478,12 +499,31 @@ callers never block on the model."
                      :started-at (float-time))))
     (when ogent-armory-runner-ensure-beads-redirect
       (ogent-issues-br-ensure-worktree-redirect (plist-get plan :workspace)))
-    (plist-put plan :conversation-file
-               (ogent-armory-runner--create-conversation
-                plan (ogent-armory-runner--iso-now)))
-    (puthash (plist-get plan :conversation-file) state ogent-armory-native--runs)
-    (ogent-armory-native--send-guarded state)
-    state))
+    (let ((started (ogent-armory-runner--iso-now))
+          (file nil))
+      (condition-case err
+          (progn
+            (setq file (ogent-armory-runner--create-conversation plan started))
+            (plist-put plan :conversation-file file)
+            (puthash file state ogent-armory-native--runs)
+            (ogent-armory-native--send-guarded state)
+            state)
+        ((error quit)
+         ;; The runner reserves a turn only after rejecting live overlaps.
+         (unless (plist-get state :finished)
+           (plist-put state :finished t)
+           (unwind-protect
+               (when (or file
+                         (and (plist-get plan :turn-number)
+                              (ignore-errors
+                                (let ((record (ogent-armory-conversation-read
+                                               (plist-get plan :root)
+                                               (plist-get plan :conversation-id))))
+                                  (and (equal (plist-get record :started) started)
+                                       (equal (plist-get record :status) "running"))))))
+                 (ogent-armory-native--mark-failed plan))
+             (ogent-armory-native--release-run state)))
+         (signal (car err) (cdr err)))))))
 
 (provide 'ogent-armory-native)
 

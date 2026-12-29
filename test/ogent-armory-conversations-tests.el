@@ -278,6 +278,40 @@
         (should (string-match-p "Looks coherent"
                                 (plist-get (cadr turns) :content)))))))
 
+(ert-deftest ogent-armory-conversation-serializes-index-writers ()
+  "Lock each standalone update and share the lock during run startup."
+  (ogent-armory-conversations-test-with-temp-dir dir
+    (let* ((id "locked")
+           (index (ogent-armory-conversation-create
+                   dir (list :id id :agent "editor" :title "Draft")))
+           (lock (concat (file-truename index) ".lock"))
+           (write (symbol-function 'ogent-armory-conversations--write-atomically))
+           (writes 0))
+      (cl-letf (((symbol-function 'ogent-armory-conversations--write-atomically)
+                 (lambda (&rest args)
+                   (should (file-directory-p lock))
+                   (cl-incf writes)
+                   (apply write args))))
+        (cl-labels ((record-turn (turn)
+                      (ogent-armory-conversation-append-turn
+                       dir id "user" "Hello" :turn turn)
+                      (ogent-armory-conversation-append-event dir id "started")
+                      (ogent-armory-conversation-update-properties
+                       dir id '(("OGENT_STATUS" . "running")))))
+          (record-turn nil)
+          (should-not (file-exists-p lock))
+          (ogent-armory-conversations--start-run dir id #'record-turn)))
+      (should (= writes 8))
+      (should-not (file-exists-p lock))
+      (should (equal (mapcar (lambda (turn) (plist-get turn :turn))
+                             (ogent-armory-conversation-read-turns dir id))
+                     '(1 2)))
+      (should (equal (mapcar (lambda (event) (plist-get event :seq))
+                             (ogent-armory-conversation-read-events dir id))
+                     '(1 2)))
+      (should (equal (plist-get (ogent-armory-conversation-read dir id) :status)
+                     "running")))))
+
 (provide 'ogent-armory-conversations-tests)
 
 ;;; ogent-armory-conversations-tests.el ends here

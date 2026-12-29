@@ -27,7 +27,7 @@
 
 ;; Optional: inline-diff for word-level change highlighting
 (declare-function inline-diff-mode "inline-diff" (&optional arg))
-(declare-function inline-diff-clear "inline-diff" (&optional keep-snapshots))
+(declare-function inline-diff-check-available "inline-diff" (&optional append))
 (declare-function inline-diff-words-region "inline-diff" (beg end old-text &optional append))
 (defvar inline-diff-accept-hook)
 (defvar inline-diff-reject-hook)
@@ -655,6 +655,14 @@ Signals error if no overlay found."
       (?e (ogent-edit-overlay-ediff ov))
       (?m (ogent-edit-overlay-merge ov)))))
 
+(defun ogent-edit--check-overlay-source (ov)
+  "Require OV to cover the original source text in the current buffer."
+  (unless (and (eq (overlay-buffer ov) (current-buffer))
+               (equal (ogent-edit-old-text (overlay-get ov 'ogent-edit))
+                      (buffer-substring-no-properties
+                       (overlay-start ov) (overlay-end ov))))
+    (user-error "Source changed since preview; refusing to overwrite edits")))
+
 (defun ogent-edit-overlay-accept (&optional ov)
   "Accept the edit in overlay OV, replacing original with new text."
   (interactive)
@@ -663,6 +671,7 @@ Signals error if no overlay found."
          (new-text (overlay-get ov 'ogent-new-text))
          (start (overlay-start ov))
          (end (overlay-end ov)))
+    (ogent-edit--check-overlay-source ov)
     ;; Remove overlay first
     (ogent-edit--overlay-cleanup ov)
     ;; Replace text
@@ -726,6 +735,7 @@ Signals error if no overlay found."
          (new-text (overlay-get ov 'ogent-new-text))
          (start (overlay-start ov))
          (end (overlay-end ov)))
+    (ogent-edit--check-overlay-source ov)
     ;; Remove overlay
     (ogent-edit--overlay-cleanup ov)
     (ogent-edit--insert-conflict (overlay-get ov 'ogent-edit) start end new-text)
@@ -838,8 +848,7 @@ Returns list of successfully applied edits."
   "Display EDIT using inline-diff word-level highlighting.
 Replaces old text with new text, records a restore snapshot, and
 shows word-level diff overlays.  Requires inline-diff.el to be
-installed.  Unless APPEND is non-nil, clear existing inline diffs
-first."
+installed.  Use APPEND to continue the current batch."
   (unless (ogent-edit-inline-diff-available-p)
     (user-error "Inline-diff not available; install inline-diff.el or use different display method"))
   (unless (eq (ogent-edit-status edit) 'pending)
@@ -851,8 +860,7 @@ first."
       (user-error "Source buffer for edit %s is no longer available"
                   (ogent-edit-id edit)))
     (with-current-buffer buf
-      (unless append
-        (inline-diff-clear))
+      (inline-diff-check-available append)
       (ogent-edit--re-anchor edit)
       (let* ((start (ogent-edit-start-pos edit))
              (end (ogent-edit-end-pos edit))
@@ -887,10 +895,10 @@ Returns list of successfully applied edits."
                          (> (ogent-edit-start-pos a)
                             (ogent-edit-start-pos b)))))
          (applied nil))
-    (let ((buf (and sorted (ogent-edit-source-buffer (car sorted)))))
+    (dolist (buf (delete-dups (mapcar #'ogent-edit-source-buffer sorted)))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (inline-diff-clear))))
+          (inline-diff-check-available))))
     (dolist (edit sorted)
       (condition-case err
           (progn
