@@ -22,7 +22,7 @@
            (insert ,text)
            ,@body)
        (kill-buffer source)
-       (when-let ((store (find-buffer-visiting ogent-workbench-file)))
+       (when-let* ((store (find-buffer-visiting ogent-workbench-file)))
          (kill-buffer store)))))
 
 (ert-deftest ogent-workbench-retry-produces-reviewable-revision ()
@@ -141,6 +141,34 @@
       (should (equal "Make this clearer.\nWhy?"
 		     (plist-get (car ogent-workbench--records) :note))))))
 
+(ert-deftest ogent-workbench-round-trips-unicode-anchor-context ()
+  "Recover non-ASCII surroundings from disk after dropping the cache."
+  (ogent-workbench-tests--with-source "Café — target — déjà vu\n"
+    (ogent-workbench--add 8 14 "Improve." 'comment)
+    (kill-buffer (ogent-workbench--store))
+    (setq-local ogent-workbench--records nil)
+    (let ((record (car (ogent-workbench--load))))
+      (should (equal (plist-get record :before) "Café — "))
+      (should (equal (plist-get record :after) " — déjà vu\n"))
+      (should (equal (ogent-workbench--anchor record) '(8 . 14))))))
+
+(ert-deftest ogent-workbench-reloads-identical-passages-at-stored-position ()
+  "Keep the second of two passages with identical surrounding text."
+  (let ((passage (concat (make-string 32 ?a) "same" (make-string 32 ?b))))
+    (ogent-workbench-tests--with-source (concat passage passage)
+      (ogent-workbench--add 101 105 "Improve." 'comment)
+      (setq-local ogent-workbench--records nil)
+      (let ((record (car (ogent-workbench--load))))
+        (should (equal (ogent-workbench--anchor record) '(101 . 105)))))))
+
+(ert-deftest ogent-workbench-stale-insertion-never-searches-empty-text ()
+  "Reject an unlocatable insertion without searching for an empty string."
+  (ogent-workbench-tests--with-source "changed"
+    (let ((record '(:begin 2 :end 2 :text "" :before "x" :after "y")))
+      (cl-letf (((symbol-function 'ogent-edit--search-matches)
+                 (lambda (text) (should-not (string-empty-p text)) nil)))
+        (should-error (ogent-workbench--anchor record) :type 'user-error)))))
+
 (ert-deftest ogent-workbench-anchors-follow-insertions-but-reject-changes ()
   "Inserting elsewhere retains anchors; changing the target blocks revision."
   (ogent-workbench-tests--with-source "First.\nSecond.\n"
@@ -196,6 +224,101 @@
       (should (equal "kept" (plist-get second :status)))
       (should-error (ogent-workbench--add 1 5 "Change again." 'comment)
 		    :type 'user-error))))
+
+(ert-deftest ogent-workbench-keep-requires-source-save ()
+  "Reopen discarded feedback and promote only a saved acceptance."
+  (dolist (save '(nil t))
+    (ogent-workbench-tests--with-source "Original.\n"
+      (set-visited-file-name (expand-file-name "draft.txt" dir))
+      (save-buffer)
+      (let* ((record (ogent-workbench--add 1 10 "Improve." 'comment))
+             (edit (make-ogent-edit :id "review" :source-buffer source
+                                    :start-pos 1 :end-pos 10 :old-text "Original."
+                                    :new-text "Improved." :status 'pending)))
+        (plist-put record :status "proposed")
+        (ogent-workbench--write record)
+        (puthash "review" record ogent-workbench--edits)
+        (ogent-edit-diff--apply-edit edit)
+        (should (equal (buffer-string) "Improved.\n"))
+        (fundamental-mode)
+        (should (memq record ogent-workbench--records))
+        (if save (save-buffer) (revert-buffer t t t))
+        (kill-buffer (find-buffer-visiting ogent-workbench-file))
+        (setq-local ogent-workbench--records nil)
+        (ogent-workbench--load)
+        (let ((fresh (car ogent-workbench--records)))
+          (should (equal (plist-get fresh :status) (if save "kept" "open")))
+          (should (equal (plist-get fresh :text) (if save "Improved." "Original.")))
+          (should (equal (buffer-string) (concat (plist-get fresh :text) "\n"))))))))
+
+(ert-deftest ogent-workbench-deletion-survives-nearby-edits-unless-restored ()
+  "Preserve a deletion across nearby changes and reopen restored text."
+  (dolist (restore '(nil t))
+    (ogent-workbench-tests--with-source "left OLD right\n"
+      (set-visited-file-name (expand-file-name "draft.txt" dir))
+      (save-buffer)
+      (let* ((record (ogent-workbench--add 6 9 "Remove." 'comment))
+             (edit (make-ogent-edit :id "delete" :source-buffer source
+                                    :start-pos 6 :end-pos 9 :old-text "OLD"
+                                    :new-text "" :status 'pending)))
+        (puthash "delete" record ogent-workbench--edits)
+        (ogent-edit-diff--apply-edit edit)
+        (goto-char 6)
+        (when restore (insert "OLD"))
+        (goto-char (point-min))
+        (insert "new ")
+        (save-buffer)
+        (setq-local ogent-workbench--records nil)
+        (let ((fresh (car (ogent-workbench--load))))
+          (should (equal (plist-get fresh :status) (if restore "open" "kept")))
+          (should (equal (plist-get fresh :text) (if restore "OLD" "")))
+          (unless restore
+            (should (equal (plist-get fresh :before) "new left "))
+            (should (equal (ogent-workbench--anchor fresh) '(10 . 10)))))))))
+
+(ert-deftest ogent-workbench-invalid-resolution-retains-original-feedback ()
+  "Skip capture when markers are detached and the replacement is out of bounds."
+  (ogent-workbench-tests--with-source "Old"
+    (let* ((record (ogent-workbench--add 1 4 "Improve." 'comment))
+           (edit (make-ogent-edit :id "lost" :source-buffer source
+                                  :source-marker (make-marker) :start-pos 99
+                                  :new-text "New" :status 'accepted)))
+      (set-marker (plist-get record :marker) nil)
+      (puthash "lost" record ogent-workbench--edits)
+      (ogent-workbench--resolved edit)
+      (should (equal (plist-get record :status) "open"))
+      (should (equal (plist-get record :text) "Old")))))
+
+(ert-deftest ogent-workbench-reloads-shifted-insertion-and-kept-anchor ()
+  "Locate a shifted insertion and persist its final bounds after batch edits."
+  (ogent-workbench-tests--with-source "same\nleft right\n"
+    (ogent-workbench--add 11 11 "Insert here." 'comment t)
+    (goto-char (point-min))
+    (insert "prefix\n")
+    (setq-local ogent-workbench--records nil)
+    (ogent-workbench--load)
+    (let* ((record (car ogent-workbench--records))
+           (bounds (ogent-workbench--anchor record))
+           (edit (make-ogent-edit :id "insert" :source-buffer source
+                                  :source-marker (copy-marker (car bounds))
+                                  :start-pos (car bounds) :end-pos (cdr bounds)
+                                  :old-text "" :new-text "same" :status 'pending)))
+      (should (equal bounds '(18 . 18)))
+      (puthash "insert" record ogent-workbench--edits)
+      (ogent-edit-diff--replace edit)
+      ;; An earlier replacement shifts this passage before resolution hooks run.
+      (goto-char (point-min))
+      (insert "more\n")
+      (ogent-edit--resolve (list edit) 'accepted)
+      (setq-local ogent-workbench--records nil)
+      (ogent-workbench--load)
+      (let ((fresh (car ogent-workbench--records)))
+        (should (equal "kept" (plist-get fresh :status)))
+        (should (= 23 (plist-get fresh :begin)))
+        (should (= 27 (plist-get fresh :end)))
+        (goto-char (point-min))
+        (insert "new\n")
+        (should (equal (ogent-workbench--anchor fresh) '(27 . 31)))))))
 
 (ert-deftest ogent-workbench-malformed-batches-preserve-all-source ()
   "Unknown IDs, repeated IDs, missing entries and stale anchors mutate nothing."

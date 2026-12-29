@@ -327,6 +327,62 @@ Point starts on the first heading, which becomes the request's parent."
      (should (equal (ogent-ui-request-paused-response request)
                     "partial answer")))))
 
+(ert-deftest ogent-ui-engine-resume-retains-original-task-and-options ()
+  "Resume with the original scope, history, system options and partial answer."
+  (dolist (wire '("question with frozen scope"
+                  ("earlier" "reply" "question with frozen scope")))
+    (ogent-ui-engine-tests--call
+     "* Topic\nScoped text\n* Unrelated\n"
+     (lambda (request)
+       (let ((context '(:zen-scope-instruction "question" :scope "Scoped text"))
+             (args (list :system "Use examples" :stream t :buffer (current-buffer)))
+             sent)
+         (setf (ogent-ui-request-context request) context
+               (ogent-ui-request-source-buffer request) (current-buffer)
+               (ogent-ui-request-preset request) 'precise
+               (ogent-ui-request-tool-settings request) '((ogent-tools-enabled . nil))
+               (ogent-ui-request-wire-prompt request) wire
+               (ogent-ui-request-send-args request) args)
+         (ogent-ui--append-response request "partial answer")
+         (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore)
+                   ((symbol-function 'ogent-ui--send-request)
+                    (lambda (next) (setq sent next))))
+           (ogent-ui--pause-request request)
+           (goto-char (point-max))
+           (ogent-ui--resume-request request))
+         (should (equal (ogent-ui-request-context sent) context))
+         (should (equal (ogent-ui-request-model sent) (ogent-ui-request-model request)))
+         (should (eq (ogent-ui-request-source-buffer sent) (current-buffer)))
+         (should (eq (ogent-ui-request-preset sent) 'precise))
+         (should (equal (ogent-ui-request-tool-settings sent)
+                        (ogent-ui-request-tool-settings request)))
+         (should (equal (ogent-ui-request-send-args sent) args))
+         (should (string-match-p "question" (ogent-ui-request-prompt sent)))
+         (let ((messages (ogent-ui-request-wire-prompt sent)))
+           (should (equal (butlast messages) (append (ensure-list wire) '("partial answer"))))
+           (should (string-match-p "Continue" (car (last messages))))))))))
+
+(ert-deftest ogent-ui-engine-resume-without-heading-clears-retry-status ()
+  "Resume at buffer end without copying a stale retry label."
+  (dolist (heading (list nil (make-marker)))
+    (ogent-ui-engine-tests--call
+     "* Topic\n* Other\n"
+     (lambda (request)
+       (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore))
+         (ogent-ui--pause-request request))
+       (setf (ogent-ui-request-request-heading-pos request) heading
+             (ogent-ui-request-context request) (list :fallback-status "retrying" :scope "text"))
+       (goto-char (point-min))
+       (cl-letf (((symbol-function 'ogent-ui--send-snapshot)
+                  (lambda (_request _prompt context _model _wire)
+                    (should (= (point) (point-max)))
+                    (should (equal (plist-get context :scope) "text"))
+                    (should-not (plist-get context :fallback-status))
+                    'sent)))
+         (should (eq (ogent-ui--resume-request request) 'sent)))
+       (should (equal (plist-get (ogent-ui-request-context request) :fallback-status)
+                      "retrying"))))))
+
 (ert-deftest ogent-ui-engine-prompt-block-stores-payload-verbatim ()
   "Recover the original prompt even when it contains block endings."
   (with-temp-buffer

@@ -30,6 +30,10 @@
 (defvar-local ogent-workbench--records nil
   "Loaded comments for the current source buffer.")
 
+(put 'ogent-workbench--records 'permanent-local t)
+(put 'ogent-workbench--settle-saves 'permanent-local-hook t)
+(put 'ogent-workbench--discard-saves 'permanent-local-hook t)
+
 (defvar ogent-workbench--runs (make-hash-table :test #'equal)
   "Revision requests awaiting the shared request completion hook.")
 
@@ -101,6 +105,8 @@
                      ("OGENT_STATUS" . ,(plist-get record :status))
                      ("OGENT_BEGIN" . ,(number-to-string (plist-get record :begin)))
                      ("OGENT_END" . ,(number-to-string (plist-get record :end)))
+                     ("OGENT_BEFORE" . ,(json-encode (or (plist-get record :before) "")))
+                     ("OGENT_AFTER" . ,(json-encode (or (plist-get record :after) "")))
                      ("OGENT_TEXT_LENGTH" . ,(number-to-string
                                               (length (plist-get record :text))))))
        (org-entry-put (point) (car pair) (cdr pair)))
@@ -136,6 +142,10 @@
                               "open" status)
                   :begin (string-to-number (org-entry-get (point) "OGENT_BEGIN"))
                   :end (string-to-number (org-entry-get (point) "OGENT_END"))
+                  :before (when-let* ((value (org-entry-get (point) "OGENT_BEFORE")))
+                            (json-read-from-string value))
+                  :after (when-let* ((value (org-entry-get (point) "OGENT_AFTER")))
+                           (json-read-from-string value))
                   :text (substring (car blocks) 0
                                    (string-to-number
                                     (org-entry-get (point) "OGENT_TEXT_LENGTH")))
@@ -178,26 +188,60 @@
              cached)
     (setq-local ogent-workbench--records (nreverse records))))
 
-(defun ogent-workbench--anchor (record)
-  "Return the exact source bounds of RECORD, rejecting changed text."
-  (let* ((marker (plist-get record :marker))
-         (beg (if (and (markerp marker) (marker-buffer marker))
-                  (marker-position marker) (plist-get record :begin)))
-         (text (plist-get record :text))
-         (end (+ beg (length text))))
-    (unless (and (<= (point-min) beg end (point-max))
-                 (equal text (buffer-substring-no-properties beg end)))
-      (when (string-empty-p text)
-        (user-error "Insertion comment is stale; mark the insertion again"))
-      (let ((matches (ogent-edit--search-matches text)))
-        (unless (= (length matches) 1)
-          (user-error "Comment %s is stale or ambiguous; mark the passage again"
-                      (plist-get record :id)))
-        (setq beg (caar matches) end (cdar matches))))
-    (plist-put record :begin beg)
+(defun ogent-workbench--surroundings (begin end)
+  "Return short excerpts on either side of BEGIN and END."
+  (cons (buffer-substring-no-properties (max (point-min) (- begin 32)) begin)
+        (buffer-substring-no-properties end (min (point-max) (+ end 32)))))
+
+(defun ogent-workbench--capture-anchor (record begin)
+  "Record the current bounds and surrounding text of RECORD at BEGIN."
+  (let* ((end (+ begin (length (plist-get record :text))))
+         (nearby (ogent-workbench--surroundings begin end)))
+    (plist-put record :begin begin)
     (plist-put record :end end)
-    (plist-put record :marker (copy-marker beg))
-    (cons beg end)))
+    (plist-put record :marker (copy-marker begin))
+    (plist-put record :before (car nearby))
+    (plist-put record :after (cdr nearby))
+    (cons begin end)))
+
+(defun ogent-workbench--position (marker)
+  "Return MARKER's position only if it belongs to the current buffer."
+  (and (markerp marker) (eq (marker-buffer marker) (current-buffer))
+       (marker-position marker)))
+
+(defun ogent-workbench--matches-at-p (begin text)
+  "Return non-nil if TEXT occurs at a valid position BEGIN."
+  (and (integerp begin)
+       (<= (point-min) begin (+ begin (length text)) (point-max))
+       (equal text (buffer-substring-no-properties begin (+ begin (length text))))))
+
+(defun ogent-workbench--anchor (record)
+  "Return verified source bounds of RECORD or reject an ambiguous passage."
+  (let* ((live (ogent-workbench--position (plist-get record :marker)))
+         (beg (or live (plist-get record :begin)))
+         (text (plist-get record :text))
+         (before (or (plist-get record :before) ""))
+         (after (or (plist-get record :after) ""))
+         (context (concat before text after)))
+    (unless (if live
+                (ogent-workbench--matches-at-p live text)
+              (and (integerp beg)
+                   (equal (plist-get record :end) (+ beg (length text)))
+                   (or (not (string-empty-p context)) (zerop (buffer-size)))
+                   (ogent-workbench--matches-at-p (- beg (length before)) context)))
+      (let (matches)
+        (cond
+         ((and (not (equal context text))
+               (length= (setq matches (ogent-edit--search-matches context)) 1))
+          (setq beg (+ (caar matches) (length before))))
+         ((and (not (string-empty-p text))
+               (length= (setq matches (ogent-edit--search-matches text)) 1))
+          (setq beg (caar matches)))
+         (t (user-error "Comment %s is stale or ambiguous; mark the passage again"
+                        (plist-get record :id))))))
+    (if (and live (plist-get record :pending-save))
+        (cons beg (+ beg (length text)))
+      (ogent-workbench--capture-anchor record beg))))
 
 (defun ogent-workbench--decorate (record)
   "Show a local, theme-aware marker for RECORD."
@@ -229,8 +273,8 @@ Allow an empty target only for an edit proposal's INSERTION."
           (user-error "Passage overlaps an existing comment or kept passage")))))
   (let ((record (list :id (org-id-new) :source (ogent-workbench--key (current-buffer))
                       :kind kind :status (if (eq kind 'keep) "kept" "open")
-                      :begin begin :end end :marker (copy-marker begin)
                       :text (buffer-substring-no-properties begin end) :note note)))
+    (ogent-workbench--capture-anchor record begin)
     (ogent-workbench--write record)
     (push record ogent-workbench--records)
     (ogent-workbench--decorate record)
@@ -366,23 +410,74 @@ In a delegated task patch, attach the comment to the current diff hunk."
         (error (message "ogent: cannot prepare revision: %s; comments preserved"
                         (error-message-string err)))))))
 
+(defun ogent-workbench--discard-saves ()
+  "Restore the original feedback after reverting the source."
+  (ogent-workbench--settle-saves t))
+
+(defun ogent-workbench--settle-saves (&optional discard)
+  "Persist verified passages after saving, or reload feedback on DISCARD."
+  (save-restriction
+    (widen)
+    (let (reload)
+      (dolist (record ogent-workbench--records)
+        (when (plist-get record :pending-save)
+          (let* ((beg (ogent-workbench--position (plist-get record :marker)))
+                 (text (plist-get record :text))
+                 (deletion (plist-get record :pending-deletion))
+                 (end (ogent-workbench--position (car deletion))))
+            (if (and (not discard)
+                     (equal (ogent-workbench--key (current-buffer)) (plist-get record :source))
+                     (ogent-workbench--matches-at-p beg text)
+                     ;; Only text restored at the deletion site can undo it.
+                     (or (not deletion)
+                         (and end (not (equal (cdr deletion)
+                                              (buffer-substring-no-properties beg end))))))
+                (progn
+                  (ogent-workbench--capture-anchor record beg)
+                  (ogent-workbench--write record))
+              (plist-put record :revision nil)
+              (setq reload t))
+            (plist-put record :pending-deletion nil)
+            (plist-put record :pending-save nil))))
+      (when reload (ogent-workbench--load))))
+  (remove-hook 'after-save-hook #'ogent-workbench--settle-saves t)
+  (remove-hook 'after-revert-hook #'ogent-workbench--discard-saves t))
+
 (defun ogent-workbench--resolved (edit)
   "Protect an accepted EDIT or reopen its rejected comment."
-  (when-let* ((record (gethash (ogent-edit-id edit) ogent-workbench--edits)))
+  (when-let* ((record (gethash (ogent-edit-id edit) ogent-workbench--edits))
+              (source (ogent-edit-source-buffer edit))
+              ((buffer-live-p source)))
     (remhash (ogent-edit-id edit) ogent-workbench--edits)
-    (with-current-buffer (ogent-edit-source-buffer edit)
-      (if (memq (ogent-edit-status edit) '(accepted applied resolved))
-          (progn
-            (plist-put record :kind 'keep)
-            (plist-put record :status "kept")
-            (plist-put record :begin (ogent-edit-start-pos edit))
-            (plist-put record :end (+ (ogent-edit-start-pos edit)
-                                      (length (ogent-edit-new-text edit))))
-            (plist-put record :text (ogent-edit-new-text edit))
-            (plist-put record :marker (copy-marker (ogent-edit-start-pos edit))))
-        (plist-put record :status "open"))
-      (ogent-workbench--write record)
-      (ogent-workbench--decorate record))))
+    (with-current-buffer source
+      (save-restriction
+        (widen)
+        (plist-put record :proposal nil)
+        (if-let* (((memq (ogent-edit-status edit) '(accepted applied resolved)))
+                  (text (ogent-edit-new-text edit))
+                  (beg (or (ogent-workbench--position (ogent-edit-source-marker edit))
+                           (ogent-workbench--position (plist-get record :marker))
+                           (and (not (string-empty-p text))
+                                (ogent-edit-start-pos edit))))
+                  ((ogent-workbench--matches-at-p beg text)))
+            (progn
+              (plist-put record :kind 'keep)
+              (plist-put record :status "kept")
+              (plist-put record :text text)
+              (ogent-workbench--capture-anchor record beg)
+              ;; Leave the original feedback recoverable until the file is saved.
+              (when (and buffer-file-name (buffer-modified-p))
+                (plist-put record :pending-save t)
+                (when (string-empty-p text)
+                  ;; Opposite insertion types bracket any undo at this gap.
+                  (plist-put record :pending-deletion
+                             (cons (copy-marker beg t) (ogent-edit-old-text edit))))
+                (add-hook 'after-save-hook #'ogent-workbench--settle-saves nil t)
+                (add-hook 'after-revert-hook #'ogent-workbench--discard-saves nil t)))
+          (plist-put record :status "open"))
+        (unless (plist-get record :pending-save)
+          (ogent-workbench--write record))
+        (ogent-workbench--decorate record)))))
 
 (defun ogent-workbench--revise-buffer (instruction)
   "Request one revision for all open passage comments.
