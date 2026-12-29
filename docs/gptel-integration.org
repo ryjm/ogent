@@ -214,7 +214,7 @@ On completion, latency is added:
 
 * Tool and Reasoning Blocks
 
-ogent supports gptel's tool call and reasoning block formats:
+ogent renders gptel's tool calls and accepts its reasoning payloads:
 
 ** Tool Blocks
 
@@ -235,14 +235,9 @@ Found 42 matches...
 
 ** Reasoning Blocks
 
-For models that emit reasoning (e.g., Claude with extended thinking):
-
-#+begin_example
-#+begin_reasoning
-Let me analyze this step by step...
-First, I need to understand...
-#+end_reasoning
-#+end_example
+Models that emit reasoning (e.g., Claude with extended thinking) send it
+before the answer.  ogent keeps the request running while it arrives, and
+does not insert the reasoning text into the transcript.
 
 ** Syntax Highlighting
 

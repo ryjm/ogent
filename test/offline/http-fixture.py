@@ -70,12 +70,25 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     events = [{'choices': [{'index': 0, 'delta': {'content': answer}}]},
                               {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}]
+                if 'fixture-reasoning' in serialized:
+                    thoughts = ['Fixture ', 'thought.']
+                    if responses:
+                        events = [{'type': 'response.reasoning_summary_text.delta', 'delta': thought}
+                                  for thought in thoughts] + [
+                                      {'type': 'response.reasoning_summary_text.done'}] + events
+                    else:
+                        events = [{'choices': [{'index': 0, 'delta': {'reasoning_content': thought}}]}
+                                  for thought in thoughts] + events
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.end_headers()
                 for event in events:
                     prefix = ('event: ' + event['type'] + '\n') if responses else ''
                     self.wfile.write((prefix + 'data: ' + json.dumps(event) + '\n\n').encode())
+                    if 'fixture-reasoning' in serialized:
+                        # Let gptel handle each event before the next arrives.
+                        self.wfile.flush()
+                        time.sleep(.05)
                 self.wfile.write(b'data: [DONE]\n\n')
                 self.wfile.flush()
                 return

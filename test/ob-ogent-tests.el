@@ -87,6 +87,20 @@ CAPTURE is set to the prompt string the executor sent."
                      "MODEL REPLY"))
       (should (equal sent "Say hi")))))
 
+(ert-deftest ob-ogent-execute-waits-past-reasoning ()
+  "Wait for the reply after an intermediate reasoning payload."
+  (let ((prompt nil))
+    (ob-ogent-tests--with-stub-request prompt
+      (ignore prompt)
+      (cl-letf (((symbol-function 'gptel-request)
+                 (lambda (_prompt &rest args)
+                   (let ((callback (plist-get args :callback))
+                         (info '(:status "HTTP/2 200")))
+                     (funcall callback '(reasoning . "thinking") info)
+                     (funcall callback "MODEL REPLY" info)))))
+        (should (equal (org-babel-execute:ogent "hi" '((:model . "gpt-5.5")))
+                       "MODEL REPLY"))))))
+
 (ert-deftest ob-ogent-execute-expands-vars-in-prompt ()
   "The prompt sent to the model has its ${vars} expanded."
   (let (sent)

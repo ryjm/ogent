@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'ogent-zen-core)
+(autoload 'ogent-ui--unescape-drawer-text "ogent-ui-format")
 
 (declare-function ogent-zen-refresh-at "ogent-zen")
 
@@ -197,9 +198,10 @@ when the block is absent."
       (forward-line 1)
       (let ((body-start (point)))
         (when (re-search-forward "^[ \t]*#\\+end_src[ \t]*$" end t)
-          (string-trim-right
-           (buffer-substring-no-properties
-            body-start (line-beginning-position))))))))
+          (ogent-ui--unescape-drawer-text
+           (string-trim-right
+            (buffer-substring-no-properties
+             body-start (line-beginning-position)))))))))
 
 (defun ogent-zen--parse-inline-tool-drawers (start end)
   "Parse inline `:TOOL:' drawers between START and END into record plists.
@@ -283,14 +285,16 @@ requests without recorded tool calls are skipped."
                     (if (string-empty-p context) "" (concat ": " context))
                     icon))
     (insert "#+begin_src elisp :args\n"
-            (cond ((null args) "nil")
-                  ((stringp args) (string-trim-right args))
-                  (t (string-trim-right (pp-to-string args))))
+            (org-escape-code-in-string
+             (cond ((null args) "nil")
+                   ((stringp args) (string-trim-right args))
+                   (t (string-trim-right (pp-to-string args)))))
             "\n#+end_src\n")
     (insert "#+begin_src text :result\n")
-    (insert (cond ((null result) "")
-                  ((stringp result) result)
-                  (t (pp-to-string result))))
+    (insert (org-escape-code-in-string
+             (cond ((null result) "")
+                   ((stringp result) result)
+                   (t (pp-to-string result)))))
     (unless (bolp) (insert "\n"))
     (insert "#+end_src\n")))
 

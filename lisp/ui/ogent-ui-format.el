@@ -35,7 +35,7 @@ and there's an active request."
   (unless (bolp) (insert "\n"))
   (let ((model-label (string-join models ", ")))
     (insert (format "#+begin_src text :model %s\n" model-label))
-    (insert (ogent-ui--escape-org-block-content content))
+    (insert (org-escape-code-in-string content))
     (unless (string-suffix-p "\n" content)
       (insert "\n"))
     (insert "#+end_src\n")))
@@ -47,11 +47,19 @@ MODELS supplies the model label for the inserted block."
    (ogent-ui--render-prompt prompt context)
    models))
 
-(defun ogent-ui--escape-org-block-content (content)
-  "Return CONTENT escaped for literal storage inside an Org block.
-The prompt sent to the model remains unescaped.  This only protects the
-transcript copy from Org syntax that can terminate or split the block."
-  (replace-regexp-in-string "^\\(\\*\\|#\\+\\)" ",\\1" content))
+(defun ogent-ui--escape-drawer-text (text)
+  "Return TEXT escaped for literal storage in a block inside a drawer.
+Escape what `org-escape-code-in-string' does, plus the :END: lines that
+would close the drawer.  Reverse with `ogent-ui--unescape-drawer-text'."
+  (let ((case-fold-search t))
+    (replace-regexp-in-string
+     "^[ \t]*\\(,*\\(?:\\*\\|#\\+\\|:END:[ \t]*$\\)\\)" ",\\1" text nil nil 1)))
+
+(defun ogent-ui--unescape-drawer-text (text)
+  "Return TEXT as it was before `ogent-ui--escape-drawer-text'."
+  (let ((case-fold-search t))
+    (replace-regexp-in-string
+     "^[ \t]*,*\\(,\\)\\(?:\\*\\|#\\+\\|:END:[ \t]*$\\)" "" text nil nil 1)))
 
 (defun ogent-ui--prompt-headline-summary (prompt)
   "Return a compact one-line headline summary for PROMPT.
@@ -74,13 +82,13 @@ truncating."
   (when (and position
              (derived-mode-p 'org-mode)
              (fboundp 'org-fold-hide-block-toggle))
-    (save-excursion
-      (goto-char position)
-      (when (looking-at "^#\\+begin_src")
-        (condition-case nil
-            (org-fold-hide-block-toggle 'hide)
-          (user-error nil)
-          (error nil))))))
+    (org-with-wide-buffer
+     (goto-char position)
+     (when (looking-at "^#\\+begin_src")
+       (condition-case nil
+           (org-fold-hide-block-toggle 'hide)
+         (user-error nil)
+         (error nil))))))
 
 (defun ogent-ui--at-window-bottom-p (&optional window)
   "Return non-nil if WINDOW is scrolled to show the bottom.
@@ -142,28 +150,35 @@ WINDOW defaults to the selected window."
 (defconst ogent-ui--response-heading-level 3
   "Fallback Org heading level used for legacy Response heading shifting.")
 
-(defun ogent-ui--shift-org-headings (text &optional response-heading-level)
-  "Shift org headings in TEXT to nest under the Response heading.
-Headings are shifted by RESPONSE-HEADING-LEVEL levels.
-For example, `* Heading' becomes `**** Heading'.
+(defconst ogent-ui--model-heading-regexp "^\\*+[ \t\n]"
+  "Match a heading in model text, with or without a title.")
 
-This prevents LLM-generated headings from breaking the session
-buffer's org hierarchy."
-  (if (not ogent-shift-response-headings)
-      text
-    (let ((shift (or response-heading-level
-                     ogent-ui--response-heading-level)))
-      (with-temp-buffer
-        (insert text)
-        (goto-char (point-min))
-        ;; Match org headings: line start, one or more *, then space or EOL.
-        ;; Avoid matching emphasis such as *bold*.
-        (while (re-search-forward "^\\(\\*+\\)\\([ \t]\\|$\\)" nil t)
-          (let* ((stars (match-string 1))
-                 (suffix (match-string 2))
-                 (new-stars (make-string (+ (length stars) shift) ?*)))
-            (replace-match (concat new-stars suffix) t t)))
-        (buffer-string)))))
+(defun ogent-ui--nest-headings (text level)
+  "Return TEXT with its Org headings moved LEVEL levels down.
+Escape heading-like lines in blocks with a comma to preserve their
+contents when Org reads them."
+  (let ((case-fold-search t)
+        (stars (make-string level ?*))
+        (block nil))
+    (replace-regexp-in-string
+     (rx (or (regexp ogent-ui--model-heading-regexp)
+             (seq bol (* (any " \t")) "#+" (group (or "begin" "end")) "_"
+                  (group (+ (any alnum "-"))))))
+     (lambda (match)
+       (let ((edge (match-string 1 match))
+             (name (match-string 2 match)))
+         (cond
+          ((not edge) (concat (if block "," stars) match))
+          ((and (not block) (string-equal-ignore-case edge "begin"))
+           (setq block name)
+           match)
+          ;; Blocks of other types are part of the text in this one.
+          ((and block (string-equal-ignore-case edge "end")
+                (string-equal-ignore-case name block))
+           (setq block nil)
+           match)
+          (t match))))
+     text t t)))
 
 (defun ogent-ui--insert-streamed-text (text &optional response-heading-level)
   "Insert TEXT at point, nesting its Org headings under the Response heading.
@@ -173,24 +188,42 @@ Headings shift by RESPONSE-HEADING-LEVEL levels, so `* Heading' becomes
 TEXT may start or end anywhere within a line.  Stars only count as a
 heading once the whitespace after them has arrived, which separates them
 from emphasis such as *bold* split across chunks.  Leave point after TEXT."
-  (if (not ogent-shift-response-headings)
+  (if (not (and ogent-shift-response-headings
+                ;; Match against the preceding stars, which TEXT may turn into
+                ;; a heading, or else one character, which tells that TEXT
+                ;; continues a line.
+                (string-match-p
+                 ogent-ui--model-heading-regexp
+                 (concat (buffer-substring-no-properties
+                          (save-excursion
+                            (skip-chars-backward "*")
+                            (if (bolp) (point) (1- (point))))
+                          (point))
+                         text))))
       (insert text)
-    ;; Match against the preceding stars, which TEXT may turn into a heading,
-    ;; or else one character, which tells that TEXT continues a line.
-    (let* ((before (buffer-substring-no-properties
-                    (save-excursion
-                      (skip-chars-backward "*")
-                      (if (bolp) (point) (1- (point))))
-                    (point)))
-           (extra-stars (make-string (or response-heading-level
-                                         ogent-ui--response-heading-level)
-                                     ?*)))
-      ;; Insert once and already nested.  Org re-parses the document whenever
-      ;; a top-level heading appears in it, even for a moment.
-      (insert (substring (replace-regexp-in-string
-                          "^\\*+[ \t\n]" (concat extra-stars "\\&")
-                          (concat before text) t)
-                         (length before))))))
+    ;; Insert once and already nested.  Org re-parses the document whenever
+    ;; a top-level heading appears in it, even for a moment.
+    (let* ((before (save-excursion
+                     (let ((end (point)))
+                       (cond
+                        ((not (re-search-backward
+                               ogent-ui--model-heading-regexp nil t))
+                         (buffer-substring-no-properties (point-min) end))
+                        ((< (pos-eol) end)
+                         (buffer-substring-no-properties (1+ (pos-eol)) end))
+                        ;; TEXT continues the heading.
+                        (t "-")))))
+           (nested (ogent-ui--nest-headings
+                    (concat before text)
+                    (or response-heading-level
+                        ogent-ui--response-heading-level))))
+      (if (string-prefix-p before nested)
+          (insert (substring nested (length before)))
+        ;; The stars before point turned out to be text in a block.
+        (save-excursion
+          (skip-chars-backward "*")
+          (insert ","))
+        (insert (substring nested (1+ (length before))))))))
 
 (defcustom ogent-enable-highlight-mode t
   "When non-nil, enable `gptel-highlight-mode' for response blocks.

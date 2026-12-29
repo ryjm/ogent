@@ -216,6 +216,10 @@ errored) are skipped so the user/assistant alternation stays intact."
                      (response (ogent-ui--response-body-in-region
                                 request-pos request-end model-id)))
                 (when (and response (not (string-empty-p response))
+                           ;; A failure report is not an assistant turn.
+                           (not (string-match-p
+                                 "^#\\+begin_quote ogent-\\(?:error\\|cancelled\\)$"
+                                 response))
                            (not (string-empty-p user-turn)))
                   (push user-turn history)
                   (push response history))
@@ -366,7 +370,7 @@ Returns a plist containing a streaming marker and block-start marker."
                     (if backend
                         (format " :backend %s" (ogent-ui--backend-label backend))
                       "")))
-    (insert (ogent-ui--escape-org-block-content payload))
+    (insert (org-escape-code-in-string payload))
     (insert "\n")
     (insert "#+end_src\n\n")
     ;; Fold the context src block immediately.
@@ -378,6 +382,11 @@ Returns a plist containing a streaming marker and block-start marker."
       ;; Keep the next sibling headline on its own line even when the final
       ;; streamed chunk has no trailing newline.
       (insert "\n")
+      ;; Follow the text they mark when something is inserted right before
+      ;; it, such as a sibling request or a LOGBOOK drawer.
+      (dolist (anchor (list request-heading-pos block-start
+                            response-heading-pos))
+        (set-marker-insertion-type anchor t))
       (if (and (plist-get context :zen-run)
                (bound-and-true-p ogent-zen-mode)
                (fboundp 'ogent-zen-after-insert))
@@ -427,6 +436,7 @@ marker and Response heading position."
       ;; Keep the next sibling headline on its own line even when the
       ;; final streamed chunk has no trailing newline.
       (insert "\n")
+      (set-marker-insertion-type response-heading-pos t)
       (ogent-ui--maybe-refresh-zen)
       (list :marker marker
             :block-start (plist-get block :block-start)
@@ -728,14 +738,14 @@ marker, excluding the heading line itself."
               (end (ogent-ui-request-marker request)))
     (when (and (buffer-live-p buffer) (markerp end) (marker-position end))
       (with-current-buffer buffer
-        (save-excursion
-          (goto-char start)
-          (forward-line 1)            ; skip the Response heading
-          (let ((body-start (point))
-                (body-end (marker-position end)))
-            (when (< body-start body-end)
-              (string-trim
-               (buffer-substring-no-properties body-start body-end)))))))))
+        (org-with-wide-buffer
+         (goto-char start)
+         (forward-line 1)             ; skip the Response heading
+         (let ((body-start (point))
+               (body-end (marker-position end)))
+           (when (< body-start body-end)
+             (string-trim
+              (buffer-substring-no-properties body-start body-end)))))))))
 
 (defun ogent-ui--append-response (request chunk)
   "Append CHUNK to REQUEST's response block.
@@ -749,11 +759,7 @@ heading (see `ogent-shift-response-headings')."
     ;; (self-guards; no-op after the first call or when analytics is off).
     (when (fboundp 'ogent-analytics-first-token)
       (ogent-analytics-first-token))
-    (let ((marker (ogent-ui-request-marker request))
-          (processed-chunk
-           (ogent-ui--shift-org-headings
-            chunk
-            (ogent-ui-request-response-heading-level request))))
+    (let ((marker (ogent-ui-request-marker request)))
       (when (and marker (marker-buffer marker))
         (with-current-buffer (ogent-ui-request-buffer request)
           (let ((following-windows
@@ -762,10 +768,12 @@ heading (see `ogent-shift-response-headings')."
                    (ogent-ui--windows-following-position
                     (current-buffer)
                     marker))))
-            (save-excursion
-              (goto-char marker)
-              (insert processed-chunk)
-              (set-marker marker (point)))
+            ;; The user may have narrowed to another part of the buffer.
+            (org-with-wide-buffer
+             (goto-char marker)
+             (ogent-ui--insert-streamed-text
+              chunk (ogent-ui-request-response-heading-level request))
+             (set-marker marker (point)))
             (cond
              (following-windows
               (dolist (window following-windows)
@@ -781,11 +789,12 @@ When CANCELLED is non-nil, record a deliberate stop without surfacing a failure.
   (let ((marker (ogent-ui-request-marker request)))
     (when (and marker (marker-buffer marker))
       (with-current-buffer (ogent-ui-request-buffer request)
-        (save-excursion
-          (goto-char marker)
-          (insert (format "\n#+begin_quote %s\n%s\n#+end_quote\n"
-                          (if cancelled "ogent-cancelled" "ogent-error") message))
-          (set-marker marker (point))))))
+        (org-with-wide-buffer
+         (goto-char marker)
+         (insert (format "\n#+begin_quote %s\n%s\n#+end_quote\n"
+                         (if cancelled "ogent-cancelled" "ogent-error")
+                         (org-escape-code-in-string (format "%s" message))))
+         (set-marker marker (point))))))
   ;; Surface error prominently
   (unless cancelled (ogent-ui--surface-error request message)))
 
@@ -825,56 +834,56 @@ single-member group keeps the plain request header shape."
         (status (ogent-ui-request-status request)))
     (when (and block-start (marker-buffer block-start))
       (with-current-buffer (ogent-ui-request-buffer request)
-        (save-excursion
-          (goto-char block-start)
-          (when (looking-at
-                 "^\\(#\\+begin_src text :model [^ \n]+\\(?: :backend [^ \n]+\\)?\\).*$")
-            (let* ((model-id (plist-get model :id))
-                   (backend (plist-get model :backend))
-                   (latency (ogent-ui--format-latency request))
-                   (group (plist-get (ogent-ui-request-context request)
-                                     :fanout-group))
-                   (members (and group
-                                 (gethash group ogent-ui--fanout-groups)))
-                   ;; Chips only disambiguate; per-member latency lives
-                   ;; in the chips story, not the shared header.
-                   (multi (and members (cdr members)))
-                   ;; Fan-out members share one Request block: keep the
-                   ;; header's recorded model/backend (the first member)
-                   ;; instead of rewriting them to the updating member.
-                   (prefix (if group
-                               (match-string 1)
-                             (concat "#+begin_src text :model " model-id
-                                     (when backend
-                                       (format " :backend %s"
-                                               (ogent-ui--backend-label
-                                                backend))))))
-                   (status-str (or (plist-get
-                                    (ogent-ui-request-context request)
-                                    :fallback-status)
-                                   (if multi
-                                       (symbol-name
-                                        (ogent-ui--fanout-group-status
-                                         members))
-                                     (pcase status
-                                       ('wait "waiting")
-                                       ('tool "tool")
-                                       ('type "typing")
-                                       ('done "done")
-                                       ('error "error")
-                                       ('paused "paused")
-                                       ('aborted "aborted")
-                                       (_ nil)))))
-                   (new-header (concat prefix
-                                       (when status-str
-                                         (format " :status %s" status-str))
-                                       (when (and latency (not multi))
-                                         (format " :latency %s" latency))
-                                       (when multi
-                                         (format " :members %s"
-                                                 (ogent-ui--fanout-chips
-                                                  members))))))
-              (replace-match new-header t t))))))))
+        (org-with-wide-buffer
+         (goto-char block-start)
+         (when (looking-at
+                "^\\(#\\+begin_src text :model [^ \n]+\\(?: :backend [^ \n]+\\)?\\).*$")
+           (let* ((model-id (plist-get model :id))
+                  (backend (plist-get model :backend))
+                  (latency (ogent-ui--format-latency request))
+                  (group (plist-get (ogent-ui-request-context request)
+                                    :fanout-group))
+                  (members (and group
+                                (gethash group ogent-ui--fanout-groups)))
+                  ;; Chips only disambiguate; per-member latency lives
+                  ;; in the chips story, not the shared header.
+                  (multi (and members (cdr members)))
+                  ;; Fan-out members share one Request block: keep the
+                  ;; header's recorded model/backend (the first member)
+                  ;; instead of rewriting them to the updating member.
+                  (prefix (if group
+                              (match-string 1)
+                            (concat "#+begin_src text :model " model-id
+                                    (when backend
+                                      (format " :backend %s"
+                                              (ogent-ui--backend-label
+                                               backend))))))
+                  (status-str (or (plist-get
+                                   (ogent-ui-request-context request)
+                                   :fallback-status)
+                                  (if multi
+                                      (symbol-name
+                                       (ogent-ui--fanout-group-status
+                                        members))
+                                    (pcase status
+                                      ('wait "waiting")
+                                      ('tool "tool")
+                                      ('type "typing")
+                                      ('done "done")
+                                      ('error "error")
+                                      ('paused "paused")
+                                      ('aborted "aborted")
+                                      (_ nil)))))
+                  (new-header (concat prefix
+                                      (when status-str
+                                        (format " :status %s" status-str))
+                                      (when (and latency (not multi))
+                                        (format " :latency %s" latency))
+                                      (when multi
+                                        (format " :members %s"
+                                                (ogent-ui--fanout-chips
+                                                 members))))))
+             (replace-match new-header t t))))))))
 
 (defun ogent-ui--fold-prompt-block (request)
   "Fold the prompt/context src block for REQUEST after response completes."
@@ -1087,6 +1096,25 @@ ids must not overwrite each other."
                (org-entry-put (point) "OGENT_COMPLETION_ID"
                               (number-to-string id))))))))))
 
+(defun ogent-ui--polish-response (request)
+  "Fontify REQUEST's finished response and align its Org tables."
+  (let ((start (ogent-ui-request-response-pos request))
+        (end (ogent-ui-request-marker request)))
+    (when (and start (markerp end) (marker-position end))
+      (org-with-wide-buffer
+       (font-lock-flush start end)
+       (when (derived-mode-p 'org-mode)
+         (goto-char start)
+         ;; END moves as tables grow, and may fall behind the last one.
+         (while (and (< (point) end)
+                     (re-search-forward "^[ \t]*|" end t))
+           ;; Source blocks may contain lines that only look like tables.
+           (if (org-at-table-p)
+               (progn
+                 (org-table-align)
+                 (goto-char (org-table-end)))
+             (forward-line 1))))))))
+
 (defun ogent-ui--close-response (request &optional error-message final-status no-recovery)
   "Finalize REQUEST, optionally including ERROR-MESSAGE.
 FINAL-STATUS overrides the default terminal status.
@@ -1149,37 +1177,29 @@ Provides visual feedback via mode-line flash."
       (setq ogent-ui--request-history
             (seq-take ogent-ui--request-history ogent-ui-request-history-max)))
     (remhash (ogent-ui-request-id request) ogent-ui--request-table)
-    ;; Fontify the response region for syntax highlighting (src blocks, etc.)
-    ;; and align any Org tables that were streamed in
-    (with-current-buffer (ogent-ui-request-buffer request)
-      (let ((start (ogent-ui-request-response-pos request))
-            (end (ogent-ui-request-marker request)))
-        (when (and start end (markerp end) (marker-position end))
-          (let ((end-pos (marker-position end)))
-            (font-lock-flush start end-pos)
-            ;; Align Org tables in the response region
-            (when (derived-mode-p 'org-mode)
-              (save-excursion
-                (goto-char start)
-                (while (re-search-forward "^[ \t]*|" end-pos t)
-                  (org-table-align)
-                  ;; Move past this table to avoid re-aligning
-                  (goto-char (org-table-end)))))))))
-    ;; Clean up auto-scroll hook if no more active requests in buffer
-    (with-current-buffer (ogent-ui-request-buffer request)
-      (unless (cl-some (lambda (r)
-                         (eq (ogent-ui-request-buffer r)
-                             (current-buffer)))
-                       (ogent-ui-active-requests))
-        (remove-hook 'post-command-hook #'ogent-ui--auto-scroll-post-command t)))
+    ;; The user may kill the transcript while its request is running.
+    (when (buffer-live-p (ogent-ui-request-buffer request))
+      (with-current-buffer (ogent-ui-request-buffer request)
+        (ogent-ui--polish-response request)
+        ;; Clean up auto-scroll hook if no more active requests in buffer
+        (unless (cl-some (lambda (r)
+                           (eq (ogent-ui-request-buffer r)
+                               (current-buffer)))
+                         (ogent-ui-active-requests))
+          (remove-hook 'post-command-hook
+                       #'ogent-ui--auto-scroll-post-command t))))
     ;; Clean up margin indicator after a short visible grace period.
     (when (fboundp 'ogent-status-clear-request)
       (run-with-timer 2.0 nil #'ogent-status-clear-request request))
     (run-hook-with-args 'ogent-after-request-hook
                         (ogent-ui-request-context request))
-    ;; Fan-out group bookkeeping runs last: when this member is the
-    ;; group's final terminal transition, fire the group-done hook.
-    (ogent-ui--fanout-maybe-finish request)))
+    ;; Settle the fan-out group before notifying completion listeners.
+    (ogent-ui--fanout-maybe-finish request)
+    (ogent-notify-completion
+     (list :model (plist-get (ogent-ui-request-model request) :id)
+           :status (ogent-ui-request-status request)
+           :start-time (ogent-ui-request-start-time request)
+           :end-time (ogent-ui-request-end-time request)))))
 
 (defun ogent-ui--make-callback (request-id &optional owner)
   "Return a gptel callback that streams into REQUEST-ID.
@@ -1221,12 +1241,14 @@ Ignore late responses after OWNER is replaced, paused or closed."
                        (args (ogent-ui--tool-entry-args entry))
                        (result (ogent-ui--tool-entry-result entry)))
                    (ogent-ui--note-tool-result state name result)
-                   (when-let* ((marker (ogent-ui-request-marker request)))
-                     (with-current-buffer (ogent-ui-request-buffer request)
-                       (save-excursion
-                         (goto-char marker)
-                         (ogent-ui--insert-tool-block name args (or result "[No result]"))
-                         (set-marker marker (point)))))))))
+                   (when-let* ((marker (ogent-ui-request-marker request))
+                               (buffer (marker-buffer marker)))
+                     (with-current-buffer buffer
+                       (org-with-wide-buffer
+                        (goto-char marker)
+                        (unless (bolp) (insert "\n"))
+                        (ogent-ui--insert-tool-block name args (or result "[No result]"))
+                        (set-marker marker (point)))))))))
             ('tool-call
              (ogent-ui--update-status request 'tool)
              (let* ((state (ogent-ui-request-tool-state request))
@@ -1240,8 +1262,7 @@ Ignore late responses after OWNER is replaced, paused or closed."
         ;; closes ogent before gptel can inject the tool results and ask the
         ;; model for the final answer.
         (when (and (listp info) (plist-get info :tool-use)
-                   (not (and (consp text)
-                             (memq (car text) '(tool-call tool-result)))))
+                   (not (ogent-gptel-intermediate-response-p text)))
           (ogent-ui--track-tool-round (ogent-ui-request-tool-state request) info)
           (setf (ogent-ui-request-handled-tool-use request)
                 (plist-get info :tool-use))
@@ -1257,6 +1278,9 @@ Ignore late responses after OWNER is replaced, paused or closed."
           (when (bound-and-true-p ogent-ui-debug-stream-completion)
             (message "[ogent-debug] closing due to error: %s" (plist-get info :error)))
           (ogent-ui--close-response request (plist-get info :error)))
+         ;; `gptel-abort' reports itself through the callback.
+         ((eq text 'abort)
+          (ogent-ui--close-response request "Request aborted by user" 'aborted))
          ;; Non-streaming gptel calls back once with the complete string.
          ;; There is no subsequent t sentinel with a custom callback.
          ((and (stringp text) (plist-get info :http-status)
@@ -1264,12 +1288,10 @@ Ignore late responses after OWNER is replaced, paused or closed."
                (not (ogent-ui--tool-round-active-p info)))
           (ogent-ui--close-response request))
          ;; Done when text is not a string (gptel sends t or nil to signal
-         ;; completion).  But a (tool-call ...) / (tool-result ...) cons is
-         ;; an intermediate payload, not a completion signal; closing on it
-         ;; would drop the model's continuation after the tool round.
+         ;; completion).  Reasoning and tool payloads are intermediate:
+         ;; closing on one would drop the answer that follows it.
          ((and (not (stringp text))
-               (not (and (consp text)
-                         (memq (car text) '(tool-call tool-result)))))
+               (not (ogent-gptel-intermediate-response-p text)))
           (let ((tool-active (ogent-ui--tool-round-active-p info)))
             (when (bound-and-true-p ogent-ui-debug-stream-completion)
               (message "[ogent-debug] stream complete (text=%s), tool-active=%s, closing=%s"
@@ -1409,25 +1431,14 @@ Records the error and displays it in the *ogent-errors* buffer."
     (ogent-ui--cancel-transport request)
     (ogent-ui--close-response request "Request aborted by user" 'aborted)))
 
-(defun ogent-ui--get-partial-response (request)
-  "Extract the partial response text accumulated so far for REQUEST."
-  (let ((start (ogent-ui-request-response-pos request))
-        (end (ogent-ui-request-marker request))
-        (buffer (ogent-ui-request-buffer request)))
-    (when (and start end buffer (buffer-live-p buffer))
-      (with-current-buffer buffer
-        (buffer-substring-no-properties
-         (if (markerp start) (marker-position start) start)
-         (if (markerp end) (marker-position end) end))))))
-
 (defun ogent-ui--pause-request (request)
   "Pause REQUEST, storing its partial response for later resume.
 Stops the HTTP stream but keeps the request in a resumable state."
   (unless (or (ogent-ui-request-closed request)
               (eq (ogent-ui-request-status request) 'paused))
     ;; Store partial response before aborting
-    (let ((partial (ogent-ui--get-partial-response request)))
-      (setf (ogent-ui-request-paused-response request) partial))
+    (setf (ogent-ui-request-paused-response request)
+          (ogent-ui--response-body-text request))
     ;; Abort the gptel connection
     (ogent-ui--cancel-transport request)
     ;; Mark as paused (not closed - can be resumed)
@@ -1436,10 +1447,10 @@ Stops the HTTP stream but keeps the request in a resumable state."
     (let ((marker (ogent-ui-request-marker request)))
       (when (and marker (marker-buffer marker))
         (with-current-buffer (ogent-ui-request-buffer request)
-          (save-excursion
-            (goto-char marker)
-            (insert "\n⏸ [Paused - use ogent-resume-request to continue]\n")
-            (set-marker marker (point))))))))
+          (org-with-wide-buffer
+           (goto-char marker)
+           (insert "\n⏸ [Paused - use ogent-resume-request to continue]\n")
+           (set-marker marker (point))))))))
 
 (defun ogent-ui--resume-request (request)
   "Resume a paused REQUEST by continuing from where it left off.
@@ -1461,11 +1472,12 @@ Creates a new request with the partial response as context."
       (let ((marker (ogent-ui-request-marker request)))
         (when (and marker (marker-buffer marker))
           (with-current-buffer buffer
-            (save-excursion
-              (goto-char marker)
-              (when (re-search-backward "⏸ \\[Paused" nil t)
-                (delete-region (line-beginning-position)
-                               (min (1+ (line-end-position)) (point-max))))))))
+            (org-with-wide-buffer
+             (goto-char marker)
+             (when (re-search-backward "⏸ \\[Paused"
+                                       (ogent-ui-request-response-pos request) t)
+               (delete-region (line-beginning-position)
+                              (min (1+ (line-end-position)) (point-max))))))))
       ;; Create new request to continue
       (with-current-buffer buffer
         (goto-char (point-max))

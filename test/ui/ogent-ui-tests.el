@@ -1540,6 +1540,18 @@
       (should (string-match-p "-.*return 42" diff))
       (should (string-match-p "\\+.*return 100" diff)))))
 
+(ert-deftest ogent-ui-generate-diff-shows-every-change ()
+  "Show changes to files containing NUL or invalid text in previews."
+  (let ((test-file (make-temp-file "ogent-diff-bytes")))
+    (unwind-protect
+        (dolist (bytes '("a\0 one\n" "a\377\200 one\n"))
+          (let ((coding-system-for-write 'no-conversion))
+            (write-region bytes nil test-file nil 'silent))
+          (let ((diff (ogent-ui--generate-diff test-file nil "one" "two")))
+            (should (string-match-p "^-a.* one$" diff))
+            (should (string-match-p "^\\+a.* two$" diff))))
+      (delete-file test-file))))
+
 (ert-deftest ogent-ui-generate-diff-new-file ()
   "Test diff generation for new file creation."
   (let* ((dir (ogent-test--provision-store-directory 'ui))
@@ -2428,52 +2440,79 @@ payload, so the anchored match also proves no spurious warning."
 
 ;;; Heading Shift Tests
 
+(defun ogent-ui-tests--shift (text &optional level)
+  "Return TEXT as streamed under a Response heading at LEVEL."
+  (with-temp-buffer
+    (ogent-ui--insert-streamed-text text level)
+    (buffer-string)))
+
 (ert-deftest ogent-ui-shift-org-headings-basic ()
   "Shift single-level org headings by response heading level."
   (let ((ogent-shift-response-headings t))
     ;; Level 1 heading becomes level 4 (1 + 3)
-    (should (equal (ogent-ui--shift-org-headings "* Heading\n")
+    (should (equal (ogent-ui-tests--shift "* Heading\n")
                    "**** Heading\n"))
     ;; Level 2 heading becomes level 5 (2 + 3)
-    (should (equal (ogent-ui--shift-org-headings "** Subheading\n")
+    (should (equal (ogent-ui-tests--shift "** Subheading\n")
                    "***** Subheading\n"))
     ;; Level 3 heading becomes level 6 (3 + 3)
-    (should (equal (ogent-ui--shift-org-headings "*** Deep\n")
+    (should (equal (ogent-ui-tests--shift "*** Deep\n")
                    "****** Deep\n"))
     ;; Nested task responses shift by their actual Response heading depth.
-    (should (equal (ogent-ui--shift-org-headings "* Heading\n" 4)
+    (should (equal (ogent-ui-tests--shift "* Heading\n" 4)
                    "***** Heading\n"))))
 
 (ert-deftest ogent-ui-shift-org-headings-mixed-content ()
   "Shift headings in mixed content without affecting other text."
   (let ((ogent-shift-response-headings t))
-    (should (equal (ogent-ui--shift-org-headings
+    (should (equal (ogent-ui-tests--shift
                     "Some text\n* Heading\nMore text\n** Another\n")
                    "Some text\n**** Heading\nMore text\n***** Another\n"))))
+
+(ert-deftest ogent-ui-shift-org-headings-keeps-blocks-whole ()
+  "Keep heading-like text inside blocks across chunk boundaries."
+  (let* ((ogent-shift-response-headings t)
+         (code (concat "* item\n** nested\n*bold*\n#+begin_src c\n* ptr;\n"
+                       "#+end_src\n* last\n"))
+         (text (concat "* #+begin_src usage\n#+begin_example\n" code
+                       "#+END_EXAMPLE\n* After\n")))
+    (dolist (chunks (list (list text) (mapcar #'char-to-string text)))
+      (with-temp-buffer
+        (org-mode)
+        (dolist (chunk chunks)
+          (ogent-ui--insert-streamed-text chunk 3))
+        (should (equal (org-map-entries
+                        (lambda ()
+                          (list (org-current-level) (org-get-heading t t t t))))
+                       '((4 "#+begin_src usage") (4 "After"))))
+        (should (equal (org-element-map (org-element-parse-buffer)
+                           'example-block
+                         (lambda (block) (org-element-property :value block)))
+                       (list code)))))))
 
 (ert-deftest ogent-ui-shift-org-headings-preserves-emphasis ()
   "Don't shift emphasis markers like *bold* or **strong**."
   (let ((ogent-shift-response-headings t))
     ;; Inline emphasis should not be affected
-    (should (equal (ogent-ui--shift-org-headings "This is *bold* text\n")
+    (should (equal (ogent-ui-tests--shift "This is *bold* text\n")
                    "This is *bold* text\n"))
     ;; Emphasis at start of line but not a heading (no space after)
-    (should (equal (ogent-ui--shift-org-headings "*bold* at start\n")
+    (should (equal (ogent-ui-tests--shift "*bold* at start\n")
                    "*bold* at start\n"))))
 
 (ert-deftest ogent-ui-shift-org-headings-disabled ()
   "When disabled, headings are not shifted."
   (let ((ogent-shift-response-headings nil))
-    (should (equal (ogent-ui--shift-org-headings "* Heading\n")
+    (should (equal (ogent-ui-tests--shift "* Heading\n")
                    "* Heading\n"))))
 
 (ert-deftest ogent-ui-shift-org-headings-empty-heading ()
   "Handle headings with no title (just stars and newline)."
   (let ((ogent-shift-response-headings t))
     ;; Heading with just stars and newline
-    (should (equal (ogent-ui--shift-org-headings "*\n")
+    (should (equal (ogent-ui-tests--shift "*\n")
                    "****\n"))
-    (should (equal (ogent-ui--shift-org-headings "**\n")
+    (should (equal (ogent-ui-tests--shift "**\n")
                    "*****\n"))))
 
 (ert-deftest ogent-ui-streaming-shifts-headings ()

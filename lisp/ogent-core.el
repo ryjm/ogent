@@ -91,9 +91,9 @@ nil - No notification (default)
   :group 'ogent-mode)
 
 (defcustom ogent-after-completion-hook nil
-  "Hook run after a request completes (success or error).
-Each function receives the request plist as argument.
-Request plist should contain :model, :status, :start-time, :end-time."
+  "Run this hook when a request finishes, fails or is aborted.
+Each function receives a plist with the :model id, the :status `done',
+`error' or `aborted', :start-time and :end-time."
   :type 'hook
   :group 'ogent-mode)
 
@@ -484,6 +484,10 @@ line at point, clamped to the buffer boundaries."
      ;; Error case
      ((and (listp info) (plist-get info :error))
       (message "ogent-ask failed: %s" (plist-get info :error))
+      (setq ogent-ask--streaming-response ""))
+     ((ogent-gptel-intermediate-response-p text))
+     ((eq text 'abort)
+      (message "ogent-ask aborted")
       (setq ogent-ask--streaming-response ""))
      ;; Done - various completion markers
      ((or (and (listp info)

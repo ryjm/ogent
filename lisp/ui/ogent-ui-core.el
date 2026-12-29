@@ -168,7 +168,9 @@ LLM responses appear under a Response heading.
 When this is enabled, any org headings in the response are shifted
 by the active Response heading level.
 
-For example, `* Heading' becomes `**** Heading' (level 4)."
+For example, `* Heading' becomes `**** Heading' (level 4).  Lines of a
+block that look like headings get a comma in front instead, which Org
+removes when it reads the block."
   :type 'boolean
   :group 'ogent-mode)
 

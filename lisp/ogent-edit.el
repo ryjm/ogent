@@ -240,6 +240,11 @@ Resolves the `edit' model role at point, so an inherited
         (message "Edit request failed: %s" error-message)
         (ogent-edit--handle-provider-error error-message))
       (setq ogent-edit--streaming-response ""))
+     ((ogent-gptel-intermediate-response-p text))
+     ;; A partial response must not be reviewed as if it were complete.
+     ((eq text 'abort)
+      (message "Edit request aborted")
+      (setq ogent-edit--streaming-response ""))
      ;; Done - info contains :status "success" or similar completion markers
      ((or (and (listp info)
                (or (plist-get info :done)
