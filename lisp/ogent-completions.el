@@ -51,12 +51,32 @@
 (defvar-local ogent-completions--current-index nil
   "Hash table mapping question position to current completion index.")
 
+(defvar-local ogent-completions--owner nil
+  "Buffer owning the completion and selection tables.")
+
+(defun ogent-completions--registry-table ()
+  "Return the local registry, detaching inherited review tables first."
+  ;; Detach even on a cache miss so adding a new question in a clone
+  ;; cannot write through to its parent's tables.
+  (when (and ogent-completions--owner
+             (not (eq ogent-completions--owner (current-buffer))))
+    (setq-local ogent-completions--registry
+                (copy-hash-table ogent-completions--registry)
+                ogent-completions--current-index
+                (copy-hash-table ogent-completions--current-index)))
+  (setq-local ogent-completions--owner (current-buffer))
+  (unless ogent-completions--current-index
+    (setq-local ogent-completions--current-index (make-hash-table :test 'equal)))
+  (or ogent-completions--registry
+      (setq-local ogent-completions--registry (make-hash-table :test 'equal))))
+
 (cl-defstruct ogent-completion
   "Structure representing a single completion."
   id              ; Unique ID (based on RESPONSE-INDEX property)
   model           ; Model that produced this completion
   marker          ; Marker to the Response headline
   end-marker      ; Marker to the end of the Response subtree
+  tick            ; Character modification tick at discovery
   status          ; 'pending | 'current | 'accepted | 'rejected
   overlay)        ; Overlay for visual feedback
 
@@ -116,24 +136,21 @@ Returns nil if not in a Question/Response context."
 They are the siblings after it, up to the next sibling of another kind,
 such as the next Question.  Returns a list of markers."
   (when (ogent-completions--local-marker-p question-marker)
-    (with-current-buffer (marker-buffer question-marker)
-      (save-excursion
-        (goto-char question-marker)
-        (let ((responses nil))
-          (while (and (org-get-next-sibling)
-                      (string-match-p "\\`[Rr]esponse"
-                                      (or (org-get-heading t t t t) "")))
-            (push (point-marker) responses))
-          (nreverse responses))))))
+    (save-excursion
+      (goto-char question-marker)
+      (let (responses)
+        (while (and (org-get-next-sibling)
+                    (ogent-completions--in-response-p))
+          (push (point-marker) responses))
+        (nreverse responses)))))
 
 (defun ogent-completions--response-end-marker (response-marker)
-  "Get a marker to the end of the Response subtree at RESPONSE-MARKER."
+  "Return a non-advancing marker at the subtree end of RESPONSE-MARKER."
   (when (ogent-completions--local-marker-p response-marker)
-    (with-current-buffer (marker-buffer response-marker)
-      (save-excursion
-        (goto-char response-marker)
-        (org-end-of-subtree t t)
-        (copy-marker (point) t)))))
+    (save-excursion
+      (goto-char response-marker)
+      (org-end-of-subtree t t)
+      (point-marker))))
 
 (defun ogent-completions--get-response-model (response-marker)
   "Extract model info from the Response at RESPONSE-MARKER.
@@ -175,6 +192,7 @@ Returns a string describing the model, or \"unknown\"."
              :model (ogent-completions--get-response-model response-marker)
              :marker response-marker
              :end-marker (ogent-completions--response-end-marker response-marker)
+             :tick (buffer-chars-modified-tick)
              :status 'pending
              :overlay nil)
             completions))
@@ -185,16 +203,9 @@ Returns a string describing the model, or \"unknown\"."
   (when (and ogent-completions--registry
              (ogent-completions--local-marker-p question-marker))
     (let ((entries (gethash (marker-position question-marker)
-                            ogent-completions--registry)))
+                            (ogent-completions--registry-table))))
       (if (cl-every #'ogent-completions--local-p entries)
           entries
-        ;; Indirect buffers can inherit the parent's hash tables.  Detach
-        ;; before eviction so rebuilding here cannot move its selection.
-        (setq-local ogent-completions--registry
-                    (copy-hash-table ogent-completions--registry)
-                    ogent-completions--current-index
-                    (and ogent-completions--current-index
-                         (copy-hash-table ogent-completions--current-index)))
         (ogent-completions--invalidate-registry question-marker)
         (when destructive
           (user-error "Completions were refreshed; check the selection and retry"))))))
@@ -202,30 +213,57 @@ Returns a string describing the model, or \"unknown\"."
 (defun ogent-completions--set-current-index (question-marker index)
   "Set the current completion INDEX for QUESTION-MARKER."
   (when (ogent-completions--local-marker-p question-marker)
-    (unless ogent-completions--current-index
-      (setq-local ogent-completions--current-index (make-hash-table :test 'equal)))
+    (ogent-completions--registry-table)
     (puthash (marker-position question-marker) index ogent-completions--current-index)))
 
 (defun ogent-completions--ensure-registry (question-marker &optional destructive)
   "Return live entries for QUESTION-MARKER and guard DESTRUCTIVE actions.
-Verify the response markers against the current question on every use.
-Refresh the ends even when only the following headline has changed."
+Rebuild stale entries without extending review into appended text."
   (when (ogent-completions--local-marker-p question-marker)
     (let* ((key (marker-position question-marker))
            (entries (ogent-completions--cached question-marker destructive)))
-      (if (and entries
-               (equal (mapcar #'ogent-completion-marker entries)
-                      (ogent-completions--find-responses question-marker)))
+      (unless (and entries
+                   (equal (ogent-completion-tick (car entries))
+                          (buffer-chars-modified-tick))
+                   (equal (mapcar #'ogent-completion-marker entries)
+                          (ogent-completions--find-responses question-marker)))
+        (let* ((previous entries)
+               (live-previous
+                (cl-remove-if-not
+                 (lambda (entry)
+                   (< (ogent-completion-marker entry)
+                      (ogent-completion-end-marker entry)))
+                 previous))
+               (old-index (and previous
+                               (gethash key ogent-completions--current-index 0)))
+               (selected (and old-index (nth old-index previous)))
+               (rebuilt (ogent-completions--build-registry question-marker))
+               (index (and selected
+                           (< (ogent-completion-marker selected)
+                              (ogent-completion-end-marker selected))
+                           (cl-position (ogent-completion-marker selected) rebuilt
+                                        :key #'ogent-completion-marker :test #'equal))))
+          (when (and destructive selected (null index))
+            (user-error "Selected response disappeared.  Review the remaining responses"))
+          (setq entries rebuilt)
+          ;; Keep the previous non-advancing end as an upper bound only.
           (dolist (entry entries)
-            (setf (ogent-completion-end-marker entry)
-                  (ogent-completions--response-end-marker
-                   (ogent-completion-marker entry))))
-        (ogent-completions--clear-overlays entries)
-        (setq entries (ogent-completions--build-registry question-marker))
-        (unless ogent-completions--registry
-          (setq-local ogent-completions--registry (make-hash-table :test 'equal)))
-        (ogent-completions--set-current-index question-marker 0)
-        (puthash key entries ogent-completions--registry))
+            (when-let* ((start (ogent-completion-marker entry))
+                        (old (cl-find start live-previous :key #'ogent-completion-marker
+                                      :test #'equal))
+                        (limit (ogent-completion-end-marker old))
+                        (end (ogent-completion-end-marker entry)))
+              (when (< start limit end)
+                (set-marker end limit))
+              (setf (ogent-completion-status entry) (ogent-completion-status old))
+              (when-let* ((overlay (ogent-completion-overlay old))
+                          ((eq (overlay-buffer overlay) (current-buffer))))
+                (move-overlay overlay start end)
+                (setf (ogent-completion-overlay entry) overlay
+                      (ogent-completion-overlay old) nil))))
+          (ogent-completions--clear-overlays previous)
+          (ogent-completions--set-current-index question-marker (or index 0))
+          (puthash key entries (ogent-completions--registry-table))))
       (when-let* ((index (cl-position-if
                           (lambda (entry)
                             (and (>= (point) (ogent-completion-marker entry))
@@ -374,8 +412,16 @@ Removes dimming, expands the subtree."
   (let ((start (ogent-completion-marker completion))
         (end (ogent-completion-end-marker completion)))
     (when (ogent-completions--local-p completion)
+      (when (derived-mode-p 'org-mode)
+        (save-excursion
+          (goto-char start)
+          (unless (and (= (point) start) (< start end)
+                       (bolp) (org-at-heading-p)
+                       (ogent-completions--in-response-p))
+            (user-error "Response heading changed during review"))
+          (org-end-of-subtree t t)
+          (delete-region start (min (marker-position end) (point)))))
       (ogent-completions--clear-overlays (list completion))
-      (delete-region start end)
       (set-marker start nil)
       (set-marker end nil))))
 
@@ -384,7 +430,7 @@ Removes dimming, expands the subtree."
   (when (ogent-completions--local-marker-p question-marker)
     (let ((key (marker-position question-marker)))
       (when ogent-completions--registry
-        (remhash key ogent-completions--registry))
+        (remhash key (ogent-completions--registry-table)))
       (when ogent-completions--current-index
         (remhash key ogent-completions--current-index)))))
 

@@ -668,6 +668,49 @@
         (should-not (ogent-zen-rerun)))
       (should (equal before (buffer-string))))))
 
+(ert-deftest ogent-zen-rerun-refuses-paused-owner-with-done-header ()
+  "Protect a paused request even when its transcript reports completion."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Idea\nBody.\n** Request: Previous\n"
+            ":PROPERTIES:\n:OGENT_STYLE: zen\n:OGENT_KIND: request\n:END:\n"
+            "#+begin_src text :model m :status done\nx\n#+end_src\n"
+            "*** Response (m)\nPrevious answer\n")
+    (goto-char (point-min))
+    (search-forward "Previous answer")
+    (let ((ogent-ui--request-table (make-hash-table :test #'equal))
+          (before (buffer-string)))
+      (puthash "paused" (make-ogent-ui-request
+                         :status 'paused :closed t
+                         :request-heading-pos
+                         (copy-marker (ogent-zen--transcript-request-heading)))
+               ogent-ui--request-table)
+      (cl-letf (((symbol-function 'ogent-run-subtree)
+                 (lambda () (ert-fail "Dispatched a paused transcript"))))
+        (should-error (ogent-zen-rerun) :type 'user-error))
+      (should (equal before (buffer-string))))))
+
+(ert-deftest ogent-zen-rerun-cancels-nil-dispatch-after-preparation ()
+  "Restore the entire transcript when dispatch returns nil after preparation."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Idea\nBody.\n** Request: Previous\n"
+            ":PROPERTIES:\n:OGENT_STYLE: zen\n:OGENT_KIND: request\n:END:\n"
+            "#+begin_src text :model m :status done\nx\n#+end_src\n"
+            "*** Response (m)\nPrevious answer\n* Next\n")
+    (goto-char (point-min))
+    (search-forward "Previous answer")
+    (let ((ogent-ui--request-table (make-hash-table :test #'equal))
+          (ogent-response-function (lambda (&rest _) (insert "Replacement\n")))
+          (before (buffer-string)))
+      (cl-letf (((symbol-function 'ogent-ui--dispatch-request)
+                 (lambda (&rest _)
+                   (funcall ogent-response-function "prompt" nil nil)
+                   (should-not (string-match-p "Previous answer" (buffer-string)))
+                   nil)))
+        (should-not (ogent-zen-rerun)))
+      (should (equal before (buffer-string))))))
+
 (ert-deftest ogent-zen-rerun-refuses-streaming-run ()
   "Re-run refuses to delete a transcript that is still streaming."
   (with-temp-buffer

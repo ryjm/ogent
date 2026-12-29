@@ -891,6 +891,69 @@
      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
        ,@body)))
 
+(ert-deftest ogent-completions-allocate-private-registries ()
+  "Allocate a separate registry on first use in each buffer."
+  (should-not (default-value 'ogent-completions--registry))
+  (let ((chat "* Question\n* Response\nAnswer\n"))
+    (ogent-completions-tests--with-chat chat
+      (ogent-completions--for-subtree)
+      (let ((first ogent-completions--registry))
+        (should (hash-table-p first))
+        (ogent-completions-tests--with-chat chat
+          (should-not ogent-completions--registry)
+          (ogent-completions--for-subtree)
+          (should (hash-table-p ogent-completions--registry))
+          (should-not (eq first ogent-completions--registry)))))))
+
+(ert-deftest ogent-completions-review-stops-at-next-question ()
+  "Limit acceptance and rejection to the first question's responses."
+  (dolist (command '(ogent-completion-accept ogent-completion-reject))
+    (let ((later "* Question\nTwo?\n* Response\nKeep this.\n"))
+      (ogent-completions-tests--with-chat
+          (concat "* Question\nOne?\n* Response A\na\n* Response B\nb\n" later)
+        (should (= 2 (length (ogent-completions--for-subtree))))
+        (funcall command)
+        (should (equal (buffer-string)
+                       (concat "* Question\nOne?\n"
+                               (if (eq command 'ogent-completion-accept)
+                                   "* Response A\na\n"
+                                 "* Response B\nb\n")
+                               later)))))))
+
+(ert-deftest ogent-completions-refresh-after-body-edit ()
+  "Refresh cached metadata even when the response heading stays put."
+  (ogent-completions-tests--with-chat
+      "* Question\n* Response\n:PROPERTIES:\n:MODEL: old\n:END:\nAnswer\n"
+    (ogent-completions--for-subtree)
+    (should (equal "old" (ogent-completion-model (ogent-completions--current))))
+    (save-excursion
+      (search-forward "old")
+      (replace-match "new"))
+    (should (equal "new" (ogent-completion-model (ogent-completions--current))))))
+
+(ert-deftest ogent-completions-preserve-appended-text ()
+  "Preserve text appended at the cached response boundary."
+  (ogent-completions-tests--with-chat "* Question\n* Response\nAnswer\n"
+    (ogent-completions--for-subtree)
+    (save-excursion
+      (goto-char (point-max))
+      (insert "My notes\n* Other\nKeep me\n"))
+    (ogent-completion-reject)
+    (should (equal (buffer-string) "* Question\nMy notes\n* Other\nKeep me\n"))))
+
+(ert-deftest ogent-completions-recheck-boundary-during-confirmation ()
+  "Protect a new sibling inserted after review but before deletion."
+  (ogent-completions-tests--with-chat "* Question\n* Response\nAnswer\n"
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (_prompt)
+                 (save-excursion
+                   (search-forward "Answer")
+                   (beginning-of-line)
+                   (insert "* Notes\n"))
+                 t)))
+      (ogent-completion-reject))
+    (should (equal (buffer-string) "* Question\n* Notes\nAnswer\n"))))
+
 (ert-deftest ogent-completions-review-one-buffer-only ()
   "Keep identically positioned responses in other buffers intact."
   (let ((chat "** Question\nWhat?\n** Response\none\n** Response 2\ntwo\n"))
@@ -918,6 +981,19 @@
     (search-forward "two")
     (ogent-completion-accept)
     (should (equal (buffer-string) "** Question\nWhat?\n** Response 2\ntwo\n"))))
+
+(ert-deftest ogent-completions-accept-selection-after-question-edit ()
+  "Keep the selected response when accepting from an edited Question."
+  (ogent-completions-tests--with-chat
+      "** Question\nWhat?\n** Response 1\none\n** Response 2\ntwo\n"
+    (ogent-completion-next)
+    (goto-char (point-min))
+    (search-forward "What")
+    (insert " changed")
+    (goto-char (point-min))
+    (ogent-completion-accept)
+    (should (equal (buffer-string)
+                   "** Question\nWhat changed?\n** Response 2\ntwo\n"))))
 
 (ert-deftest ogent-completions-notice-new-responses ()
   "Include responses that arrive during review."
@@ -954,6 +1030,10 @@
         (insert "** Question\nNew?\n** Response\nc\n** Response 2\nd\n")
         (goto-char (point-min))
         (search-forward "New?")
+        (let ((before (buffer-string)))
+          (should-error (funcall command) :type 'user-error)
+          (should (equal (buffer-string) before)))
+        (ogent-completion-next)
         (funcall command)
         (should (string-suffix-p original (buffer-string)))
         (should (= 3 (count-matches "^\\*\\* Response" (point-min) (point-max))))))))
@@ -1225,6 +1305,29 @@
                   (point-marker))))
     ;; Buffer is now dead
     (should-not (ogent-completions--get-response-model marker))))
+
+(ert-deftest ogent-completions-deleted-selected-response-refuses-accept ()
+  "Refuse accepting when the selected response was deleted and collapsed."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question
+Prompt
+* Response 1
+First
+* Response 2
+Second
+")
+    (goto-char (point-min))
+    (ogent-completions--for-subtree)
+    (save-excursion
+      (search-forward "* Response 1")
+      (let ((beg (line-beginning-position)))
+        (search-forward "* Response 2")
+        (delete-region beg (line-beginning-position))))
+    (let ((before (buffer-string)))
+      (goto-char (point-min))
+      (should-error (ogent-completion-accept) :type 'user-error)
+      (should (equal (buffer-string) before)))))
 
 (provide 'ogent-completions-tests)
 ;;; ogent-completions-tests.el ends here

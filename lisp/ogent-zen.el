@@ -2491,13 +2491,18 @@ MODELS, PRESET, and TEMPLATES are forwarded to request dispatch unchanged."
     (let ((end (ogent-zen--subtree-end)))
       (when (or (member (car-safe (ogent-zen--src-info end))
                         '("waiting" "typing" "tool" "paused"))
-                (seq-some
-                 (lambda (run)
-                   (let ((pos (or (ogent-ui-request-request-heading-pos run)
-                                  (ogent-ui-request-marker run))))
-                     (and (markerp pos) (eq (marker-buffer pos) (current-buffer))
-                          (<= request pos) (< pos end))))
-                 (ogent-ui-active-requests)))
+                (cl-loop for run being the hash-values of ogent-ui--request-table
+                         thereis
+                         (and (or (not (ogent-ui-request-closed run))
+                                  (eq (ogent-ui-request-status run) 'paused))
+                              (seq-some
+                               (lambda (pos)
+                                 (and (markerp pos)
+                                      (eq (marker-buffer pos) (current-buffer))
+                                      (<= request pos) (< pos end)))
+                               (list (ogent-ui-request-request-heading-pos run)
+                                     (ogent-ui-request-response-pos run)
+                                     (ogent-ui-request-marker run))))))
         (user-error "Abort the active or paused run before rerunning")))))
 
 ;;;###autoload
@@ -2506,7 +2511,7 @@ MODELS, PRESET, and TEMPLATES are forwarded to request dispatch unchanged."
 On a generated `Request:' / `Response' transcript, delete that
 transcript and dispatch the owning bullet again: edit the bullet, then
 re-run.  Anywhere else this behaves like `ogent-run-subtree'.  A
-still-streaming transcript must be aborted before it can be re-run.
+live or paused request must be aborted before it can be re-run.
 The deletion and the new run form one undoable change group."
   (interactive)
   (unless (derived-mode-p 'org-mode)
@@ -2540,11 +2545,13 @@ The deletion and the new run form one undoable change group."
                         (delete-region request (ogent-zen--subtree-end))))
                     (setq deleted t))
                   (funcall prepare prompt context model))))
-          (atomic-change-group
-            (if scope
-                (ogent-zen-run-scope scope)
-              (goto-char parent)
-              (ogent-run-subtree))))))))
+          (catch 'ogent-zen--no-dispatch
+            (atomic-change-group
+              (or (if scope
+                      (ogent-zen-run-scope scope)
+                    (goto-char parent)
+                    (ogent-run-subtree))
+                  (throw 'ogent-zen--no-dispatch nil)))))))))
 
 (defun ogent-zen--ctrl-c-ctrl-c ()
   "Re-run the Zen transcript at point for `org-ctrl-c-ctrl-c-hook'.

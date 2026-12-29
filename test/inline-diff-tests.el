@@ -273,6 +273,44 @@
     (should-not inline-diff-mode)
     (should (null inline-diff--overlays))))
 
+(ert-deftest inline-diff-test-reject-preserves-typing-and-whole-batch ()
+  "Refuse rollback before changing any range if one contains user edits."
+  (with-temp-buffer
+    (insert "abc def")
+    (inline-diff-words-region 1 4 "first")
+    (inline-diff-words-region 5 8 "second" t)
+    (goto-char 2)
+    (insert "typed")
+    (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+      (should-error (inline-diff-reject-all) :type 'user-error)
+      (should (equal (buffer-string) "atypedbc def"))
+      (should inline-diff-mode)
+      (delete-region 2 7)
+      (inline-diff-reject-all)
+      (should (equal (buffer-string) "first second")))))
+
+(ert-deftest inline-diff-test-second-preview-preserves-rollback ()
+  "Refuse replacement previews until the original batch is resolved."
+  (with-temp-buffer
+    (insert "new")
+    (inline-diff-words-region 1 4 "old")
+    (should-error (inline-diff-words-region 1 4 "other") :type 'user-error)
+    (should-error (inline-diff-preview '((1 4 "other")) #'ignore)
+                  :type 'user-error)
+    (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+      (inline-diff-reject-all))
+    (should (equal (buffer-string) "old"))))
+
+(ert-deftest inline-diff-test-reject-adjacent-ranges ()
+  "Restore both original strings when appended snapshots touch."
+  (with-temp-buffer
+    (insert "abcdef")
+    (inline-diff-words-region 1 4 "first")
+    (inline-diff-words-region 4 7 "second" t)
+    (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+      (inline-diff-reject-all))
+    (should (equal (buffer-string) "firstsecond"))))
+
 (ert-deftest inline-diff-test-reject-all-cancelled ()
   "Test reject-all keeps overlays when cancelled."
   (with-temp-buffer
