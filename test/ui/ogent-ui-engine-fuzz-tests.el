@@ -14,7 +14,8 @@
 (defconst ogent-ui-engine-fuzz--fragments
   ["*" "**" "* " "*bold*" "\n" "\n" "\n* Heading\n" "\n** Request: fake\n"
    "\n*** Response (m)\n" "word" " " "\t" "3 * 4" "é語😀" "- item\n" ","
-   "\n#+begin_src c\n" "\n#+end_src\n" ":END:\n" "\n:PROPERTIES:\n" "\\n" "\r"
+   "\n#+begin_src c\n" "\n#+end_src\n" "\n#+BEGIN_example\n" "\n  #+end_example\n"
+   "* #+begin_src\n" ":END:\n" "\n:PROPERTIES:\n" "\\n" "\r"
    "#+title: x\n" "@handle" "⏸ "]
   "Building blocks for model text.  Tables are covered separately.")
 
@@ -38,22 +39,29 @@
          (org-mode)
          ,@body))))
 
-(defun ogent-ui-engine-fuzz--shift (text level)
+(defun ogent-ui-engine-fuzz--shift (text level &optional block)
   "Return TEXT with LEVEL stars added to each of its Org headings.
-A last line made only of stars is not a heading yet."
-  (let* ((lines (split-string text "\n"))
-         (extra (make-string level ?*))
-         (open-line (car (last lines))))
-    (string-join
-     (append (mapcar (lambda (line)
-                       (if (string-match-p "\\`\\*+\\(?:[ \t]\\|\\'\\)" line)
-                           (concat extra line)
-                         line))
-                     (butlast lines))
-             (list (if (string-match-p "\\`\\*+[ \t]" open-line)
-                       (concat extra open-line)
-                     open-line)))
-     "\n")))
+Within a block, add a comma instead.  A last line made only of stars is
+not a heading yet.  BLOCK is the type of the block open before TEXT.  The
+value is a cons of the new text and the type of the block open after it."
+  (let* ((extra (make-string level ?*))
+         (lines
+          (cl-loop
+           for (line . more) on (split-string text "\n")
+           for word = (car (split-string (string-trim-left line "[ \t]+")
+                                         "[ \t\r]"))
+           if (string-match-p
+               (if more "\\`\\*+\\(?:[ \t]\\|\\'\\)" "\\`\\*+[ \t]") line)
+           collect (concat (if block "," extra) line)
+           else
+           do (cond (block
+                     (when (string-equal-ignore-case word
+                                                     (concat "#+end_" block))
+                       (setq block nil)))
+                    ((string-prefix-p "#+begin_" word t)
+                     (setq block (substring word (length "#+begin_")))))
+           and collect line)))
+    (cons (string-join lines "\n") block)))
 
 (defun ogent-ui-engine-fuzz--body (request)
   "Return the untrimmed response text of REQUEST."
@@ -65,7 +73,7 @@ A last line made only of stars is not a heading yet."
 ;;; Chunking
 
 (ert-deftest ogent-ui-engine-fuzz-chunking-is-invisible ()
-  "Compare chunked output with the complete response after shifting."
+  "However a response is split, the transcript is the shifted whole."
   (ogent-fuzz-check
    150
    (lambda ()
@@ -78,22 +86,32 @@ A last line made only of stars is not a heading yet."
          (dolist (chunk chunks)
            (ogent-ui--append-response request chunk))
          (should (equal (ogent-ui-engine-fuzz--body request)
-                        (ogent-ui-engine-fuzz--shift
-                         (string-join chunks) 3))))))))
+                        (car (ogent-ui-engine-fuzz--shift
+                              (string-join chunks) 3)))))))))
 
 ;;; Lifecycle
 
 (cl-defstruct ogent-ui-engine-fuzz-model
-  "Expected state of one request."
-  request callback level (done "") (raw "") status)
+  "Expected state of one request.
+DONE is its settled transcript, and BLOCK the type of the Org block open
+at the end of it.  RAW is the model text since then."
+  request callback level (done "") block (raw "") status)
+
+(defun ogent-ui-engine-fuzz--transcript (model)
+  "Return MODEL's transcript and the type of the block open at its end."
+  (pcase-let ((`(,text . ,block)
+               (ogent-ui-engine-fuzz--shift
+                (ogent-ui-engine-fuzz-model-raw model)
+                (ogent-ui-engine-fuzz-model-level model)
+                (ogent-ui-engine-fuzz-model-block model))))
+    (cons (concat (ogent-ui-engine-fuzz-model-done model) text) block)))
 
 (defun ogent-ui-engine-fuzz--settle (model suffix)
   "Move MODEL's raw text into its settled transcript, followed by SUFFIX."
-  (cl-callf concat (ogent-ui-engine-fuzz-model-done model)
-    (ogent-ui-engine-fuzz--shift (ogent-ui-engine-fuzz-model-raw model)
-                                 (ogent-ui-engine-fuzz-model-level model))
-    suffix)
-  (setf (ogent-ui-engine-fuzz-model-raw model) ""))
+  (pcase-let ((`(,text . ,block) (ogent-ui-engine-fuzz--transcript model)))
+    (setf (ogent-ui-engine-fuzz-model-done model) (concat text suffix)
+          (ogent-ui-engine-fuzz-model-block model) block
+          (ogent-ui-engine-fuzz-model-raw model) "")))
 
 (defun ogent-ui-engine-fuzz--outside-requests ()
   "Return the buffer text that belongs to no Request subtree."
@@ -178,6 +196,11 @@ A last line made only of stars is not a heading yet."
                (when-let ((model (live index)))
                  (ogent-ui-engine-fuzz--settle model "")
                  (let ((text (ogent-ui-engine-fuzz-model-done model)))
+                   ;; The source blocks in the drawer end an open one.  So does
+                   ;; an untitled heading, made of the stars before the drawer.
+                   (when (or (string-equal-ignore-case (or (ogent-ui-engine-fuzz-model-block model) "") "src")
+                             (string-match-p "\\(?:\\`\\|\n\\)\\*+\\'" text))
+                     (setf (ogent-ui-engine-fuzz-model-block model) nil))
                    (setf (ogent-ui-engine-fuzz-model-done model)
                          (concat text
                                  (unless (string-match-p "\\(?:\\`\\|\n\\)\\'" text)
@@ -243,10 +266,7 @@ A last line made only of stars is not a heading yet."
              (should (equal (replace-regexp-in-string
                              "^:TOOL:\n\\(?:.*\n\\)*?:END:\n" "<tool>\n"
                              (ogent-ui-engine-fuzz--body request))
-                            (concat (ogent-ui-engine-fuzz-model-done model)
-                                    (ogent-ui-engine-fuzz--shift
-                                     (ogent-ui-engine-fuzz-model-raw model)
-                                     (ogent-ui-engine-fuzz-model-level model)))))
+                            (car (ogent-ui-engine-fuzz--transcript model))))
              (org-with-wide-buffer
               (goto-char (ogent-ui-request-request-heading-pos request))
               (should (looking-at-p (format "\\*+ Request: prompt-%d$" n)))
@@ -265,7 +285,7 @@ A last line made only of stars is not a heading yet."
                         (if (memq status '(nil paused)) 0 1))))))))))
 
 (ert-deftest ogent-ui-engine-fuzz-lifecycles-match-model ()
-  "Keep text, markers, timers and hooks separate across requests."
+  "Interleaved requests keep their own text, markers, timers and hooks."
   (ogent-fuzz-check
    60
    (lambda ()
@@ -276,7 +296,7 @@ A last line made only of stars is not a heading yet."
 ;;; Finished responses
 
 (ert-deftest ogent-ui-engine-fuzz-closing-only-pads-tables ()
-  "Check that closing a response changes only table padding."
+  "Closing pads table cells and changes nothing else."
   (ogent-fuzz-check
    60
    (lambda ()
@@ -310,7 +330,7 @@ A last line made only of stars is not a heading yet."
                                 :test #'equal)))))))))
 
 (ert-deftest ogent-ui-engine-fuzz-history-replays-finished-exchanges ()
-  "Replay exactly the finished exchanges in order."
+  "History holds exactly the finished exchanges, as they were written."
   (ogent-fuzz-check
    50
    (lambda ()
@@ -331,7 +351,7 @@ A last line made only of stars is not a heading yet."
                (ogent-ui--append-response request response)
                (ogent-ui--close-response request failure)
                (let ((body (string-trim
-                            (ogent-ui-engine-fuzz--shift response 3))))
+                            (car (ogent-ui-engine-fuzz--shift response 3)))))
                  (unless (or failure (string-empty-p body))
                    (setq expected (append expected
                                           (list (string-trim prompt) body))))))))
@@ -342,7 +362,7 @@ A last line made only of stars is not a heading yet."
 ;;; Tool drawers
 
 (ert-deftest ogent-ui-engine-fuzz-drawers-return-what-they-store ()
-  "Read back tool output inserted whole or streamed."
+  "Tool output reads back unchanged, inserted whole or streamed."
   (ogent-fuzz-check
    80
    (lambda ()

@@ -104,62 +104,62 @@ waiting for more output.  Batch mode is never idle, so do that here."
 ;; caches of the parsed document fresh.  Edit before each of them here, too.
 (dolist (headings '(50 500 2000))
   (ogent-bench-define (format "context/build-after-edit-%d" headings)
-                      (ogent-bench--insert-document headings) (_)
-                      (save-excursion
-                        (goto-char (point-max))
-                        (insert "."))
-                      (let ((dependencies (plist-get (ogent-context-build) :dependencies)))
-                        (and (= (length dependencies) 8)
-                             (cl-notany (lambda (dep) (plist-get dep :missing-p)) dependencies))))
+      (ogent-bench--insert-document headings) (_)
+    (save-excursion
+      (goto-char (point-max))
+      (insert "."))
+    (let ((dependencies (plist-get (ogent-context-build) :dependencies)))
+      (and (= (length dependencies) 8)
+           (cl-notany (lambda (dep) (plist-get dep :missing-p)) dependencies))))
   (ogent-bench-define (format "context/render-%d" headings)
-                      (progn (ogent-bench--insert-document headings)
-                             (goto-char (point-min))
-                             (ogent-context-build))
-                      (context)
-                      (> (length (ogent-context-render-prompt "question" context))
-                         (min (* headings 100) ogent-context-max-item-chars)))
+      (progn (ogent-bench--insert-document headings)
+             (goto-char (point-min))
+             (ogent-context-build))
+      (context)
+    (> (length (ogent-context-render-prompt "question" context))
+       (min (* headings 100) ogent-context-max-item-chars)))
   (ogent-bench-define (format "context/complete-after-edit-%d" headings)
-                      (ogent-bench--insert-document headings) (_)
-                      (goto-char (point-max))
-                      (insert " @to")
-                      (>= (length (nth 2 (ogent-context-completion-at-point))) headings)))
+      (ogent-bench--insert-document headings) (_)
+    (goto-char (point-max))
+    (insert " @to")
+    (>= (length (nth 2 (ogent-context-completion-at-point))) headings)))
 
 ;;; Streaming
 
 (dolist (count '(1000 5000))
   (ogent-bench-define (format "stream/chunks-%d" count)
-                      (progn (insert "* Topic\n") (ogent-bench--chunks count)) (chunks)
-                      (goto-char (point-min))
-                      (ogent-bench--stream (ogent-bench--request) chunks)))
+      (progn (insert "* Topic\n") (ogent-bench--chunks count)) (chunks)
+    (goto-char (point-min))
+    (ogent-bench--stream (ogent-bench--request) chunks)))
 
 (ogent-bench-define "stream/chunks-1000-in-2000-headings"
-                    (progn (ogent-bench--insert-document 2000) (ogent-bench--chunks 1000)) (chunks)
-                    (goto-char (point-min))
-                    (ogent-bench--stream (ogent-bench--request) chunks))
+    (progn (ogent-bench--insert-document 2000) (ogent-bench--chunks 1000)) (chunks)
+  (goto-char (point-min))
+  (ogent-bench--stream (ogent-bench--request) chunks))
 
 (ogent-bench-define "stream/close-with-300-row-table"
-                    (mapconcat (lambda (i) (format "| %d | cell %d | x |\n" i (* i i)))
-                               (number-sequence 0 299) "")
-                    (table)
-                    (erase-buffer)
-                    (insert "* Topic\n")
-                    (goto-char (point-min))
-                    (let ((request (ogent-bench--request)))
-                      (ogent-ui--append-response request table)
-                      (ogent-ui--close-response request)
-                      (string-search "|   0 | cell 0     | x |"
-                                     (ogent-ui--response-body-text request))))
+    (mapconcat (lambda (i) (format "| %d | cell %d | x |\n" i (* i i)))
+               (number-sequence 0 299) "")
+    (table)
+  (erase-buffer)
+  (insert "* Topic\n")
+  (goto-char (point-min))
+  (let ((request (ogent-bench--request)))
+    (ogent-ui--append-response request table)
+    (ogent-ui--close-response request)
+    (string-search "|   0 | cell 0     | x |"
+                   (ogent-ui--response-body-text request))))
 
 (ogent-bench-define "stream/history-200-exchanges"
-                    (progn
-                      (insert "* Topic\n")
-                      (dotimes (i 200)
-                        (insert (format "** Request: q%d\n:PROPERTIES:\n:OGENT_PROMPT: q%d\n:END:\n#+begin_src text :model m :status done\n%s#+end_src\n\n*** Response (m)\n%s\n"
-                                        i i (string-join (make-list 40 "context line\n"))
-                                        (string-join (make-list 20 "answer line\n"))))))
-                    (_)
-                    (= 400 (length (ogent-ui--conversation-history
-                                    (current-buffer) (point-max) "m"))))
+    (progn
+      (insert "* Topic\n")
+      (dotimes (i 200)
+        (insert (format "** Request: q%d\n:PROPERTIES:\n:OGENT_PROMPT: q%d\n:END:\n#+begin_src text :model m :status done\n%s#+end_src\n\n*** Response (m)\n%s\n"
+                        i i (string-join (make-list 40 "context line\n"))
+                        (string-join (make-list 20 "answer line\n"))))))
+    (_)
+  (= 400 (length (ogent-ui--conversation-history
+                  (current-buffer) (point-max) "m"))))
 
 ;;; Tools
 
@@ -171,117 +171,117 @@ waiting for more output.  Batch mode is never idle, so do that here."
   "Read-only tool that returns nothing.")
 
 (ogent-bench-define "tools/call-1000" (make-string 1000 ?x) (text)
-                    (let* ((ogent-tool-registry (cons ogent-bench--read-spec ogent-tool-registry))
-                           (tool (ogent-tool-execution-wrapper ogent-bench--read-spec 'text)))
-                      (dotimes (_ 1000 t) (funcall tool "file" 1 text))))
+  (let* ((ogent-tool-registry (cons ogent-bench--read-spec ogent-tool-registry))
+         (tool (ogent-tool-execution-wrapper ogent-bench--read-spec 'text)))
+    (dotimes (_ 1000 t) (funcall tool "file" 1 text))))
 
 (ogent-bench-define "tools/call-100-with-ledger" (make-string 1000 ?x) (text)
-                    (let* ((ogent-ledger-enabled t)
-                           (ogent-ledger-file (expand-file-name "ledger.org" ogent-bench--root))
-                           (ogent-tool-registry (cons ogent-bench--read-spec ogent-tool-registry))
-                           (tool (ogent-tool-execution-wrapper ogent-bench--read-spec 'text)))
-                      (dotimes (_ 100) (funcall tool "file" 1 text))
-                      (> (file-attribute-size (file-attributes ogent-ledger-file)) 100000)))
+  (let* ((ogent-ledger-enabled t)
+         (ogent-ledger-file (expand-file-name "ledger.org" ogent-bench--root))
+         (ogent-tool-registry (cons ogent-bench--read-spec ogent-tool-registry))
+         (tool (ogent-tool-execution-wrapper ogent-bench--read-spec 'text)))
+    (dotimes (_ 100) (funcall tool "file" 1 text))
+    (> (file-attribute-size (file-attributes ogent-ledger-file)) 100000)))
 
 (ogent-bench-define "tools/approve-call-1mb"
-                    (string-join
-                     (make-list 20000 "* a line of file content with fifty characters...\n"))
-                    (text)
-                    (let* ((written nil)
-                           (spec (list :name 'bench-write :confirm t
-                                       :function (lambda (_path content) (setq written content) "ok")
-                                       :effects '((:kind write :risk high))
-                                       :args '((:name "path" :type "string")
-                                               (:name "content" :type "string"))))
-                           (ogent-tool-registry (cons spec ogent-tool-registry)))
-                      (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?y)))
-                        (funcall (ogent-tool-execution-wrapper spec 'text) "file" text))
-                      (equal written text)))
+    (string-join
+     (make-list 20000 "* a line of file content with fifty characters...\n"))
+    (text)
+  (let* ((written nil)
+         (spec (list :name 'bench-write :confirm t
+                     :function (lambda (_path content) (setq written content) "ok")
+                     :effects '((:kind write :risk high))
+                     :args '((:name "path" :type "string")
+                             (:name "content" :type "string"))))
+         (ogent-tool-registry (cons spec ogent-tool-registry)))
+    (cl-letf (((symbol-function 'read-char-choice) (lambda (&rest _) ?y)))
+      (funcall (ogent-tool-execution-wrapper spec 'text) "file" text))
+    (equal written text)))
 
 (ogent-bench-define "tools/call-json-1mb" (make-string 1000000 ?é) (text)
-                    (let* ((spec (append '(:name bench-big :args nil :effects ((:kind read)))
-                                         (list :function (lambda () text))))
-                           (ogent-tool-registry (cons spec ogent-tool-registry)))
-                      (> (length (funcall (ogent-tool-execution-wrapper spec 'json))) 1000000)))
+  (let* ((spec (append '(:name bench-big :args nil :effects ((:kind read)))
+                       (list :function (lambda () text))))
+         (ogent-tool-registry (cons spec ogent-tool-registry)))
+    (> (length (funcall (ogent-tool-execution-wrapper spec 'json))) 1000000)))
 
 (ogent-bench-define "tools/truncate-10mb" (make-string 10000000 ?x) (text)
-                    (< (length (ogent-tools--truncate-output text 30000)) 31000))
+  (< (length (ogent-tools--truncate-output text 30000)) 31000))
 
 (ogent-bench-define "tools/read-pages-20000-lines"
-                    (ogent-bench--file "big.txt"
-                                       (mapconcat (lambda (i) (format "line %d of a long file\n" i))
-                                                  (number-sequence 0 19999) ""))
-                    (file)
-                    (let ((offset 1) (lines 0))
-                      (dotimes (_ 5)
-                        (let ((page (ogent-tool-results-read file offset 1000)))
-                          (cl-incf lines (length (plist-get page :lines)))
-                          (setq offset (plist-get page :next_offset))))
-                      (= lines 5000)))
+    (ogent-bench--file "big.txt"
+                       (mapconcat (lambda (i) (format "line %d of a long file\n" i))
+                                  (number-sequence 0 19999) ""))
+    (file)
+  (let ((offset 1) (lines 0))
+    (dotimes (_ 5)
+      (let ((page (ogent-tool-results-read file offset 1000)))
+        (cl-incf lines (length (plist-get page :lines)))
+        (setq offset (plist-get page :next_offset))))
+    (= lines 5000)))
 
 (ogent-bench-define "tools/drawer-30kb"
-                    (string-join (make-list 600 "* a line of tool output with forty chars\n"))
-                    (text)
-                    (erase-buffer)
-                    (insert "* Topic\n")
-                    (ogent-ui--insert-tool-drawer "write-file" (list :file_path "f" :content text) text)
-                    (> (buffer-size) 45000))
+    (string-join (make-list 600 "* a line of tool output with forty chars\n"))
+    (text)
+  (erase-buffer)
+  (insert "* Topic\n")
+  (ogent-ui--insert-tool-drawer "write-file" (list :file_path "f" :content text) text)
+  (> (buffer-size) 45000))
 
 (ogent-bench-define "tools/stream-output-5000-chunks"
-                    (cl-loop for i below 5000 collect (format "line %d of the output\n" i)) (chunks)
-                    (erase-buffer)
-                    (let ((drawer (ogent-ui--insert-streaming-drawer "bash" '(:command "x"))))
-                      (ogent-bench--each-chunk
-                       (lambda (chunk) (ogent-ui--streaming-drawer-append drawer chunk)) chunks)
-                      (ogent-ui--streaming-drawer-finalize drawer 'success 0)
-                      (> (buffer-size) 100000)))
+    (cl-loop for i below 5000 collect (format "line %d of the output\n" i)) (chunks)
+  (erase-buffer)
+  (let ((drawer (ogent-ui--insert-streaming-drawer "bash" '(:command "x"))))
+    (ogent-bench--each-chunk
+     (lambda (chunk) (ogent-ui--streaming-drawer-append drawer chunk)) chunks)
+    (ogent-ui--streaming-drawer-finalize drawer 'success 0)
+    (> (buffer-size) 100000)))
 
 (ogent-bench-define "tools/structured-grep-500-files"
-                    (progn
-                      (dotimes (i 500)
-                        (ogent-bench--file (format "d%d/f%d.txt" (% i 20) i) "needle\nother line\n"))
-                      ogent-bench--root)
-                    (root)
-                    (= 500 (plist-get (ogent-tool-process-grep "needle" root) :total_matches)))
+    (progn
+      (dotimes (i 500)
+        (ogent-bench--file (format "d%d/f%d.txt" (% i 20) i) "needle\nother line\n"))
+      ogent-bench--root)
+    (root)
+  (= 500 (plist-get (ogent-tool-process-grep "needle" root) :total_matches)))
 
 ;;; Sessions and Armory
 
 (ogent-bench-define "session/save-load-1mb"
-                    (progn (insert "#+title: Bench\n\n")
-                           (dotimes (i 10000) (insert (format "* Heading %d\nSome prose for the session.\n" i)))
-                           (expand-file-name "session.org" ogent-bench--root))
-                    (file)
-                    (let ((ogent-session-directory ogent-bench--root))
-                      (ogent-session-save file))
-                    (let ((buffer (save-window-excursion (ogent-session-load file))))
-                      (prog1 (= (with-current-buffer buffer (count-matches "^\\* Heading" (point-min)))
-                                10000)
-                        (kill-buffer buffer))))
+    (progn (insert "#+title: Bench\n\n")
+           (dotimes (i 10000) (insert (format "* Heading %d\nSome prose for the session.\n" i)) )
+           (expand-file-name "session.org" ogent-bench--root))
+    (file)
+  (let ((ogent-session-directory ogent-bench--root))
+    (ogent-session-save file))
+  (let ((buffer (save-window-excursion (ogent-session-load file))))
+    (prog1 (= (with-current-buffer buffer (count-matches "^\\* Heading" (point-min)))
+              10000)
+      (kill-buffer buffer))))
 
 (ogent-bench-define "session/history-300-files"
-                    (progn
-                      (dotimes (i 300)
-                        (ogent-bench--file (format "s%d.org" i)
-                                           (format "#+title: Session %d\n#+OGENT-SESSION-ID: s%d\n#+OGENT-SESSION-START: 2026-12-24 10:00:00\n\n* Chat\n%s"
-                                                   i i (make-string 20000 ?x))))
-                      ogent-bench--root)
-                    (root)
-                    (let ((ogent-session-directory root))
-                      (save-window-excursion (ogent-history))
-                      (= 300 (with-current-buffer "*ogent-history*"
-                               (count-matches "^2026-12-24" (point-min) (point-max))))))
+    (progn
+      (dotimes (i 300)
+        (ogent-bench--file (format "s%d.org" i)
+                           (format "#+title: Session %d\n#+OGENT-SESSION-ID: s%d\n#+OGENT-SESSION-START: 2026-12-24 10:00:00\n\n* Chat\n%s"
+                                   i i (make-string 20000 ?x))))
+      ogent-bench--root)
+    (root)
+  (let ((ogent-session-directory root))
+    (save-window-excursion (ogent-history))
+    (= 300 (with-current-buffer "*ogent-history*"
+             (count-matches "^2026-12-24" (point-min) (point-max))))))
 
 (ogent-bench-define "armory/list-200-conversations"
-                    (progn
-                      (dotimes (i 200)
-                        (ogent-armory-conversation-create
-                         ogent-bench--root
-                         (list :id (format "c%d" i) :title (format "Conversation %d" i)
-                               :agent "editor" :status "done" :started "2026-12-24T10:00:00-0800"
-                               :body (make-string 2000 ?x))))
-                      ogent-bench--root)
-                    (root)
-                    (= 200 (length (ogent-armory-conversation-list root))))
+    (progn
+      (dotimes (i 200)
+        (ogent-armory-conversation-create
+         ogent-bench--root
+         (list :id (format "c%d" i) :title (format "Conversation %d" i)
+               :agent "editor" :status "done" :started "2026-12-24T10:00:00-0800"
+               :body (make-string 2000 ?x))))
+      ogent-bench--root)
+    (root)
+  (= 200 (length (ogent-armory-conversation-list root))))
 
 ;;; Runner
 
