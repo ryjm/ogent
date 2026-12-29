@@ -151,13 +151,16 @@ PROMPT is the completion prompt."
                           'face 'font-lock-keyword-face))
              (t "[?]")))))
 
+(defvar-local ogent--saved-tools t
+  "Store the last enabled tool selection for this buffer.")
+
 (defun ogent--toggle-tools ()
-  "Toggle `ogent-tools-enabled' for current buffer.
-Cycles: t -> nil -> t (simple toggle).
-Makes the variable buffer-local for session-level control."
+  "Toggle tools in this buffer and preserve the last enabled selection."
   (interactive)
-  (make-local-variable 'ogent-tools-enabled)
-  (setq ogent-tools-enabled (not ogent-tools-enabled))
+  (if ogent-tools-enabled
+      (setq-local ogent--saved-tools ogent-tools-enabled
+                  ogent-tools-enabled nil)
+    (setq-local ogent-tools-enabled ogent--saved-tools))
   (message "Tools %s for this session"
            (if ogent-tools-enabled "enabled" "disabled")))
 

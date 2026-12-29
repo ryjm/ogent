@@ -142,6 +142,21 @@
     (should (eq captured-use t))
     (should (equal captured-tools '(read-file grep glob)))))
 
+(ert-deftest ogent-ui-dispatch-toggle-restores-restricted-tools ()
+  "Restore each buffer's tool selection after disabling tools."
+  (with-temp-buffer
+    (setq-local ogent-tools-enabled '(read-file grep))
+    (ogent--toggle-tools)
+    (should-not ogent-tools-enabled)
+    (with-temp-buffer
+      (setq-local ogent-tools-enabled t)
+      (ogent--toggle-tools)
+      (should-not ogent-tools-enabled)
+      (ogent--toggle-tools)
+      (should (eq ogent-tools-enabled t)))
+    (ogent--toggle-tools)
+    (should (equal ogent-tools-enabled '(read-file grep)))))
+
 (ert-deftest ogent-ui-dispatch-falls-back-from-unregistered-gptel-model ()
   "Dispatching without explicit models uses `ogent-default-model' when gptel is stale."
   (ogent-test-with-fixture "data/fixture.org"

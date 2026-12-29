@@ -172,25 +172,17 @@ servers you fully trust."
 (defun ogent-mcp--make-process-filter (conn)
   "Create a process filter for MCP connection CONN."
   (lambda (_process output)
-    (let ((buf (ogent-mcp-connection-buffer conn)))
-      ;; Accumulate output in buffer
-      (setf (ogent-mcp-connection-buffer conn)
-            (concat buf output))
-      ;; Process complete messages (newline-delimited)
-      (let ((lines (split-string (ogent-mcp-connection-buffer conn) "\n" t)))
-        (when (string-suffix-p "\n" (ogent-mcp-connection-buffer conn))
-          ;; All lines are complete
-          (setf (ogent-mcp-connection-buffer conn) "")
-          (dolist (line lines)
-            (when (not (string-empty-p (string-trim line)))
-              (ogent-mcp--handle-message conn line))))
-        (unless (string-suffix-p "\n" (ogent-mcp-connection-buffer conn))
-          ;; Last line is incomplete, keep it in buffer
-          (setf (ogent-mcp-connection-buffer conn)
-                (car (last lines)))
-          (dolist (line (butlast lines))
-            (when (not (string-empty-p (string-trim line)))
-              (ogent-mcp--handle-message conn line))))))))
+    (setf (ogent-mcp-connection-buffer conn)
+          (concat (ogent-mcp-connection-buffer conn) output))
+    (cl-loop for buf = (ogent-mcp-connection-buffer conn)
+             for end = (string-search "\n" buf)
+             while end
+             do (let ((line (substring buf 0 end)))
+                  ;; A handler can reenter the filter with more input.
+                  (setf (ogent-mcp-connection-buffer conn)
+                        (substring buf (1+ end)))
+                  (unless (string-blank-p line)
+                    (ogent-mcp--handle-message conn line))))))
 
 (defun ogent-mcp--make-process-sentinel (conn)
   "Create a process sentinel for MCP connection CONN."

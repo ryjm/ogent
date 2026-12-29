@@ -1098,18 +1098,17 @@ edit matches; otherwise OLD-STRING must occur exactly once."
                 (insert old-content))
               (with-temp-file new-file
                 (insert computed-new))
-              (let ((diff-output
-                     (shell-command-to-string
-                      (format "diff -a -u %s %s | tail -n +3"
-                              (shell-quote-argument old-file)
-                              (shell-quote-argument new-file)))))
-                (if (string-empty-p diff-output)
-                    "(no changes)"
-                  ;; Add file header
-                  (concat (format "--- %s\n+++ %s\n"
-                                  (if file-exists file-path "/dev/null")
-                                  file-path)
-                          diff-output))))
+              (let ((status
+                     (call-process "diff" nil '(t nil) nil "-a" "-u"
+                                   "-L" (if file-exists file-path "/dev/null")
+                                   "-L" file-path "--" old-file new-file)))
+                (pcase status
+                  (0 "(no changes)")
+                  (1 (when (zerop (buffer-size))
+                       (user-error "Diff produced no preview for %s" file-path))
+                     (buffer-string))
+                  (_ (user-error "Diff failed for %s (status %s)"
+                                 file-path status)))))
           (delete-file old-file)
           (delete-file new-file))))))
 

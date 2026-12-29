@@ -275,8 +275,8 @@ Returns the path to the saved file."
 ;;;###autoload
 (defun ogent-session-load (filename)
   "Load a saved session from FILENAME and return its Org buffer.
-Keep unsaved changes when reloading the active session.  When opening
-from elsewhere, read a separate copy if the session has unsaved edits."
+Refuse to load if a buffer visiting FILENAME has unsaved edits.
+Keep edits in the active session or open a separate copy from elsewhere."
   (interactive
    (list (read-file-name "Load session: "
                          ogent-session-directory
@@ -287,7 +287,11 @@ from elsewhere, read a separate copy if the session has unsaved edits."
                            (string-suffix-p ".org" name)))))
   (unless (file-exists-p filename)
     (user-error "Session file does not exist: %s" filename))
-  
+  (when-let* ((visitor (find-buffer-visiting filename))
+              ((buffer-modified-p visitor)))
+    (user-error "Unsaved edits in %s prevent loading this session"
+                (buffer-name visitor)))
+
   (let* ((filename (expand-file-name filename))
          (buffer-name (format "*ogent-session: %s*" (file-name-base filename)))
          (existing (get-buffer buffer-name))

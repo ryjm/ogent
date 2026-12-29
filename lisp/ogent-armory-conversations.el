@@ -200,7 +200,7 @@
 
 (defun ogent-armory-conversations--parse-turn-file-name (name)
   "Return plist metadata parsed from turn file NAME."
-  (when (string-match "\\`\\([0-9][0-9][0-9]\\)-\\(user\\|agent\\)\\.org\\'" name)
+  (when (string-match "\\`\\([0-9]\\{3,\\}\\)-\\(user\\|agent\\)\\.org\\'" name)
     (list :turn (string-to-number (match-string 1 name))
           :role (match-string 2 name))))
 

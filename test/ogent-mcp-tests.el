@@ -393,7 +393,7 @@
         (should (equal "{\"partial\":" (ogent-mcp-connection-buffer conn)))))))
 
 (ert-deftest ogent-mcp--make-process-filter-processes-complete-messages ()
-  "Process filter should process complete messages."
+  "Consume a complete message exactly once."
   (let ((conn (make-ogent-mcp-connection :name "test" :buffer ""))
         (handled-messages nil))
     (cl-letf (((symbol-function 'ogent-mcp--handle-message)
@@ -402,12 +402,11 @@
       (let ((filter (ogent-mcp--make-process-filter conn)))
         ;; Send complete message
         (funcall filter nil "{\"complete\":true}\n")
-        ;; Message should be processed (may be called multiple times due to filter logic)
-        (should (>= (length handled-messages) 1))
-        (should (member "{\"complete\":true}" handled-messages))))))
+        (should (equal handled-messages '("{\"complete\":true}")))
+        (should (equal (ogent-mcp-connection-buffer conn) ""))))))
 
 (ert-deftest ogent-mcp--make-process-filter-handles-multiple-messages ()
-  "Process filter should handle multiple messages in one chunk."
+  "Consume every complete message in a single chunk."
   (let ((conn (make-ogent-mcp-connection :name "test" :buffer ""))
         (handled-messages nil))
     (cl-letf (((symbol-function 'ogent-mcp--handle-message)
@@ -415,9 +414,26 @@
                  (push msg handled-messages))))
       (let ((filter (ogent-mcp--make-process-filter conn)))
         (funcall filter nil "{\"msg\":1}\n{\"msg\":2}\n")
-        ;; Both messages should be processed
-        (should (member "{\"msg\":1}" handled-messages))
-        (should (member "{\"msg\":2}" handled-messages))))))
+        (should (equal (nreverse handled-messages)
+                       '("{\"msg\":1}" "{\"msg\":2}")))
+        (should (equal (ogent-mcp-connection-buffer conn) ""))))))
+
+(ert-deftest ogent-mcp--make-process-filter-consumes-before-dispatch ()
+  "Deliver split messages once in order even when a handler receives more data."
+  (let* ((conn (make-ogent-mcp-connection :name "test" :buffer ""))
+         (filter (ogent-mcp--make-process-filter conn))
+         (messages nil))
+    (cl-letf (((symbol-function 'ogent-mcp--handle-message)
+               (lambda (_conn message)
+                 (push message messages)
+                 (when (null (cdr messages))
+                   (funcall filter nil "3}\n{\"id\":")))))
+      (funcall filter nil "{\"id\":1}\n{\"id\":2}\n{\"id\":")
+      (should (equal (ogent-mcp-connection-buffer conn) "{\"id\":"))
+      (funcall filter nil "4}\n")
+      (should (equal (nreverse messages)
+                     '("{\"id\":1}" "{\"id\":2}" "{\"id\":3}" "{\"id\":4}")))
+      (should (equal (ogent-mcp-connection-buffer conn) "")))))
 
 ;;; Process Sentinel Tests
 
