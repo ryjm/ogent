@@ -38,8 +38,7 @@
 (declare-function ogent-context--roam-node-matches "ogent-context" t t)
 
 (defcustom ogent-context-handle-regexp
-  (rx (or bol (not (any alnum "._%+-")))     ; not an email address
-      "@" (group
+  (rx "@" (group
            (or (seq "codemap-task:" (+ (not (any "\n" "@"))))
                (+ (any alnum "_-")))))
   "Regexp that captures handle references inside Org text.
@@ -804,7 +803,14 @@ Keep letters and digits of every script, as handles may contain them."
         (insert text)
         (goto-char (point-min))
         (while (re-search-forward ogent-context-handle-regexp nil t)
-          (push (match-string-no-properties 1) handles))))
+          (let ((start (match-beginning 0))
+                (handle (string-trim-right (match-string-no-properties 1))))
+            (when (and (not (string-empty-p handle))
+                       (or (= start (point-min))
+                           (not (string-match-p
+                                 (rx (any alnum "._%+-"))
+                                 (buffer-substring-no-properties (1- start) start)))))
+              (push handle handles))))))
     (cl-remove-duplicates (nreverse handles)
                           :test #'string= :from-end t)))
 

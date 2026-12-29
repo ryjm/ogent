@@ -1128,7 +1128,9 @@
                   ("(@a, @b) @c." "a" "b" "c")
                   ("mail me@example.com" . nil)
                   ("@codemap-task:how does it work?\n@d"
-                   "codemap-task:how does it work?" "d")))
+                   "codemap-task:how does it work?" "d")
+                  ("@codemap-task:review @parser"
+                   "codemap-task:review" "parser")))
     (should (equal (ogent-context--collect-handles (car case)) (cdr case)))))
 
 (ert-deftest ogent-context-handles-resolve-to-their-own-heading ()
