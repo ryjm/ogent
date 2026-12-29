@@ -263,6 +263,9 @@
       (ogent-armory-runner--create-conversation
        plan
        "2026-05-04T09:00:00-0700")
+      (ogent-armory-runner--create-conversation
+       (ogent-armory-runner-plan dir "cto" :conversation-id "scheduled-run")
+       "2026-05-04T10:00:00-0700")
       (let ((conversation (ogent-armory-conversation-read
                            dir
                            "scheduled-run")))

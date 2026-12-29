@@ -412,7 +412,8 @@
         (should (equal (plist-get conversation :scheduled-at)
                        "2026-05-04T11:30"))
         (should (equal (plist-get conversation :scheduled-key)
-                       (format "builder::task::%s::2026-05-04T11:30"
+                       (format "%s::builder::task::%s::2026-05-04T11:30"
+                               (directory-file-name (file-truename root))
                                action-id)))
         (should (equal (plist-get conversation :parent-task) "parent")))
       (let* ((events (ogent-armory-schedule-events

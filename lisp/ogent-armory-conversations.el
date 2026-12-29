@@ -92,36 +92,20 @@
           (format-time-string "%Y%m%dT%H%M%S")
           (random #x1000000)))
 
-(defun ogent-armory-conversations--copy-name (file seen)
-  "Return a unique attachment name for FILE using SEEN hash table."
-  (let* ((base (file-name-nondirectory file))
-         (name base)
-         (index 2))
-    (while (gethash name seen)
-      (setq name (if-let ((extension (file-name-extension base)))
-                     (format "%s-%d.%s"
-                             (file-name-sans-extension base)
-                             index
-                             extension)
-                   (format "%s-%d" base index)))
-      (setq index (1+ index)))
-    (puthash name t seen)
-    name))
-
 (defun ogent-armory-conversation-stage-attachments (directory files)
   "Copy FILES into a pending attachment folder under DIRECTORY."
   (let* ((pending-id (ogent-armory-conversations--new-id))
          (target-dir (ogent-armory-conversation-pending-attachments-directory
                       directory pending-id))
-         (seen (make-hash-table :test 'equal))
-         staged)
+         (staged nil))
     (make-directory target-dir t)
     (dolist (file files)
       (unless (file-readable-p file)
         (user-error "Attachment not readable: %s" file))
-      (let* ((name (ogent-armory-conversations--copy-name file seen))
-             (target (expand-file-name name target-dir)))
-        (copy-file file target t)
+      (let ((target (ogent-armory--unique-file
+                     (expand-file-name (file-name-nondirectory file)
+                                       target-dir))))
+        (copy-file file target)
         (push target staged)))
     (list :pending-id pending-id
           :attachment-paths (nreverse staged))))
@@ -133,14 +117,15 @@
                      directory pending-id))
         (target-dir (ogent-armory-conversation-attachments-directory
                      directory conversation-id))
-        attachments)
+        (attachments nil))
     (when (file-directory-p source-dir)
       (make-directory target-dir t)
       (dolist (file (directory-files source-dir t directory-files-no-dot-files-regexp))
         (when (file-regular-p file)
-          (let ((target (expand-file-name (file-name-nondirectory file)
-                                          target-dir)))
-            (rename-file file target t)
+          (let ((target (ogent-armory--unique-file
+                         (expand-file-name (file-name-nondirectory file)
+                                           target-dir))))
+            (rename-file file target)
             (push (file-relative-name target directory) attachments))))
       (let ((pending-root (ogent-armory-conversation-pending-directory
                            directory pending-id)))
@@ -1024,9 +1009,22 @@ Include INSTRUCTION as the next user request."
 
 (defun ogent-armory-conversation-migrate-session
     (directory session-file &optional agent-slug)
-  "Migrate legacy SESSION-FILE under DIRECTORY into canonical conversations."
+  "Migrate legacy SESSION-FILE under DIRECTORY for optional AGENT-SLUG.
+Return the existing index unchanged if the conversation already exists."
   (let* ((detail (ogent-armory-session-detail session-file agent-slug))
          (id (plist-get detail :id))
+         (file (ogent-armory-conversation-file directory id)))
+    (ogent-armory-conversations--call-with-lock
+     directory id
+     (lambda ()
+       (if (file-exists-p file)
+           file
+         (ogent-armory-conversations--migrate directory session-file detail)))
+     t)))
+
+(defun ogent-armory-conversations--migrate (directory session-file detail)
+  "Create a conversation under DIRECTORY from SESSION-FILE and its DETAIL."
+  (let* ((id (plist-get detail :id))
          (finished (plist-get detail :finished))
          (status (ogent-armory-conversations--legacy-status
                   (plist-get detail :status)))

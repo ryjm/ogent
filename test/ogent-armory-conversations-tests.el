@@ -290,6 +290,49 @@
         (should (string-match-p "Looks coherent"
                                 (plist-get (cadr turns) :content)))))))
 
+(ert-deftest ogent-armory-conversation-migration-is-idempotent ()
+  "Preserve canonical metadata, turns and events on repeated migration."
+  (ogent-armory-conversations-test-with-temp-dir dir
+    (let ((id "review")
+          (session (expand-file-name "review.org" dir)))
+      (ogent-armory--write-file
+       session
+       (concat "* DONE Review\n:PROPERTIES:\n:OGENT_SESSION: t\n"
+               ":OGENT_AGENT: cto\n:OGENT_FINISHED: 2026-05-06T10:03:00Z\n:END:\n"
+               "** Prompt\n#+begin_src text\nReview.\n#+end_src\n"
+               "** Output\n#+begin_src text\nDone.\n#+end_src\n"))
+      (let ((file (ogent-armory-conversation-migrate-session dir session "cto")))
+        (ogent-armory-conversation-update-properties
+         dir id '(("OGENT_STATUS" . "idle") ("OGENT_SUMMARY" . "Edited")))
+        (let ((metadata (ogent-armory-conversation-read dir id))
+              (events (ogent-armory-conversation-read-events dir id)))
+          (should (equal file (ogent-armory-conversation-migrate-session
+                               dir session "cto")))
+          (should (equal metadata (ogent-armory-conversation-read dir id)))
+          (should (equal events (ogent-armory-conversation-read-events dir id)))
+          (should (= 2 (length (ogent-armory-conversation-read-turns dir id)))))))))
+
+(ert-deftest ogent-armory-conversation-preserves-attachment-batches ()
+  "Keep both versions of a same-named attachment across staging batches."
+  (ogent-armory-conversations-test-with-temp-dir dir
+    (let ((source (expand-file-name "notes.txt" dir))
+          (paths nil))
+      (dolist (text '("First" "Second"))
+        (ogent-armory--write-file source text)
+        (let ((batch (ogent-armory-conversation-stage-attachments
+                      dir (list source))))
+          (push (car (ogent-armory-conversation-finalize-attachments
+                      dir (plist-get batch :pending-id) "review"))
+                paths)))
+      (should (equal (mapcar #'file-name-nondirectory paths)
+                     '("notes-2.txt" "notes.txt")))
+      (should (equal (mapcar (lambda (path)
+                               (with-temp-buffer
+                                 (insert-file-contents (expand-file-name path dir))
+                                 (buffer-string)))
+                             paths)
+                     '("Second" "First"))))))
+
 (ert-deftest ogent-armory-conversation-serializes-index-writers ()
   "Lock each standalone update and share the lock during run startup."
   (ogent-armory-conversations-test-with-temp-dir dir

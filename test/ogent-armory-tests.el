@@ -937,6 +937,20 @@ invalidation ran."
         (should (equal (plist-get app :session-id)
                        "20260504T120000-run"))))))
 
+(ert-deftest ogent-armory-import-preserves-colliding-records ()
+  "Keep existing imports when several source names normalize to one slug."
+  (ogent-armory-test-with-temp-dir root
+    (let ((first (expand-file-name "imports/notes.org" root))
+          (source (expand-file-name "Notes.txt" root)))
+      (ogent-armory--write-file first "Customized")
+      (ogent-armory--write-file source "Second")
+      (let ((second (plist-get (ogent-armory--import-record root source) :path)))
+        (should (equal second (expand-file-name "imports/notes-2.org" root)))
+        (should (equal (ogent-armory-test--slurp first) "Customized"))
+        (should (string-match-p "Second" (ogent-armory-test--slurp second)))
+        (should (equal (ogent-armory--import-target-file root "notes.md")
+                       (expand-file-name "imports/notes-3.org" root)))))))
+
 (ert-deftest ogent-armory-import-artifacts-writes-org-records ()
   "Importing Markdown, HTML, and text artifacts creates durable Org records."
   (ogent-armory-test-with-temp-dir dir

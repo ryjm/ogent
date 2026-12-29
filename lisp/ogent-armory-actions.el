@@ -608,7 +608,7 @@ TRIGGERING-AGENT is the dispatching agent."
                         target
                         'task
                         (plist-get action :id)
-                        (ogent-armory-schedule-parse-time datetime)))
+                        (ogent-armory-schedule-parse-time datetime) root))
          (_file (ogent-armory-conversation-create
                  root
                  (list :id id

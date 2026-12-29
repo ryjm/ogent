@@ -522,10 +522,18 @@ fallback default."
            :department "Research" :type "specialist" :tags ("research")))
   "Default team created by Armory onboarding.")
 
+(defun ogent-armory-settings--seed-agent (root agent body)
+  "Create AGENT with BODY under ROOT unless its persona already exists."
+  (let ((slug (ogent-armory--slug (plist-get agent :slug) "agent")))
+    (unless (ogent-armory--occupied-p
+             (ogent-armory-agent-file root slug))
+      (ogent-armory-write-agent root agent body))))
+
 ;;;###autoload
 (cl-defun ogent-armory-onboard
     (directory &key name default-provider default-model default-effort runtime team)
-  "Onboard a Armory in DIRECTORY and return its root.
+  "Onboard an Armory in DIRECTORY and return its root.
+Preserve existing settings and agent personas.
 Use NAME as the Armory name.
 Use DEFAULT-PROVIDER, DEFAULT-MODEL, DEFAULT-EFFORT, and RUNTIME
 to seed settings.
@@ -563,23 +571,24 @@ Use TEAM, or nil for `ogent-armory-onboard-default-team', as the agent roster."
                            :description "Armory created by ogent onboarding."
                            :create-editor nil
                            :skip-existing t)
-    (ogent-armory-settings-write
-     root
-     (list :profile-name name
-           :default-provider provider
-           :default-model (or default-model "")
-           :default-effort (or default-effort "medium")
-           :default-runtime runtime
-           :storage-root root
-           :data-directory root)
-     :merge t)
+    (unless (ogent-armory--occupied-p (ogent-armory-settings-file root))
+      (ogent-armory-settings-write
+       root
+       (list :profile-name name
+             :default-provider provider
+             :default-model (or default-model "")
+             :default-effort (or default-effort "medium")
+             :default-runtime runtime
+             :storage-root root
+             :data-directory root)
+       :merge t))
     (dolist (agent team)
       (let ((agent (copy-sequence agent)))
         (unless (plist-get agent :provider)
           (setq agent (plist-put agent :provider provider)))
         (unless (plist-get agent :runtime-mode)
           (setq agent (plist-put agent :runtime-mode runtime)))
-        (ogent-armory-write-agent
+        (ogent-armory-settings--seed-agent
          root
          agent
          (or (plist-get agent :body)
@@ -719,9 +728,23 @@ Use TEAM, or nil for `ogent-armory-onboard-default-team', as the agent roster."
         :tags (ogent-armory-registry--string-list
                (ogent-armory-registry--object-get job 'tags))))
 
+(defun ogent-armory-registry--import-job (root agent job settings)
+  "Import JOB for AGENT under ROOT using SETTINGS unless it already exists."
+  (let* ((record (ogent-armory-registry--job-plist job settings))
+         (slug (ogent-armory--slug agent "agent"))
+         (id (ogent-armory--slug (plist-get record :id) "job")))
+    (unless (ogent-armory--occupied-p
+             (ogent-armory-job-file root slug id))
+      (ogent-armory-write-job
+       root slug record
+       (or (ogent-armory-registry--object-get job 'body)
+           (ogent-armory-registry--object-get job 'prompt)
+           "")))))
+
 ;;;###autoload
 (cl-defun ogent-armory-registry-import (manifest-file directory &key manifest)
   "Import Armory registry MANIFEST-FILE into DIRECTORY.
+Preserve existing settings, agents, jobs, and pages.  Count new records only.
 When MANIFEST is non-nil, import that object without reading MANIFEST-FILE."
   (interactive
    (list (read-file-name "Armory registry manifest: ")
@@ -744,7 +767,8 @@ When MANIFEST is non-nil, import that object without reading MANIFEST-FILE."
                            :description description
                            :create-editor nil
                            :skip-existing t)
-    (ogent-armory-settings-write root settings :merge t)
+    (unless (ogent-armory--occupied-p (ogent-armory-settings-file root))
+      (ogent-armory-settings-write root settings :merge t))
     (dolist (agent (ogent-armory-registry--sequence
                     (ogent-armory-registry--object-get manifest 'agents)))
       (let* ((agent-plist (ogent-armory-registry--agent-plist agent settings))
@@ -754,43 +778,31 @@ When MANIFEST is non-nil, import that object without reading MANIFEST-FILE."
                        (ogent-armory-registry--object-get agent 'instructions)
                        "")))
         (when slug
-          (ogent-armory-write-agent root agent-plist body)
-          (setq agent-count (1+ agent-count)))
-        (dolist (job (ogent-armory-registry--sequence
-                      (ogent-armory-registry--object-get agent 'jobs)))
-          (when slug
-            (ogent-armory-write-job
-             root
-             slug
-             (ogent-armory-registry--job-plist job settings)
-             (or (ogent-armory-registry--object-get job 'body)
-                 (ogent-armory-registry--object-get job 'prompt)
-                 ""))
-            (setq job-count (1+ job-count))))))
+          (when (ogent-armory-settings--seed-agent root agent-plist body)
+            (cl-incf agent-count))
+          (dolist (job (ogent-armory-registry--sequence
+                        (ogent-armory-registry--object-get agent 'jobs)))
+            (when (ogent-armory-registry--import-job root slug job settings)
+              (cl-incf job-count))))))
     (dolist (job (ogent-armory-registry--sequence
                   (ogent-armory-registry--object-get manifest 'jobs)))
       (when-let ((agent (ogent-armory-registry--object-get job 'agent)))
-        (ogent-armory-write-job
-         root
-         agent
-         (ogent-armory-registry--job-plist job settings)
-         (or (ogent-armory-registry--object-get job 'body)
-             (ogent-armory-registry--object-get job 'prompt)
-             ""))
-        (setq job-count (1+ job-count))))
+        (when (ogent-armory-registry--import-job root agent job settings)
+          (cl-incf job-count))))
     (dolist (page (ogent-armory-registry--sequence
                    (ogent-armory-registry--object-get manifest 'pages)))
       (let ((title (or (ogent-armory-registry--object-get page 'title)
-                       "Imported Page")))
-        (ogent-armory-page-create
-         root
-         title
-         :path (ogent-armory-registry--object-get page 'path)
-         :kind (ogent-armory-registry--object-get page 'kind)
-         :tags (ogent-armory-registry--string-list
-                (ogent-armory-registry--object-get page 'tags))
-         :body (or (ogent-armory-registry--object-get page 'body) ""))
-        (setq page-count (1+ page-count))))
+                       "Imported Page"))
+            (path (ogent-armory-registry--object-get page 'path)))
+        (unless (ogent-armory--occupied-p
+                 (ogent-armory-page--target-file root title path))
+          (ogent-armory-page-create
+           root title :path path
+           :kind (ogent-armory-registry--object-get page 'kind)
+           :tags (ogent-armory-registry--string-list
+                  (ogent-armory-registry--object-get page 'tags))
+           :body (or (ogent-armory-registry--object-get page 'body) ""))
+          (cl-incf page-count))))
     (list :root root
           :settings (ogent-armory-settings-file root)
           :agents agent-count

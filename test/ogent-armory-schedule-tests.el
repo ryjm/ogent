@@ -78,7 +78,8 @@
                        "2026-05-05T10:00"
                        "2026-05-06T10:00")))
       (should (equal (plist-get (car jobs) :schedule-key)
-                     "cto::job::daily-review::2026-05-04T09:00")))))
+                     (concat (directory-file-name (file-truename root))
+                             "::cto::job::daily-review::2026-05-04T09:00"))))))
 
 (ert-deftest ogent-armory-schedule-expands-sunday-cron-ranges ()
   "Day-of-week cron ranges can include Sunday as 7."
@@ -129,7 +130,7 @@
            (start (ogent-armory-schedule-test--time 2026 5 4 0 0))
            (end (ogent-armory-schedule-test--time 2026 5 5 0 0))
            (now (ogent-armory-schedule-test--time 2026 5 4 12 0))
-           (key (ogent-armory-schedule-key "cto" 'job "daily-review" slot))
+           (key (ogent-armory-schedule-key "cto" 'job "daily-review" slot root))
            (missing (car (ogent-armory-schedule-events
                           root start end :now now))))
       (should (eq (plist-get missing :state) 'missed))
@@ -179,7 +180,8 @@
       (should (equal (plist-get event :owner-task) "task-42"))
       (should (equal (plist-get event :minute-iso) "2026-05-04T11:30"))
       (should (equal (plist-get event :schedule-key)
-                     "cto::task::launch-plan::2026-05-04T11:30"))
+                     (concat (directory-file-name (file-truename root))
+                             "::cto::task::launch-plan::2026-05-04T11:30")))
       (let ((job (ogent-armory-read-job root "cto" "launch-plan")))
         (should (equal (plist-get job :run-after) "2026-05-04T11:30"))
         (should (equal (plist-get job :owner-task) "task-42"))))))
@@ -295,9 +297,40 @@ keyword arguments, newest first."
           (let ((call (car calls)))
             (should (equal (plist-get call :job-id) "daily-review"))
             (should (equal (plist-get call :scheduled-key)
-                           "cto::job::daily-review::2026-05-04T09:00"))
+                           (concat (directory-file-name (file-truename root))
+                                   "::cto::job::daily-review::2026-05-04T09:00")))
             (should (equal (plist-get call :scheduled-key)
                            (plist-get (car fired) :schedule-key)))))))))
+
+(ert-deftest ogent-armory-schedule-isolates-identical-jobs-by-root ()
+  "Fire equal job slots once per root and link each to its own history."
+  (ogent-armory-schedule-test-with-temp-dir first
+    (ogent-armory-schedule-test-with-temp-dir second
+      (dolist (root (list first second))
+        (ogent-armory-schedule-tests--scheduler-job root))
+      (ogent-armory-schedule-tests--with-scheduler first calls
+        (let ((ogent-armory-scheduler-roots (list first second))
+              (start (ogent-armory-schedule-test--time 2026 5 4 8 59))
+              (end (ogent-armory-schedule-test--time 2026 5 4 9 1)))
+          (ogent-armory-scheduler-tick start)
+          (should (= 2 (length (ogent-armory-scheduler-tick end))))
+          (should (= 2 (length calls)))
+          (should (= 2 (hash-table-count ogent-armory-scheduler--fired)))
+          (dolist (root (list first second))
+            (ogent-armory-conversation-create
+             root (list :id (if (equal root first) "one" "two")
+                        :agent "cto" :status "done"
+                        :scheduled-at "2026-05-04T09:00"
+                        :scheduled-key "cto::job::daily-review::2026-05-04T09:00")))
+          (let ((table (ogent-armory-schedule--conversation-map
+                        ogent-armory-scheduler-roots)))
+            (should (= 2 (hash-table-count table)))
+            (dolist (call calls)
+              (let ((record (gethash (plist-get call :scheduled-key) table)))
+                (should (equal (plist-get record :id)
+                               (if (file-equal-p (plist-get call :directory) first)
+                                   "one"
+                                 "two")))))))))))
 
 (ert-deftest ogent-armory-schedule-scheduler-dedups-fired-slots ()
   "A slot already fired in this session never fires twice."
@@ -350,7 +383,8 @@ keyword arguments, newest first."
                       (ogent-armory-schedule-test--time 2026 5 4 9 1))))
           (should (= (length fired) 1))
           (should (equal (plist-get (car fired) :schedule-key)
-                         "cto::job::daily-review::2026-05-04T09:00"))
+                         (concat (directory-file-name (file-truename root))
+                                 "::cto::job::daily-review::2026-05-04T09:00")))
           (should-not calls))))))
 
 (ert-deftest ogent-armory-schedule-scheduler-floors-window-at-catchup ()
@@ -596,45 +630,47 @@ keyword arguments, newest first."
       (kill-buffer source))))
 
 (ert-deftest ogent-armory-schedule-agenda-approve-persists-status ()
-  "Agenda approve resolves the action id and stores the approval."
+  "Approve only the marked proposal and refuse the stale agenda entry."
   (ogent-armory-schedule-test-with-temp-dir root
-    (let* ((actions-dir (expand-file-name "conversations/conv-1" root))
-           (actions-file (expand-file-name "actions.org" actions-dir)))
-      (make-directory actions-dir t)
-      (let* ((source (ogent-armory-schedule-tests--org-fixture
-                      (concat "* PENDING Launch task\n"
-                              ":PROPERTIES:\n"
-                              ":OGENT_ACTION: t\n"
-                              ":OGENT_ACTION_ID: act-1\n"
-                              ":OGENT_ACTION_STATUS: pending\n"
-                              ":END:\n")
-                      actions-file))
-             (agenda (ogent-armory-schedule-tests--fake-agenda source))
-             (actions (list (list :id "act-1" :status "pending")
-                            (list :id "act-2" :status "pending")))
-             read-args stored)
+    (let ((file (ogent-armory-actions-file root "conv-1")))
+      (make-directory (file-name-directory file) t)
+      (let* ((content (concat (ogent-armory-actions--format-action
+                               '(:id "act-1" :status "pending" :valid t))
+                              (ogent-armory-actions--format-action
+                               '(:id "act-2" :status "pending" :valid t))))
+             (source (ogent-armory-schedule-tests--org-fixture content file))
+             (agenda (ogent-armory-schedule-tests--fake-agenda source)))
         (unwind-protect
-            (cl-letf (((symbol-function 'ogent-armory-actions-read)
-                       (lambda (directory conversation-id)
-                         (setq read-args (list directory conversation-id))
-                         actions))
-                      ((symbol-function 'ogent-armory-actions-store)
-                       (lambda (directory conversation-id actions)
-                         (setq stored
-                               (list directory conversation-id actions)))))
-              (with-current-buffer agenda
-                (setq-local ogent-armory-agenda--root root)
-                (ogent-armory-agenda-approve))
-              (should (equal read-args (list root "conv-1")))
-              (should (equal (nth 0 stored) root))
-              (should (equal (nth 1 stored) "conv-1"))
-              (let ((updated (nth 2 stored)))
-                (should (equal (plist-get (nth 0 updated) :status)
-                               "approved"))
-                (should (equal (plist-get (nth 1 updated) :status)
-                               "pending"))))
+            (with-current-buffer agenda
+              (setq-local ogent-armory-agenda--root root)
+              (ogent-armory-agenda-approve)
+              (should-error (ogent-armory-agenda-approve) :type 'user-error)
+              (let ((updated (ogent-armory-actions-read root "conv-1")))
+                (should (equal (plist-get (car updated) :status) "approved"))
+                (should (equal (plist-get (cadr updated) :status) "pending"))))
           (kill-buffer agenda)
           (kill-buffer source))))))
+
+(ert-deftest ogent-armory-schedule-agenda-refuses-nonpending-actions ()
+  "Reject stale agenda approvals without changing the stored proposal."
+  (ogent-armory-schedule-test-with-temp-dir root
+    (let ((file (ogent-armory-actions-file root "conv-1"))
+          (ogent-armory-agenda--root root))
+      (cl-letf (((symbol-function 'ogent-armory-agenda--entry)
+                 (lambda () (list :file file :action-id "act-1"))))
+        (dolist (state '((:status "approved" :valid t)
+                         (:status "dispatched" :valid t)
+                         (:status "launched" :valid t)
+                         (:status "rejected" :valid t)
+                         (:status "pending" :valid t :dispatched-id "run")
+                         (:status "pending" :valid nil)))
+          (let ((content (ogent-armory-actions--format-action
+                          (append '(:id "act-1") state))))
+            (ogent-armory--write-file file content)
+            (should-error (ogent-armory-agenda-approve) :type 'user-error)
+            (should (equal content (with-temp-buffer
+                                     (insert-file-contents file)
+                                     (buffer-string))))))))))
 
 (provide 'ogent-armory-schedule-tests)
 
