@@ -104,7 +104,7 @@ Each record is a plist with:
 
 (defvar-local inline-diff--snapshots nil
   "Original text snapshots for reversible inline diffs.
-Each entry is a plist with :beg marker, :end marker, and :old-text.")
+Store :beg and :end markers, original :old-text and expected :new-text.")
 
 (defvar-local inline-diff--preview-tick nil
   "Character modification tick after the last preview replacement.")
@@ -135,36 +135,29 @@ Each entry is a plist with :beg marker, :end marker, and :old-text.")
               :old-text old-text)
         inline-diff--snapshots))
 
+(defun inline-diff--rollback-range (snapshot)
+  "Validate SNAPSHOT and return its current bounds and original text."
+  (let ((beg (plist-get snapshot :beg))
+        (end (plist-get snapshot :end)))
+    (unless (and (markerp beg) (eq (marker-buffer beg) (current-buffer))
+                 (markerp end) (eq (marker-buffer end) (current-buffer))
+                 (<= (point-min) beg end (point-max))
+                 (equal (buffer-substring-no-properties beg end)
+                        (plist-get snapshot :new-text)))
+      (user-error "Buffer changed since preview, refusing to overwrite edits"))
+    (list (marker-position beg) (marker-position end)
+          (plist-get snapshot :old-text))))
+
 (defun inline-diff--restore-snapshots ()
-  "Restore every pending inline-diff snapshot.
-Snapshots are restored from bottom to top so earlier replacements do
-not invalidate later marker positions."
-  (dolist (snapshot inline-diff--snapshots)
-    (let ((beg (plist-get snapshot :beg))
-          (end (plist-get snapshot :end))
-          (new-text (plist-get snapshot :new-text)))
-      (when (or (not (markerp beg))
-                (not (markerp end))
-                (not (marker-position beg))
-                (not (marker-position end))
-                (not (equal (buffer-substring-no-properties
-                             (marker-position beg) (marker-position end))
-                            new-text)))
-        (user-error "Buffer changed since preview; refusing to overwrite edits"))))
-  (dolist (snapshot (sort (copy-sequence inline-diff--snapshots)
-                          (lambda (a b)
-                            (> (marker-position (plist-get a :beg))
-                               (marker-position (plist-get b :beg))))))
-    (let ((beg (plist-get snapshot :beg))
-          (end (plist-get snapshot :end))
-          (old-text (plist-get snapshot :old-text)))
-      (when (and (markerp beg)
-                 (markerp end)
-                 (marker-position beg)
-                 (marker-position end))
-        (delete-region (marker-position beg) (marker-position end))
-        (goto-char (marker-position beg))
-        (insert old-text)))))
+  "Validate the entire batch before restoring snapshots from bottom to top."
+  ;; Freeze positions so restoring one range cannot advance a neighbor's end.
+  (let ((ranges (mapcar #'inline-diff--rollback-range inline-diff--snapshots)))
+    (atomic-change-group
+      (dolist (range (sort ranges (lambda (a b) (> (car a) (car b)))))
+        (pcase-let ((`(,beg ,end ,old-text) range))
+          (delete-region beg end)
+          (goto-char beg)
+          (insert old-text))))))
 
 ;;; Hooks
 
