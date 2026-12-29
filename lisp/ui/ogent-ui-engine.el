@@ -1267,13 +1267,6 @@ Skip provider fallback when NO-RECOVERY is non-nil."
          request (if-let* ((warning (ogent-ui--replay-warning request)))
                      (concat message "\n" warning)
                    message)))
-      ;; Flash error
-      (if (eq status 'aborted)
-          (ogent-theme-flash 'info "Request cancelled; partial response preserved")
-        (ogent-theme-flash 'error
-                           (format "Request failed: %s"
-                                   (truncate-string-to-width
-                                    message 50 nil nil "..."))))
       ;; Aborts are deliberate; only genuine failures enter the
       ;; headless retry/failover pipeline.
       (unless (or no-recovery (eq status 'aborted)
@@ -1283,11 +1276,6 @@ Skip provider fallback when NO-RECOVERY is non-nil."
       (when (ogent-ui--response-owned-p request)
         (ogent-ui--maybe-store-zen-result-title request)
         (ogent-ui--maybe-preview-zen-edit request))
-      ;; Flash success with latency info
-      (let ((latency (ogent-ui--format-latency request)))
-        (ogent-theme-flash 'success
-                           (format "Response complete%s"
-                                   (if latency (format " (%s)" latency) ""))))
       ;; Record the completion for the analytics eval loop (self-guards
       ;; on `ogent-analytics-enabled'; only successful responses count).
       ;; Analytics is a side channel: never let it break request close.
@@ -1311,8 +1299,7 @@ Skip provider fallback when NO-RECOVERY is non-nil."
   "Finalize REQUEST, optionally including ERROR-MESSAGE.
 FINAL-STATUS overrides the default terminal status.
 Skip provider fallback for local errors when NO-RECOVERY is non-nil.
-The src block is already closed; this just updates status and folds.
-Provides visual feedback via mode-line flash."
+Update the status, fold the prompt and notify completion observers once."
   (ogent-ui--cancel-watchdog request)
   (remhash (ogent-ui-request-id request) ogent-ui--request-table)
   (unless (ogent-ui-request-closed request)
@@ -1356,11 +1343,14 @@ Provides visual feedback via mode-line flash."
                                 (ogent-ui-request-context request))
   ;; Settle the fan-out group before notifying completion listeners.
   (ogent-ui--fanout-maybe-finish request)
-  (ogent-notify-completion
-   (list :model (plist-get (ogent-ui-request-model request) :id)
-         :status (ogent-ui-request-status request)
-         :start-time (ogent-ui-request-start-time request)
-         :end-time (ogent-ui-request-end-time request))))
+  (let ((buffer (ogent-ui-request-buffer request)))
+    (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
+      (ogent-notify-completion
+       (list :request request
+             :model (plist-get (ogent-ui-request-model request) :id)
+             :status (ogent-ui-request-status request)
+             :start-time (ogent-ui-request-start-time request)
+             :end-time (ogent-ui-request-end-time request))))))
 
 (defun ogent-ui--make-callback (request-id &optional owner)
   "Return a gptel callback that streams into REQUEST-ID.

@@ -24,11 +24,13 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'seq)
 (require 'subr-x)
 (require 'url)
 
 ;; Forward declaration for ogent-tool-registry
 (defvar ogent-tool-registry)
+(declare-function ogent-unregister-tool "ogent-models" (name))
 
 (defgroup ogent-mcp nil
   "MCP (Model Context Protocol) integration for ogent."
@@ -106,6 +108,7 @@ servers you fully trust."
 (cl-defstruct ogent-mcp-connection
   "State for an MCP server connection."
   name             ; Server name (string)
+  (owner-id (make-symbol "mcp-owner")) ; Unique across reconnects
   transport        ; Transport symbol: `stdio' (default) or `http'
   url              ; Endpoint URL when transport is `http'
   session-id       ; Mcp-Session-Id assigned by an http server, if any
@@ -657,18 +660,37 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
 
 ;;; Tool Discovery and Registration
 
+(defun ogent-mcp--list-all (conn kind callback)
+  "Collect pages of KIND from CONN and pass the full list to CALLBACK.
+Keep the previous catalog on failure, a cursor cycle or over 256 pages."
+  (let ((method (format "%s/list" kind))
+        (seen (make-hash-table :test #'equal))
+        items)
+    (cl-labels
+        ((receive (result err)
+           (let ((next (alist-get 'nextCursor result)))
+             (if (or err (not (assq kind result))
+                     (and next (or (not (stringp next)) (gethash next seen)
+                                   (>= (hash-table-count seen) 255))))
+                 (message "ogent-mcp: Failed to list %s from '%s': %s"
+                          kind (ogent-mcp-connection-name conn)
+                          (or (alist-get 'message err)
+                              "Invalid page, repeated cursor or page limit"))
+               (dolist (item (ogent-mcp--array-to-list (alist-get kind result)))
+                 (push item items))
+               (if (null next)
+                   (funcall callback (nreverse items))
+                 (puthash next t seen)
+                 (ogent-mcp--request conn method `((cursor . ,next)) #'receive))))))
+      (ogent-mcp--request conn method nil #'receive))))
+
 (defun ogent-mcp--refresh-tools (conn)
   "Refresh the tool list from CONN."
-  (ogent-mcp--request conn "tools/list" nil
-                      (lambda (result error-obj)
-                        (if error-obj
-                            (message "ogent-mcp: Failed to list tools from '%s': %s"
-                                     (ogent-mcp-connection-name conn)
-                                     (alist-get 'message error-obj))
-                          (let ((tools (ogent-mcp--array-to-list
-                                        (alist-get 'tools result))))
-                            (setf (ogent-mcp-connection-tools conn) tools)
-                            (ogent-mcp--register-tools conn tools))))))
+  (ogent-mcp--list-all
+   conn 'tools
+   (lambda (tools)
+     (setf (ogent-mcp-connection-tools conn) tools)
+     (ogent-mcp--register-tools conn tools))))
 
 (defun ogent-mcp--schema-to-args (input-schema)
   "Convert MCP INPUT-SCHEMA to ogent tool args format."
@@ -691,7 +713,7 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
 (defun ogent-mcp--register-tools (conn tools)
   "Register TOOLS from CONN with ogent's tool registry."
   (let ((server-name (ogent-mcp-connection-name conn)))
-    (ogent-mcp--unregister-tools server-name)
+    (ogent-mcp--unregister-tools conn)
     (dolist (tool tools)
       (let* ((name (alist-get 'name tool))
              (description (or (alist-get 'description tool) ""))
@@ -713,6 +735,7 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
                                          value))))))
         ;; Add to ogent-tool-registry
         (let ((spec `(:name ,tool-sym
+                            :mcp-owner ,(ogent-mcp-connection-owner-id conn)
                             :function ,tool-sym
                             :description ,(format "[MCP:%s] %s" server-name description)
                             :args ,args
@@ -728,6 +751,18 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
           (push spec ogent-tool-registry))
         (message "ogent-mcp: Registered tool %s from '%s'" name server-name)))))
 
+(defun ogent-mcp--render-result (result)
+  "Return plain text for text-only RESULT or JSON for typed content."
+  (let ((content (alist-get 'content result))
+        (structured (assq 'structuredContent result)))
+    (if (or structured
+            (seq-some (lambda (item)
+                        (not (equal (alist-get 'type item) "text")))
+                      content))
+        (json-encode `((content . ,(vconcat content))
+                       ,@(when structured (list structured))))
+      (ogent-mcp--extract-text-content content))))
+
 (defun ogent-mcp--call-tool (conn tool-name args)
   "Call TOOL-NAME on CONN with ARGS and return result."
   (let* ((params `((name . ,tool-name)
@@ -737,14 +772,11 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
     (if (cdr response)
         ;; Error
         (error "MCP tool error: %s" (alist-get 'message (cdr response)))
-      ;; Success - extract content
       (let* ((result (car response))
-             (content (alist-get 'content result))
-             (is-error (alist-get 'isError result)))
-        (if (ogent-mcp--json-true-p is-error)
-            (error "Tool execution error: %s"
-                   (ogent-mcp--extract-text-content content))
-          (ogent-mcp--extract-text-content content))))))
+             (output (ogent-mcp--render-result result)))
+        (if (ogent-mcp--json-true-p (alist-get 'isError result))
+            (error "Tool execution error: %s" output)
+          output)))))
 
 (defun ogent-mcp--args-to-alist (args)
   "Convert ARGS plist to alist for JSON encoding."
@@ -773,18 +805,18 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
                 (ogent-mcp--json-value item))) value))
    (t value)))
 
-(defun ogent-mcp--unregister-tools (server-name)
-  "Remove SERVER-NAME's tools and invalidate registered gptel objects."
-  (let ((prefix (format "mcp-%s-" server-name)))
+(defun ogent-mcp--unregister-tools (conn)
+  "Remove only tools owned by CONN from ogent and gptel."
+  (let ((owner (ogent-mcp-connection-owner-id conn)))
     (dolist (spec ogent-tool-registry)
-      (let ((name (plist-get spec :name)))
-        (when (string-prefix-p prefix (symbol-name name))
-          (when (fboundp name) (fmakunbound name)))))
+      (when (eq owner (plist-get spec :mcp-owner))
+        (let ((name (plist-get spec :name)))
+          (fmakunbound name)
+          (when (fboundp 'ogent-unregister-tool)
+            (ogent-unregister-tool name)))))
     (setq ogent-tool-registry
-          (cl-remove-if (lambda (spec)
-                          (string-prefix-p prefix (symbol-name (plist-get spec :name))))
-                        ogent-tool-registry))
-    (when (fboundp 'ogent-register-tools) (ogent-register-tools))))
+          (cl-remove owner ogent-tool-registry
+                     :key (lambda (spec) (plist-get spec :mcp-owner))))))
 
 (defun ogent-mcp--extract-text-content (content)
   "Extract text from MCP CONTENT array."
@@ -798,32 +830,20 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
 
 (defun ogent-mcp--refresh-resources (conn)
   "Refresh the resource list from CONN."
-  (when (alist-get 'resources (ogent-mcp-connection-capabilities conn))
-    (ogent-mcp--request conn "resources/list" nil
-                        (lambda (result error-obj)
-                          (if error-obj
-                              (message "ogent-mcp: Failed to list resources from '%s': %s"
-                                       (ogent-mcp-connection-name conn)
-                                       (alist-get 'message error-obj))
-                            (setf (ogent-mcp-connection-resources conn)
-                                  (ogent-mcp--array-to-list
-                                   (alist-get 'resources result))))))))
+  (when (assq 'resources (ogent-mcp-connection-capabilities conn))
+    (ogent-mcp--list-all
+     conn 'resources
+     (lambda (items) (setf (ogent-mcp-connection-resources conn) items)))))
 
 ;;; Prompt Discovery
 
 (defun ogent-mcp--refresh-prompts (conn)
   "Refresh the prompt list from CONN.
 Only query the server when its capabilities include prompts."
-  (when (alist-get 'prompts (ogent-mcp-connection-capabilities conn))
-    (ogent-mcp--request conn "prompts/list" nil
-                        (lambda (result error-obj)
-                          (if error-obj
-                              (message "ogent-mcp: Failed to list prompts from '%s': %s"
-                                       (ogent-mcp-connection-name conn)
-                                       (alist-get 'message error-obj))
-                            (setf (ogent-mcp-connection-prompts conn)
-                                  (ogent-mcp--array-to-list
-                                   (alist-get 'prompts result))))))))
+  (when (assq 'prompts (ogent-mcp-connection-capabilities conn))
+    (ogent-mcp--list-all
+     conn 'prompts
+     (lambda (items) (setf (ogent-mcp-connection-prompts conn) items)))))
 
 ;;; Public API
 
@@ -953,7 +973,7 @@ connection object; no request is sent until initialization."
     (setf (ogent-mcp-connection-streams conn) nil)
     (remhash server-name ogent-mcp--connections)
     ;; Remove registered tools
-    (ogent-mcp--unregister-tools server-name)
+    (ogent-mcp--unregister-tools conn)
     (message "ogent-mcp: Disconnected from '%s'" server-name)))
 
 ;;;###autoload

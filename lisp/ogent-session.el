@@ -17,6 +17,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'org)
 (require 'ogent-file)
 
@@ -60,6 +61,9 @@ When non-nil, sessions can be linked to org-roam nodes."
   :type 'boolean
   :group 'ogent-session)
 
+(defvar-local ogent-session-buffer-p nil
+  "Non-nil means append level-two requests at the end of this buffer.")
+
 (defvar-local ogent-persist--id nil
   "Unique identifier for the current session.
 Generated on creation or first save and preserved across loads.")
@@ -95,8 +99,11 @@ Returns a string in the format: ogent-YYYYMMDD-HHMMSS-RANDOM"
           (format-time-string "%Y%m%d-%H%M%S")
           (random 65536)))
 
-(defun ogent-session-initialize ()
-  "Give a new conversation a persistent identity before its first save."
+(defun ogent-session-initialize (&optional kind)
+  "Initialize a conversation of KIND `companion' or `org'.
+Preserve an existing identity and, when KIND is nil, the insertion policy."
+  (when kind
+    (setq-local ogent-session-buffer-p (eq kind 'companion)))
   (unless ogent-persist--id
     (setq-local ogent-persist--id (ogent-persist--generate-id)
                 ogent-persist--start-time (current-time))))
@@ -114,6 +121,7 @@ Returns a plist with :id, :models, :start-time, :title, :project."
         (title (or (ogent-persist--preamble-value "title")
                    (buffer-name))))
     (list :id id
+          :kind (if ogent-session-buffer-p 'companion 'org)
           :models models
           :start-time start-time
           :title title
@@ -171,7 +179,7 @@ The result is an alist mapping upper-case keyword names to values."
        (member (upcase (match-string-no-properties 1))
                '("TITLE" "OGENT-SESSION-ID" "OGENT-SESSION-START"
                  "OGENT-SESSION-MODELS" "OGENT-SESSION-PROJECT"
-                 "OGENT-SESSION-ROAM"))))
+                 "OGENT-SESSION-KIND" "OGENT-SESSION-ROAM"))))
 
 (defun ogent-persist--strip-metadata-preamble ()
   "Remove ogent-managed metadata lines from the initial Org preamble.
@@ -203,6 +211,8 @@ puts after them, so saving again does not add another one."
     (concat
      (format "#+title: %s\n" title)
      (format "#+OGENT-SESSION-ID: %s\n" id)
+     (when-let* ((kind (plist-get metadata :kind)))
+       (format "#+OGENT-SESSION-KIND: %s\n" kind))
      (format "#+OGENT-SESSION-START: %s\n"
              (format-time-string "%Y-%m-%d %H:%M:%S" start-time))
      (when models
@@ -218,6 +228,7 @@ puts after them, so saving again does not add another one."
   "Parse session metadata from current buffer's Org keywords."
   (let* ((keywords (ogent-persist--preamble-keywords))
          (id (cdr (assoc "OGENT-SESSION-ID" keywords)))
+         (kind (cdr (assoc "OGENT-SESSION-KIND" keywords)))
          (models-value (cdr (assoc "OGENT-SESSION-MODELS" keywords)))
          (start-value (cdr (assoc "OGENT-SESSION-START" keywords)))
          (title (cdr (assoc "TITLE" keywords)))
@@ -231,6 +242,8 @@ puts after them, so saving again does not add another one."
                          (error nil)))))
     (when id
       (list :id id :models models :start-time start-time
+            ;; Append safely in older transcripts that predate this keyword.
+            :kind (if (or (null kind) (equal kind "companion")) 'companion 'org)
             :title title :project project :roam-id roam-id))))
 
 (defun ogent-persist--apply-metadata (metadata)
@@ -349,7 +362,8 @@ Keep edits in the active session or open a separate copy from elsewhere."
           (insert content)
           (goto-char (point-min))
           (when-let* ((metadata (ogent-persist--parse-metadata-from-buffer)))
-            (ogent-persist--apply-metadata metadata))
+            (ogent-persist--apply-metadata metadata)
+            (ogent-session-initialize (plist-get metadata :kind)))
           (setq-local ogent-persist--file-path filename
                       ogent-persist--revision (buffer-hash))
           (set-buffer-modified-p nil)
@@ -420,8 +434,7 @@ Adds to `ogent-persist--models' if not already present."
   "Save a new or modified session on buffer kill when configured."
   (when (and (derived-mode-p 'org-mode)
              ogent-session-auto-save
-             (or ogent-persist--id ogent-persist--file-path
-                 (bound-and-true-p ogent-session-buffer-p))
+             (or ogent-persist--id ogent-persist--file-path)
              (or (null ogent-persist--file-path) (buffer-modified-p)))
     (cond
      ((eq ogent-session-auto-save t)
@@ -549,7 +562,18 @@ Adds to `ogent-persist--models' if not already present."
               (file (plist-get session :file))
               (title (or (plist-get session :title) file)))
     (when (yes-or-no-p (format "Delete session \"%s\"? " title))
-      (delete-file file)
+      ;; Resolve aliases before deletion.  Detach only after it succeeds.
+      (let ((owners
+             (cl-loop for buffer in (buffer-list)
+                      for path = (buffer-local-value 'ogent-persist--file-path buffer)
+                      when (and path (file-equal-p file path))
+                      collect buffer)))
+        (delete-file file)
+        (dolist (buffer owners)
+          (with-current-buffer buffer
+            (ogent-persist--apply-metadata nil)
+            (setq-local ogent-persist--file-path nil
+                        ogent-persist--revision nil))))
       (message "Deleted: %s" (file-name-nondirectory file))
       (ogent-history-refresh))))
 

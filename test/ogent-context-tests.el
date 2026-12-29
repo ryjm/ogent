@@ -130,6 +130,28 @@
                                                         "Root Overview"))))
                                  (kill-buffer source-buffer))))))
 
+(ert-deftest ogent-context-build-distinguishes-preamble-from-failure ()
+  "Keep source context in a preamble but report a broken Org node."
+  (with-temp-buffer
+    (insert "Source")
+    (let ((source (current-buffer)))
+      (with-temp-buffer
+        (org-mode)
+        (insert "#+title: Topic\n* Heading\n")
+        (goto-char (point-min))
+        (let ((context (ogent-context-build-with-source source)))
+          (should (plist-get context :source-context))
+          (should-not (plist-get context :root)))
+        (cl-letf (((symbol-function 'ogent-context--node-from-element)
+                   (lambda (&rest _) (error "Invalid node"))))
+          (let ((err (should-error
+                      (ogent-context-build-with-source source nil nil (point-max))
+                      :type 'ogent-context-build-error)))
+            (should (string-search "Invalid node" (error-message-string err))))
+          (goto-char (point-max))
+          (should-error (ogent-context-build-for-buffer)
+                        :type 'ogent-context-build-error))))))
+
 (ert-deftest ogent-context-build-with-source-respects-exclusions ()
   "Combined context filters dependencies using excluded handles."
   (ogent-test-with-fixture "data/fixture.org"

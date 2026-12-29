@@ -93,7 +93,8 @@ nil - No notification (default)
 (defcustom ogent-after-completion-hook nil
   "Run this hook when a request finishes, fails or is aborted.
 Each function receives a plist with the :model id, the :status `done',
-`error' or `aborted', :start-time and :end-time."
+`error' or `aborted', :start-time and :end-time.  For UI requests,
+:request holds the completed `ogent-ui-request' object."
   :type 'hook
   :group 'ogent-mode)
 
@@ -327,9 +328,8 @@ This wrapper preserves the current buffer and window configuration."
      nil)))
 
 (defun ogent-notify-completion (request)
-  "Trigger completion notification based on `ogent-notify-on-completion'.
-REQUEST is a plist containing :model, :status, :start-time, :end-time.
-Runs `ogent-after-completion-hook' with REQUEST as argument."
+  "Pass the REQUEST plist to `ogent-after-completion-hook'.
+Then notify the user according to `ogent-notify-on-completion'."
   (when request
     ;; Run hook first
     (ogent--run-request-observers 'ogent-after-completion-hook request)

@@ -3,6 +3,7 @@
 (require 'ogent-test-helper)
 (require 'ogent-session)
 (require 'ogent-companion)
+(require 'ogent-ui-engine)
 (require 'org)
 
 (ert-deftest ogent-persist-ensures-directory ()
@@ -63,6 +64,7 @@
           
           (let ((metadata (ogent-persist--parse-metadata-from-buffer)))
             (should (equal (plist-get metadata :id) "parsed-001"))
+            (should (eq (plist-get metadata :kind) 'companion))
             (should (equal (plist-get metadata :models) '("gpt-4" "claude-3")))
             (should (equal (plist-get metadata :title) "Parsed Session"))
             (should (plist-get metadata :start-time))))
@@ -95,6 +97,7 @@
             (should (derived-mode-p 'org-mode))
             ;; Check metadata was restored
             (should ogent-persist--id)
+            (should-not ogent-session-buffer-p)
             (should (equal ogent-persist--models '("gpt-4")))
             (should ogent-persist--start-time)
             (should (equal ogent-persist--file-path saved-file))
@@ -108,6 +111,29 @@
         (kill-buffer test-buffer))
       (when (buffer-live-p loaded-buffer)
         (kill-buffer loaded-buffer)))))
+
+(ert-deftest ogent-persist-loaded-companion-appends-requests ()
+  "Append level-two requests from earlier and final responses after reload."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (ogent-session-auto-save nil)
+         (companion (with-temp-buffer (ogent-companion-get-or-create)))
+         loaded)
+    (save-window-excursion
+      (unwind-protect
+          (let ((file (with-current-buffer companion
+                        (insert "** Request: A\n*** Response (m)\nFirst answer\n"
+                                "** Request: B\n*** Response (m)\nLast answer\n")
+                        (ogent-session-save))))
+            (setq loaded (ogent-session-load file))
+            (dolist (answer '("Last answer" "First answer"))
+              (goto-char (point-min))
+              (search-forward answer)
+              (let ((end (point-max)))
+                (ogent-ui--create-response-block "Next" nil '(:id "m"))
+                (goto-char end)
+                (should (looking-at-p "^\\*\\* Request: Next$")))))
+        (kill-buffer companion)
+        (when (buffer-live-p loaded) (kill-buffer loaded))))))
 
 (ert-deftest ogent-persist-save-narrowed-session ()
   "Save the entire transcript and title without changing the restriction."
@@ -522,6 +548,33 @@
       (kill-buffer buffer))))
 
 ;;; Session At Point Tests
+
+(ert-deftest ogent-history-delete-detaches-all-live-copies ()
+  "Keep edits in memory without saving a deleted session again on kill."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (ogent-session-auto-save t)
+         (original (with-temp-buffer (ogent-companion-get-or-create)))
+         (file (with-current-buffer original (ogent-session-save))))
+    (save-window-excursion
+      (let ((owners (list original (ogent-session-load file))))
+        (unwind-protect
+            (progn
+              (dolist (owner owners)
+                (with-current-buffer owner (insert "Unsaved\n")))
+              (with-temp-buffer
+                (insert (propertize "Entry" 'ogent-history-session (list :file file)))
+                (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
+                          ((symbol-function 'ogent-history-refresh) #'ignore))
+                  (ogent-history-delete)))
+              (dolist (owner owners)
+                (with-current-buffer owner
+                  (should (buffer-modified-p))
+                  (should (string-suffix-p "Unsaved\n" (buffer-string)))
+                  (should-not ogent-persist--file-path)
+                  (should-not ogent-persist--id)
+                  (should-not ogent-persist--revision))))
+          (mapc #'kill-buffer owners))))
+    (should-not (directory-files ogent-session-directory nil "\\.org\\'"))))
 
 (ert-deftest ogent-history-session-at-point-with-property ()
   "Test session-at-point returns the text property."

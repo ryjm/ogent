@@ -746,6 +746,47 @@
 
 ;;; Refresh Tools Tests
 
+(ert-deftest ogent-mcp-discovery-follows-cursors ()
+  "Publish every catalog in page order and register tools from both pages."
+  (let ((conn (make-ogent-mcp-connection
+               :name "pages" :capabilities '((resources) (prompts))))
+        (ogent-tool-registry nil)
+        (expected '(((name . "first")) ((name . "last")))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ogent-mcp--request)
+                   (lambda (_conn method params callback)
+                     (let ((key (intern (car (split-string method "/")))))
+                       (if params
+                           (progn
+                             (should (equal params '((cursor . "opaque"))))
+                             (funcall callback `((,key . [((name . "last"))])) nil))
+                         (funcall callback `((,key . [((name . "first"))])
+                                             (nextCursor . "opaque")) nil))))))
+          (ogent-mcp--refresh-tools conn)
+          (ogent-mcp--refresh-resources conn)
+          (ogent-mcp--refresh-prompts conn)
+          (should (equal (ogent-mcp-connection-tools conn) expected))
+          (should (equal (ogent-mcp-connection-resources conn) expected))
+          (should (equal (ogent-mcp-connection-prompts conn) expected))
+          (should (fboundp 'mcp-pages-first))
+          (should (fboundp 'mcp-pages-last)))
+      (ogent-mcp--unregister-tools conn))))
+
+(ert-deftest ogent-mcp-discovery-rejects-incomplete-catalogs ()
+  "Keep the last complete catalog on a cursor cycle or a later error."
+  (dolist (failure '(nil ((message . "Failed"))))
+    (let ((conn (make-ogent-mcp-connection :name "pages" :tools '(old)))
+          (ogent-tool-registry nil)
+          (calls 0))
+      (cl-letf (((symbol-function 'ogent-mcp--request)
+                 (lambda (_conn _method params callback)
+                   (should (<= (cl-incf calls) 2))
+                   (funcall callback '((tools . []) (nextCursor . "again"))
+                            (and params failure)))))
+        (ogent-mcp--refresh-tools conn)
+        (should (= calls 2))
+        (should (equal (ogent-mcp-connection-tools conn) '(old)))))))
+
 (ert-deftest ogent-mcp--refresh-tools-updates-connection ()
   "ogent-mcp--refresh-tools stores tools on connection."
   (let ((ogent-mcp--request-id 0)
@@ -787,6 +828,21 @@
         (should (string-match-p "test-srv" message-log))))))
 
 ;;; Call Tool Tests
+
+(ert-deftest ogent-mcp-tool-retains-typed-results ()
+  "Preserve structured data, nontext items and mixed content as JSON."
+  (dolist (result '(((structuredContent . ((count . 7))))
+                    ((content . [((type . "image") (data . "abc"))]))
+                    ((content . [((type . "text") (text . "caption"))
+                                 ((type . "resource") (resource . ((uri . "a"))))])
+                     (structuredContent . ((count . 2))))))
+    (cl-letf (((symbol-function 'ogent-mcp--request-sync)
+               (lambda (&rest _) (cons result nil))))
+      (let ((decoded (json-read-from-string (ogent-mcp--call-tool nil "x" nil))))
+        (should (equal (alist-get 'structuredContent decoded)
+                       (alist-get 'structuredContent result)))
+        (should (equal (alist-get 'content decoded)
+                       (or (alist-get 'content result) [])))))))
 
 (ert-deftest ogent-mcp--call-tool-returns-text-content ()
   "ogent-mcp--call-tool returns text content on success."
@@ -882,22 +938,26 @@
 ;;; Disconnect Tests
 
 (ert-deftest ogent-mcp-disconnect-removes-connection ()
-  "ogent-mcp-disconnect removes connection and registered tools."
+  "Remove only the disconnecting owner's tools despite shared prefixes."
   (let ((ogent-mcp--connections (make-hash-table :test 'equal))
-        (ogent-tool-registry
-         (list '(:name mcp-srv-read :function ignore)
-               '(:name mcp-srv-write :function ignore)
-               '(:name other-tool :function ignore))))
-    (let ((conn (make-ogent-mcp-connection
-                 :name "srv" :status 'ready :process nil)))
-      (puthash "srv" conn ogent-mcp--connections)
-      (cl-letf (((symbol-function 'message) #'ignore))
-        (ogent-mcp-disconnect "srv"))
-      ;; Connection should be removed
-      (should-not (gethash "srv" ogent-mcp--connections))
-      ;; MCP tools should be removed, others preserved
-      (should (= 1 (length ogent-tool-registry)))
-      (should (eq 'other-tool (plist-get (car ogent-tool-registry) :name))))))
+        (ogent-tool-registry '((:name mcp-alpha-local :function ignore)))
+        (alpha (make-ogent-mcp-connection :name "alpha"))
+        (beta (make-ogent-mcp-connection :name "alpha-beta")))
+    (unwind-protect
+        (progn
+          (puthash "alpha" alpha ogent-mcp--connections)
+          (ogent-mcp--register-tools beta '(((name . "read"))))
+          (ogent-mcp--register-tools alpha '(((name . "write"))))
+          (should (fboundp 'mcp-alpha-write))
+          (ogent-mcp-disconnect "alpha")
+          (should-not (gethash "alpha" ogent-mcp--connections))
+          (should-not (fboundp 'mcp-alpha-write))
+          (should-not (ogent-tool-spec-get 'mcp-alpha-write))
+          (should (fboundp 'mcp-alpha-beta-read))
+          (should (ogent-tool-spec-get 'mcp-alpha-beta-read))
+          (should (ogent-tool-spec-get 'mcp-alpha-local)))
+      (ogent-mcp--unregister-tools alpha)
+      (ogent-mcp--unregister-tools beta))))
 
 (ert-deftest ogent-mcp-disconnect-kills-live-process ()
   "ogent-mcp-disconnect kills a live process."

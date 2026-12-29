@@ -1000,6 +1000,19 @@ Return a plist with :root, :ancestors, :handles, :dependencies,
     (append (ogent-context-build point excluded)
             (list :excluded-handles excluded :pinned (ogent-pinned-items-valid)))))
 
+(define-error 'ogent-context-build-error "Cannot build Org context" 'user-error)
+
+(defun ogent-context--build-at-heading (builder &optional position)
+  "Call BUILDER at POSITION or point, returning nil in the Org preamble.
+Signal `ogent-context-build-error' if constructing the subtree fails."
+  (condition-case err
+      (org-with-wide-buffer
+       (when position (goto-char position))
+       (unless (org-before-first-heading-p)
+         (funcall builder position)))
+    (error
+     (signal 'ogent-context-build-error (list (error-message-string err))))))
+
 ;;;###autoload
 (defun ogent-context-build-for-buffer (&optional buffer region-start region-end)
   "Build context from BUFFER, handling Org and non-Org modes.
@@ -1009,11 +1022,8 @@ Return a plist with :source-context for non-Org or standard Org context keys."
   (let ((buf (or buffer (current-buffer))))
     (with-current-buffer buf
       (if (derived-mode-p 'org-mode)
-          ;; Org buffer: use standard context building
-          (condition-case nil
-              (ogent-context-build)
-            ;; If no heading found, return minimal context
-            (error (list :root nil :ancestors nil :handles nil :dependencies nil)))
+          (or (ogent-context--build-at-heading #'ogent-context-build)
+              (list :root nil :ancestors nil :handles nil :dependencies nil))
         ;; Non-Org buffer: build source context
         (let ((source-ctx (ogent-context--build-source-context
                            buf region-start region-end)))
@@ -1039,9 +1049,8 @@ Return context with both Org structure (if any), source code, and pinned items."
                        (ogent-context--build-source-context
                         source-buffer region-start region-end)))
          (org-ctx (when (derived-mode-p 'org-mode)
-                    (condition-case nil
-                        (ogent-context-build-filtered org-point)
-                      (error nil))))
+                    (ogent-context--build-at-heading
+                     #'ogent-context-build-filtered org-point)))
          (pinned-items (or (plist-get org-ctx :pinned)
                            (ogent-pinned-items-valid))))
     (list :source-context source-ctx

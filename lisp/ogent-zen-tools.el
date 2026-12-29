@@ -20,13 +20,8 @@ the notebook buffer stays small as runs accumulate."
   name context args result status error heading time)
 
 (defvar-local ogent-zen--tool-runs nil
-  "Out-of-band tool calls for Zen requests in this buffer.
-A list of (HEADING-MARKER . RECORDS); HEADING-MARKER points at a Zen
-`Request:' heading and RECORDS is a list of `ogent-zen-tool-record' in
-chronological order.  Buffer-local and session-scoped: closing or
-reverting the buffer clears it.  Inspect entries with
-`ogent-zen-show-tool-calls'; durable history lives in the proof ledger
-and `ogent-debug-tool-history'.")
+  "Map request IDs to heading markers and chronological tool records.
+Weak keys let deleted requests expire when their text leaves undo history.")
 
 (defun ogent-zen--tool-record-active-p ()
   "Return non-nil when tool use should be recorded out of band here.
@@ -50,19 +45,37 @@ inline `:TOOL:' drawers."
        result))))
 
 (defun ogent-zen--tool-run-entry (heading-pos &optional create)
-  "Return the (MARKER . RECORDS) store entry for the request at HEADING-POS.
-With CREATE, make a fresh entry when none exists.  Drops entries whose
-heading marker has died."
-  (setq ogent-zen--tool-runs
-        (cl-remove-if-not (lambda (entry) (marker-position (car entry)))
-                          ogent-zen--tool-runs))
-  (or (cl-find-if (lambda (entry)
-                    (= (marker-position (car entry)) heading-pos))
-                  ogent-zen--tool-runs)
-      (when create
-        (let ((entry (cons (copy-marker heading-pos) nil)))
-          (push entry ogent-zen--tool-runs)
-          entry))))
+  "Return the (MARKER . RECORDS) entry for the request at HEADING-POS.
+With CREATE, give an unrecorded request a unique, buffer-local identity."
+  (let* ((id (get-text-property heading-pos 'ogent-zen-request-id))
+         (runs ogent-zen--tool-runs)
+         (entry (and id runs (gethash id runs)))
+         (marker (car entry)))
+    (cond
+     ;; Undo can restore the ID without restoring the marker.  A copied
+     ;; heading, however, must not take a still-owned ID.
+     ((and marker (eq (marker-buffer marker) (current-buffer))
+           (or (= marker heading-pos)
+               (org-with-wide-buffer
+                (not (eq id (get-text-property marker 'ogent-zen-request-id))))))
+      (unless (= marker heading-pos) (set-marker marker heading-pos))
+      entry)
+     (create
+      (unless runs
+        (setq-local ogent-zen--tool-runs
+                    (make-hash-table :test #'eq :weakness 'key)))
+      (let ((key (make-symbol "zen-request")))
+        (with-silent-modifications
+          (put-text-property heading-pos (1+ heading-pos)
+                             'ogent-zen-request-id key))
+        (puthash key (cons (copy-marker heading-pos t) nil)
+                 ogent-zen--tool-runs))))))
+
+(defun ogent-zen--forget-tool-run (id)
+  "Retire the tool records and refresh marker for request ID."
+  (when-let* ((entry (and id (gethash id ogent-zen--tool-runs))))
+    (set-marker (car entry) nil)
+    (remhash id ogent-zen--tool-runs)))
 
 (defun ogent-zen--refresh-request-safe (heading)
   "Refresh the Zen request overlay for HEADING marker, ignoring errors."
