@@ -159,7 +159,7 @@ smerge resolves whole lines.  Mark EDIT as applied and go to its start."
     (put-text-property line-start (1+ line-start) 'ogent-conflict-edit edit)
     (delete-region (point) (+ (point) (length old-lines)))
     (goto-char line-start)
-    (setf (ogent-edit-source-marker edit) (copy-marker line-start)
+    (setf (ogent-edit-source-marker edit) (copy-marker line-start t)
           (ogent-edit-status edit) 'applied)
     (unless (bound-and-true-p smerge-mode)
       (smerge-mode 1))))
@@ -202,26 +202,41 @@ Returns list of successfully applied edits."
 (defvar-local ogent-edit--pending-edits nil
   "List of pending `ogent-edit' structs in this buffer.")
 
+(defvar ogent-edit--overlay-list)
+
 (defun ogent-edit--track-edits (edits)
   "Add EDITS to the tracking list for current buffer."
   (setq ogent-edit--pending-edits
         (append ogent-edit--pending-edits edits)))
 
 (defun ogent-edit--find-edit-at-point ()
-  "Find the edit struct for the smerge conflict at point."
+  "Return the edit attached to the live conflict header at point."
   (when-let* (((bound-and-true-p smerge-mode))
-              (start (save-match-data
-                       (ignore-errors
-                         (smerge-match-conflict)
-                         (copy-marker (match-beginning 0))))))
-    (or (get-text-property start 'ogent-conflict-edit)
-        (cl-find start ogent-edit--pending-edits
-                 :key #'ogent-edit-source-marker :test #'equal))))
+              (start (save-excursion
+                       (save-match-data
+                         (ignore-errors
+                           (smerge-match-conflict)
+                           (match-beginning 0))))))
+    (let ((owner (get-text-property start 'ogent-conflict-edit)))
+      (cl-find-if
+       (lambda (edit)
+         (when-let* (((ogent-edit-p edit))
+                     (marker (ogent-edit-source-marker edit)))
+           (and (eq (ogent-edit-source-buffer edit) (current-buffer))
+                (markerp marker)
+                (eq (marker-buffer marker) (current-buffer))
+                (= (marker-position marker) start)
+                ;; Navigation markers for other views confer no ownership.
+                (or owner
+                    (and (eq (ogent-edit-status edit) 'applied)
+                         (not (cl-find edit ogent-edit--overlay-list
+                                       :key (lambda (ov)
+                                              (overlay-get ov 'ogent-edit)))))))))
+       (if owner (list owner) ogent-edit--pending-edits)))))
 
 ;;; Resolution Hooks
 
 (declare-function ogent-edit-diff--forget "ogent-edit-diff" (edits))
-(defvar ogent-edit--overlay-list)
 (defvar ogent-edit-preview--current-edit)
 
 (defun ogent-edit--resolved-p (edit)
@@ -321,33 +336,31 @@ Each function receives the `ogent-edit' struct.")
   "Accept the AI-proposed change at point (keep lower/new)."
   (interactive)
   (let ((edit (ogent-edit--find-edit-at-point)))
-    (unless (ogent-edit--own-conflict-p)
+    (unless (and edit (ogent-edit--own-conflict-p))
       (user-error "No ogent conflict at point"))
     (ogent-edit--check-unresolved edit)
     (smerge-keep-lower)
-    (when edit
-      (ogent-edit--resolve (list edit) 'accepted))))
+    (ogent-edit--resolve (list edit) 'accepted)))
 
 (defun ogent-edit-reject-current ()
   "Reject the AI-proposed change at point (keep upper/original)."
   (interactive)
   (let ((edit (ogent-edit--find-edit-at-point)))
-    (unless (ogent-edit--own-conflict-p)
+    (unless (and edit (ogent-edit--own-conflict-p))
       (user-error "No ogent conflict at point"))
     (ogent-edit--check-unresolved edit)
     (smerge-keep-upper)
-    (when edit
-      (ogent-edit--resolve (list edit) 'rejected))))
+    (ogent-edit--resolve (list edit) 'rejected)))
 
 (defun ogent-edit--resolve-all-smerge (resolver)
   "Resolve only ogent conflicts with RESOLVER, from bottom to top."
   (save-excursion
     (goto-char (point-max))
     (while (re-search-backward "^<<<<<<< original$" nil t)
-      (when (ogent-edit--own-conflict-p)
-        (let ((edit (ogent-edit--find-edit-at-point)))
-          (unless (and edit (ogent-edit--resolved-p edit))
-            (save-excursion (funcall resolver))))))))
+      (when-let* ((edit (ogent-edit--find-edit-at-point))
+                  ((not (ogent-edit--resolved-p edit)))
+                  ((ogent-edit--own-conflict-p)))
+        (save-excursion (funcall resolver))))))
 
 (defun ogent-edit-accept-all ()
   "Accept every AI-proposed edit in current buffer."
@@ -688,23 +701,26 @@ Signals error if no overlay found."
       (?m (ogent-edit-overlay-merge ov)))))
 
 (defun ogent-edit--check-overlay-source (ov)
-  "Require OV to cover the original source text in the current buffer."
+  "Return the edit in OV if it still covers its original source text."
   (unless (and (eq (overlay-buffer ov) (current-buffer))
-               (not (ogent-edit--resolved-p (overlay-get ov 'ogent-edit)))
-               (equal (ogent-edit-old-text (overlay-get ov 'ogent-edit))
-                      (buffer-substring-no-properties
-                       (overlay-start ov) (overlay-end ov))))
-    (user-error "Source changed since preview; refusing to overwrite edits")))
+               (<= (point-min) (overlay-start ov) (overlay-end ov) (point-max)))
+    (user-error "Preview is outside the accessible buffer"))
+  (let ((edit (overlay-get ov 'ogent-edit)))
+    (ogent-edit--check-unresolved edit)
+    (unless (equal (ogent-edit-old-text edit)
+                   (buffer-substring-no-properties
+                    (overlay-start ov) (overlay-end ov)))
+      (user-error "Source changed since preview; refusing to overwrite edits"))
+    edit))
 
 (defun ogent-edit-overlay-accept (&optional ov)
   "Accept the edit in overlay OV, replacing original with new text."
   (interactive)
   (let* ((ov (or ov (ogent-edit--overlay-at)))
-         (edit (overlay-get ov 'ogent-edit))
+         (edit (ogent-edit--check-overlay-source ov))
          (new-text (overlay-get ov 'ogent-new-text))
          (start (overlay-start ov))
          (end (overlay-end ov)))
-    (ogent-edit--check-overlay-source ov)
     (atomic-change-group
       (goto-char start)
       (delete-region start end)
@@ -755,13 +771,13 @@ Signals error if no overlay found."
   "Convert overlay OV to smerge conflict markers."
   (interactive)
   (let* ((ov (or ov (ogent-edit--overlay-at)))
+         (edit (ogent-edit--check-overlay-source ov))
          (new-text (overlay-get ov 'ogent-new-text))
          (start (overlay-start ov))
          (end (overlay-end ov)))
-    (ogent-edit--check-overlay-source ov)
-    ;; Remove overlay
+    (atomic-change-group
+      (ogent-edit--insert-conflict edit start end new-text))
     (ogent-edit--overlay-cleanup ov)
-    (ogent-edit--insert-conflict (overlay-get ov 'ogent-edit) start end new-text)
     (message "Converted to smerge conflict. Use smerge commands to resolve.")))
 
 (defun ogent-edit--overlay-cleanup (ov)
@@ -846,10 +862,19 @@ Returns list of successfully applied edits."
   (mapc #'ogent-edit--check-unresolved ogent-edit-inline-diff--edits))
 
 (defun ogent-edit-inline-diff--resolve-pending (status)
-  "Resolve the current inline preview with STATUS."
+  "Resolve only the current inline preview with STATUS."
   (let ((edits ogent-edit-inline-diff--edits))
+    ;; Detach before notifying observers, which may start another batch.
     (setq-local ogent-edit-inline-diff--edits nil)
     (ogent-edit--resolve edits status)))
+
+(defun ogent-edit-inline-diff--check-available (&optional append)
+  "Require a free preview unless APPEND continues the current batch."
+  (inline-diff-check-available append)
+  (when (and (not append) ogent-edit-inline-diff--edits)
+    (unless (cl-every #'ogent-edit--resolved-p ogent-edit-inline-diff--edits)
+      (user-error "Resolve the current inline diff first"))
+    (setq-local ogent-edit-inline-diff--edits nil)))
 
 (defun ogent-edit-inline-diff--accept-hook ()
   "Mark all pending inline-diff edits as accepted."
@@ -888,7 +913,7 @@ installed.  Use APPEND to continue the current batch."
       (user-error "Source buffer for edit %s is no longer available"
                   (ogent-edit-id edit)))
     (with-current-buffer buf
-      (inline-diff-check-available append)
+      (ogent-edit-inline-diff--check-available append)
       (ogent-edit--re-anchor edit)
       (ogent-edit--check-unresolved edit)
       (let* ((start (ogent-edit-start-pos edit))
@@ -904,7 +929,7 @@ installed.  Use APPEND to continue the current batch."
           (insert new-text))
         ;; Apply inline-diff highlighting to show changes
         (let ((new-end (+ start (length new-text))))
-          (inline-diff-words-region start new-end old-text t))
+          (inline-diff-words-region start new-end old-text append))
         (ogent-edit-inline-diff--install-hooks)
         (push edit ogent-edit-inline-diff--edits)
         ;; Keep status pending until the user accepts or rejects.
@@ -928,7 +953,7 @@ Returns list of successfully applied edits."
     (dolist (buf (delete-dups (mapcar #'ogent-edit-source-buffer sorted)))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (inline-diff-check-available))))
+          (ogent-edit-inline-diff--check-available))))
     (dolist (edit sorted)
       (condition-case err
           (progn
