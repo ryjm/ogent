@@ -42,17 +42,16 @@
   (when (processp process)
     ;; Pipe children have a separate process group on POSIX Emacs.  Killing
     ;; that group also closes inherited output pipes in shell grandchildren.
-    (condition-case nil
-        (when-let ((pid (process-id process)))
-          (signal-process (- pid) 9))
-      (error nil))
+    (ignore-errors
+      (when-let* ((pid (process-id process)))
+        (signal-process (- pid) 9)))
     (when (process-live-p process) (delete-process process))))
 
 (defun ogent-tool-process-cancel (process)
   "Cancel structured PROCESS and deliver its partial terminal result.
 Return non-nil when PROCESS had an active cancellation handler."
-  (when-let ((cancel (and (processp process)
-                          (process-get process 'ogent-cancel))))
+  (when-let* (((processp process))
+              (cancel (process-get process 'ogent-cancel)))
     (funcall cancel)
     t))
 
@@ -257,7 +256,7 @@ Retain partial output on a nonzero exit, timeout or cancellation."
 (defun ogent-tool-process--json-text (value)
   "Decode ripgrep text or base64 bytes from VALUE without human text parsing."
   (or (plist-get value :text)
-      (when-let ((bytes (plist-get value :bytes)))
+      (when-let* ((bytes (plist-get value :bytes)))
         (decode-coding-string (base64-decode-string bytes) 'utf-8-unix))
       ""))
 
