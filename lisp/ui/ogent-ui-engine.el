@@ -302,6 +302,7 @@ Returns a plist containing a streaming marker and block-start marker."
          (response-level (1+ request-level))
          (request-stars (ogent-ui--stars request-level))
          (response-stars (ogent-ui--stars response-level))
+         (id (ogent-ui--next-request-id))
          (model-id (plist-get model :id))
          (backend (plist-get model :backend))
          (payload (ogent-ui--render-prompt prompt context))
@@ -377,7 +378,9 @@ Returns a plist containing a streaming marker and block-start marker."
     (ogent-ui--hide-src-block-at block-start)
     ;; Include model name for multi-model fan-out disambiguation.
     (setq response-heading-pos (copy-marker (point)))
-    (insert (format "%s Response (%s)\n" response-stars model-id))
+    (insert (propertize (format "%s Response (%s)" response-stars model-id)
+                        'ogent-request-id id)
+            "\n")
     (let ((marker (copy-marker (point))))
       ;; Keep the next sibling headline on its own line even when the final
       ;; streamed chunk has no trailing newline.
@@ -392,7 +395,7 @@ Returns a plist containing a streaming marker and block-start marker."
                (fboundp 'ogent-zen-after-insert))
           (ogent-zen-after-insert request-heading-pos)
         (ogent-ui--maybe-refresh-zen))
-      (list :marker marker
+      (list :id id :marker marker
             :block-start block-start
             :response-pos response-heading-pos
             :request-heading-pos request-heading-pos
@@ -425,20 +428,23 @@ marker and Response heading position."
   (let* ((request-heading-pos (plist-get block :request-heading-pos))
          (response-level (plist-get block :response-heading-level))
          (response-stars (ogent-ui--stars response-level))
+         (id (ogent-ui--next-request-id))
          (model-id (plist-get model :id))
          response-heading-pos)
     (goto-char request-heading-pos)
     (org-end-of-subtree t t)
     (unless (bolp) (insert "\n"))
     (setq response-heading-pos (copy-marker (point)))
-    (insert (format "%s Response (%s)\n" response-stars model-id))
+    (insert (propertize (format "%s Response (%s)" response-stars model-id)
+                        'ogent-request-id id)
+            "\n")
     (let ((marker (copy-marker (point))))
       ;; Keep the next sibling headline on its own line even when the
       ;; final streamed chunk has no trailing newline.
       (insert "\n")
       (set-marker-insertion-type response-heading-pos t)
       (ogent-ui--maybe-refresh-zen)
-      (list :marker marker
+      (list :id id :marker marker
             :block-start (plist-get block :block-start)
             :response-pos response-heading-pos
             :request-heading-pos request-heading-pos
@@ -674,6 +680,38 @@ See `ogent-ui--fanout-maybe-finish-group'."
                                :fanout-group)))
     (ogent-ui--fanout-maybe-finish-group group)))
 
+(defvar-local ogent-ui--pending-retries nil
+  "Associate pending provider retry timers with their original requests.")
+
+(put 'ogent-ui--pending-retries 'permanent-local t)
+(put 'ogent-ui--on-buffer-kill 'permanent-local-hook t)
+
+(defun ogent-ui--on-buffer-kill ()
+  "Cancel pending retries and settle requests owned by this buffer."
+  (dolist (entry ogent-ui--pending-retries)
+    (cancel-timer (cdr entry))
+    (with-demoted-errors "ogent: fallback cleanup failed: %S"
+      (run-hook-with-args 'ogent-ui-fallback-abandoned-hook
+                          (ogent-ui-request-context (car entry)))))
+  (setq-local ogent-ui--pending-retries nil)
+  (dolist (request (ogent-ui-active-requests))
+    (when (eq (ogent-ui-request-buffer request) (current-buffer))
+      (remhash (ogent-ui-request-id request) ogent-ui--request-table)
+      (ogent-ui--cancel-watchdog request)
+      (unless (eq (ogent-ui-request-status request) 'paused)
+        (with-demoted-errors "ogent: transport cleanup failed: %S"
+          (ogent-ui--cancel-transport request)))
+      (setf (ogent-ui-request-closed request) t
+            (ogent-ui-request-status request) 'aborted
+            (ogent-ui-request-end-time request) (current-time))
+      (ogent-ui--fanout-note-status request 'aborted)
+      (with-demoted-errors "ogent: indicator cleanup failed: %S"
+        (ogent-status-clear-request request))
+      (with-demoted-errors "ogent: ledger cleanup failed: %S"
+        (ogent-ledger-record-request-finish request "Transcript killed"))
+      (with-demoted-errors "ogent: completion failed: %S"
+        (ogent-ui--notify-finished request)))))
+
 (defun ogent-ui-register-request (request)
   "Register REQUEST in the active request table."
   (setf (ogent-ui-request-start-time request) (current-time))
@@ -696,7 +734,8 @@ See `ogent-ui--fanout-maybe-finish-group'."
     (ogent-status-set-request request))
   ;; Enable auto-scroll for new requests if configured
   (with-current-buffer (ogent-ui-request-buffer request)
-    (setq ogent--auto-scroll-enabled ogent-auto-scroll)
+    (add-hook 'kill-buffer-hook #'ogent-ui--on-buffer-kill nil t)
+    (setq-local ogent--auto-scroll-enabled ogent-auto-scroll)
     ;; Add post-command hook to detect when user scrolls to bottom
     (add-hook 'post-command-hook #'ogent-ui--auto-scroll-post-command nil t))
   ;; Arm the inactivity watchdog so a hung backend cannot leave this
@@ -716,7 +755,7 @@ members share a single Request block."
                     (ogent-ui--append-response-headline block model)
                   (ogent-ui--create-response-block prompt context model)))
          (request (make-ogent-ui-request
-                   :id (ogent-ui--next-request-id)
+                   :id (plist-get block :id)
                    :model model
                    :context context
                    :prompt prompt
@@ -747,6 +786,55 @@ marker, excluding the heading line itself."
              (string-trim
               (buffer-substring-no-properties body-start body-end)))))))))
 
+(defun ogent-ui--response-range-owned-p (start end id)
+  "Return non-nil if heading START owns the response through END for ID.
+Org can rewrite the leading stars, leaving the ID on the heading text.
+Only another marked heading bounds a response, regardless of outline level."
+  (goto-char start)
+  (beginning-of-line)
+  (let ((tag (text-property-not-all (point) (line-end-position)
+                                    'ogent-request-id nil)))
+    (and tag (org-at-heading-p)
+         (equal (get-text-property tag 'ogent-request-id) id)
+         (> end (line-end-position))
+         (progn
+           (forward-line 1)
+           ;; Include a sibling even when END is exactly at its first star.
+           (let ((limit (save-excursion (goto-char end) (line-end-position))))
+             (cl-loop for pos = (and (< (point) limit)
+                                     (text-property-not-all
+                                      (point) limit 'ogent-request-id nil))
+                      while pos
+                      do (goto-char pos) (beginning-of-line)
+                      never (and (org-at-heading-p)
+                                 (not (equal (get-text-property pos 'ogent-request-id)
+                                             id)))
+                      do (forward-line 1)))))))
+
+(defun ogent-ui--response-owned-p (request)
+  "Return non-nil if REQUEST still owns its response marker.
+Keep standalone markers for custom renderers without an Org heading."
+  (let ((buffer (ogent-ui-request-buffer request))
+        (start (ogent-ui-request-response-pos request))
+        (end (ogent-ui-request-marker request)))
+    (and (buffer-live-p buffer) (markerp end) (eq (marker-buffer end) buffer)
+         (or (null start)
+             (and (markerp start) (eq (marker-buffer start) buffer)
+                  (with-current-buffer buffer
+                    (org-with-wide-buffer
+                     (ogent-ui--response-range-owned-p
+                      start end (ogent-ui-request-id request)))))))))
+
+(defun ogent-ui--ensure-response-owned (request)
+  "Return non-nil for an owned response, otherwise abort REQUEST once."
+  (unless (ogent-ui-request-closed request)
+    (if (ogent-ui--response-owned-p request)
+        t
+      (ogent-ui--close-response request "Response heading lost" 'aborted)
+      (with-demoted-errors "ogent: transport cleanup failed: %S"
+        (ogent-ui--cancel-transport request))
+      nil)))
+
 (defun ogent-ui--append-response (request chunk)
   "Append CHUNK to REQUEST's response block.
 If `ogent-auto-scroll' is enabled and the user hasn't scrolled away,
@@ -760,7 +848,7 @@ heading (see `ogent-shift-response-headings')."
     (when (fboundp 'ogent-analytics-first-token)
       (ogent-analytics-first-token))
     (let ((marker (ogent-ui-request-marker request)))
-      (when (and marker (marker-buffer marker))
+      (when (ogent-ui--ensure-response-owned request)
         (with-current-buffer (ogent-ui-request-buffer request)
           (let ((following-windows
                  (when (and ogent-auto-scroll
@@ -787,7 +875,7 @@ heading (see `ogent-shift-response-headings')."
   "Insert an error block for REQUEST containing MESSAGE.
 When CANCELLED is non-nil, record a deliberate stop without surfacing a failure."
   (let ((marker (ogent-ui-request-marker request)))
-    (when (and marker (marker-buffer marker))
+    (when (ogent-ui--response-owned-p request)
       (with-current-buffer (ogent-ui-request-buffer request)
         (org-with-wide-buffer
          (goto-char marker)
@@ -832,7 +920,8 @@ single-member group keeps the plain request header shape."
   (let ((block-start (ogent-ui-request-block-start request))
         (model (ogent-ui-request-model request))
         (status (ogent-ui-request-status request)))
-    (when (and block-start (marker-buffer block-start))
+    (when (and block-start (marker-buffer block-start)
+               (ogent-ui--response-owned-p request))
       (with-current-buffer (ogent-ui-request-buffer request)
         (org-with-wide-buffer
          (goto-char block-start)
@@ -888,7 +977,8 @@ single-member group keeps the plain request header shape."
 (defun ogent-ui--fold-prompt-block (request)
   "Fold the prompt/context src block for REQUEST after response completes."
   (let ((block-start (ogent-ui-request-block-start request)))
-    (when (and block-start (marker-buffer block-start))
+    (when (and block-start (marker-buffer block-start)
+               (ogent-ui--response-owned-p request))
       (with-current-buffer (ogent-ui-request-buffer request)
         (ogent-ui--hide-src-block-at block-start)))))
 
@@ -920,6 +1010,10 @@ CONTEXT's :attempt and :tried counters into the new request via
 `ogent-ui--fallback-state'."
   (let ((dispatch (ogent-ui--make-redispatch request manual)))
     (lambda (model-id context)
+      (when (buffer-live-p (ogent-ui-request-buffer request))
+        (with-current-buffer (ogent-ui-request-buffer request)
+          (setq-local ogent-ui--pending-retries
+                      (assq-delete-all request ogent-ui--pending-retries))))
       (let ((dispatched nil))
         (unwind-protect
             (setq dispatched (funcall dispatch model-id context))
@@ -1008,6 +1102,14 @@ member simply fails.  Return the fallback action taken."
          (context (list :model model-id
                         :backend (plist-get model :backend)
                         :error error-message
+                        :on-scheduled
+                        (lambda (timer)
+                          (let ((buffer (ogent-ui-request-buffer request)))
+                            (if (buffer-live-p buffer)
+                                (when (timerp timer)
+                                  (with-current-buffer buffer
+                                    (push (cons request timer) ogent-ui--pending-retries)))
+                              (when (timerp timer) (cancel-timer timer)))))
                         :dispatch (unless (or fanout-member
                                               (ogent-ui--replay-warning request))
                                     (ogent-ui--fallback-dispatch request))
@@ -1096,7 +1198,8 @@ ids must not overwrite each other."
                        (ogent-analytics-completion-p completion)
                        (ogent-analytics-completion-id completion)))
               (marker (ogent-ui-request-request-heading-pos request)))
-    (when (and (markerp marker)
+    (when (and (ogent-ui--response-owned-p request)
+               (markerp marker)
                (marker-position marker)
                (buffer-live-p (marker-buffer marker)))
       (with-current-buffer (marker-buffer marker)
@@ -1168,8 +1271,9 @@ Provides visual feedback via mode-line flash."
         (ogent-ui--handle-provider-error request message)))
     (unless error-message
       (ogent-ui--update-status request (or final-status 'done))
-      (ogent-ui--maybe-store-zen-result-title request)
-      (ogent-ui--maybe-preview-zen-edit request)
+      (when (ogent-ui--response-owned-p request)
+        (ogent-ui--maybe-store-zen-result-title request)
+        (ogent-ui--maybe-preview-zen-edit request))
       ;; Flash success with latency info
       (let ((latency (ogent-ui--format-latency request)))
         (ogent-theme-flash 'success
@@ -1204,7 +1308,8 @@ Provides visual feedback via mode-line flash."
     ;; The user may kill the transcript while its request is running.
     (when (buffer-live-p (ogent-ui-request-buffer request))
       (with-current-buffer (ogent-ui-request-buffer request)
-        (ogent-ui--polish-response request)
+        (when (ogent-ui--response-owned-p request)
+          (ogent-ui--polish-response request))
         ;; Clean up auto-scroll hook if no more active requests in buffer
         (unless (cl-some (lambda (r)
                            (eq (ogent-ui-request-buffer r)
@@ -1215,15 +1320,19 @@ Provides visual feedback via mode-line flash."
     ;; Clean up margin indicator after a short visible grace period.
     (when (fboundp 'ogent-status-clear-request)
       (run-with-timer 2.0 nil #'ogent-status-clear-request request))
-    (run-hook-with-args 'ogent-after-request-hook
-                        (ogent-ui-request-context request))
-    ;; Settle the fan-out group before notifying completion listeners.
-    (ogent-ui--fanout-maybe-finish request)
-    (ogent-notify-completion
-     (list :model (plist-get (ogent-ui-request-model request) :id)
-           :status (ogent-ui-request-status request)
-           :start-time (ogent-ui-request-start-time request)
-           :end-time (ogent-ui-request-end-time request)))))
+    (ogent-ui--notify-finished request)))
+
+(defun ogent-ui--notify-finished (request)
+  "Notify completion listeners for REQUEST."
+  (run-hook-with-args 'ogent-after-request-hook
+                      (ogent-ui-request-context request))
+  ;; Settle the fan-out group before notifying completion listeners.
+  (ogent-ui--fanout-maybe-finish request)
+  (ogent-notify-completion
+   (list :model (plist-get (ogent-ui-request-model request) :id)
+         :status (ogent-ui-request-status request)
+         :start-time (ogent-ui-request-start-time request)
+         :end-time (ogent-ui-request-end-time request))))
 
 (defun ogent-ui--make-callback (request-id &optional owner)
   "Return a gptel callback that streams into REQUEST-ID.
@@ -1244,7 +1353,11 @@ Ignore late responses after OWNER is replaced, paused or closed."
                  (plist-get info :status)))
       (when (and request (or (not owner) (eq owner request))
                  (not (ogent-ui-request-closed request))
-                 (not (eq (ogent-ui-request-status request) 'paused)))
+                 (not (eq (ogent-ui-request-status request) 'paused))
+                 ;; Tool-only requests may have no transcript at all.
+                 (or (and (null (ogent-ui-request-response-pos request))
+                          (null (ogent-ui-request-marker request)))
+                     (ogent-ui--ensure-response-owned request)))
         ;; Any callback from gptel is activity: re-arm the inactivity
         ;; watchdog so only a genuine stall trips it.
         (ogent-ui--start-watchdog request)
@@ -1265,14 +1378,14 @@ Ignore late responses after OWNER is replaced, paused or closed."
                        (args (ogent-ui--tool-entry-args entry))
                        (result (ogent-ui--tool-entry-result entry)))
                    (ogent-ui--note-tool-result state name result)
-                   (when-let* ((marker (ogent-ui-request-marker request))
-                               (buffer (marker-buffer marker)))
-                     (with-current-buffer buffer
-                       (org-with-wide-buffer
-                        (goto-char marker)
-                        (unless (bolp) (insert "\n"))
-                        (ogent-ui--insert-tool-block name args (or result "[No result]"))
-                        (set-marker marker (point)))))))))
+                   (when (ogent-ui--response-owned-p request)
+                     (let ((marker (ogent-ui-request-marker request)))
+                       (with-current-buffer (marker-buffer marker)
+                         (org-with-wide-buffer
+                          (goto-char marker)
+                          (unless (bolp) (insert "\n"))
+                          (ogent-ui--insert-tool-block name args (or result "[No result]"))
+                          (set-marker marker (point))))))))))
             ('tool-call
              (ogent-ui--update-status request 'tool)
              (let* ((state (ogent-ui-request-tool-state request))
@@ -1297,31 +1410,52 @@ Ignore late responses after OWNER is replaced, paused or closed."
           (unless (eq (ogent-ui-request-status request) 'type)
             (ogent-ui--update-status request 'type))
           (ogent-ui--append-response request text))
-        (cond
-         ((and (listp info) (plist-get info :error))
-          (when (bound-and-true-p ogent-ui-debug-stream-completion)
-            (message "[ogent-debug] closing due to error: %s" (plist-get info :error)))
-          (ogent-ui--close-response request (plist-get info :error)))
-         ;; `gptel-abort' reports itself through the callback.
-         ((eq text 'abort)
-          (ogent-ui--close-response request "Request aborted by user" 'aborted))
-         ;; Non-streaming gptel calls back once with the complete string.
-         ;; There is no subsequent t sentinel with a custom callback.
-         ((and (stringp text) (plist-get info :http-status)
-               (not (plist-get info :stream))
-               (not (ogent-ui--tool-round-active-p info)))
-          (ogent-ui--close-response request))
-         ;; Done when text is not a string (gptel sends t or nil to signal
-         ;; completion).  Reasoning and tool payloads are intermediate:
-         ;; closing on one would drop the answer that follows it.
-         ((and (not (stringp text))
-               (not (ogent-gptel-intermediate-response-p text)))
-          (let ((tool-active (ogent-ui--tool-round-active-p info)))
-            (when (bound-and-true-p ogent-ui-debug-stream-completion)
-              (message "[ogent-debug] stream complete (text=%s), tool-active=%s, closing=%s"
-                       text tool-active (not tool-active)))
-            (unless tool-active
-              (ogent-ui--close-response request)))))))))
+        (pcase (ogent-ui--callback-outcome text info)
+          ('aborted
+           (ogent-ui--close-response request "Request aborted" 'aborted))
+          ('truncated
+           (ogent-ui--close-response request "Response truncated" 'error t))
+          ('failed
+           (ogent-ui--close-response
+            request (or (plist-get info :error)
+                        (format "Request failed: %s"
+                                (or (plist-get info :http-status)
+                                    (plist-get info :status) text)))))
+          ('done (ogent-ui--close-response request))
+          ('intermediate nil))))))
+
+(defun ogent-ui--callback-outcome (text info)
+  "Classify callback TEXT and INFO before settling a request."
+  (let* ((status (downcase (format "%s" (plist-get info :status))))
+         (http (plist-get info :http-status))
+         (reason (or (plist-get info :stop-reason) (plist-get info :finish-reason)))
+         (event (if (consp text) (car text) text)))
+    (cond
+     ((or (memq event '(abort aborted cancelled canceled))
+          (plist-get info :aborted)
+          (member status '("abort" "aborted" "cancelled" "canceled")))
+      'aborted)
+     ((ogent-gptel-intermediate-response-p text) 'intermediate)
+     ((or (memq event '(truncated incomplete))
+          (plist-get info :truncated) (plist-get info :incomplete)
+          (member status '("truncated" "incomplete"))
+          (member (downcase (format "%s" reason))
+                  '("length" "max_tokens" "max_output_tokens"
+                    "truncated" "incomplete" "content_filter")))
+      'truncated)
+     ((or (plist-get info :error) (memq event '(error failed failure))
+          (member status '("error" "failed" "failure"))
+          (string-match-p "\\`\\(?:http/[^ ]+ +\\)?[45][0-9][0-9]" status)
+          (and http (not (string-match-p "\\`\\(?:100\\|2[0-9][0-9]\\)\\b"
+                                         (format "%s" http)))))
+      'failed)
+     ((ogent-ui--tool-round-active-p info) 'intermediate)
+     ((or (eq text t)
+          (and (null text) (or (plist-get info :done) (plist-get info :final)))
+          (and (stringp text) http (not (plist-get info :stream))))
+      'done)
+     ((stringp text) 'intermediate)
+     (t 'failed))))
 
 (defun ogent-ui--tool-round-active-p (info)
   "Return non-nil when INFO describes an unfinished tool round.
@@ -1469,7 +1603,7 @@ Stops the HTTP stream but keeps the request in a resumable state."
     (ogent-ui--update-status request 'paused)
     ;; Insert pause indicator in buffer
     (let ((marker (ogent-ui-request-marker request)))
-      (when (and marker (marker-buffer marker))
+      (when (ogent-ui--response-owned-p request)
         (with-current-buffer (ogent-ui-request-buffer request)
           (org-with-wide-buffer
            (goto-char marker)
@@ -1494,7 +1628,7 @@ Creates a new request with the partial response as context."
       (remhash (ogent-ui-request-id request) ogent-ui--request-table)
       ;; Remove the pause indicator
       (let ((marker (ogent-ui-request-marker request)))
-        (when (and marker (marker-buffer marker))
+        (when (ogent-ui--response-owned-p request)
           (with-current-buffer buffer
             (org-with-wide-buffer
              (goto-char marker)

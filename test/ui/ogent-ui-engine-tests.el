@@ -21,13 +21,26 @@ Point starts on the first heading, which becomes the request's parent."
         (ogent-provider-max-retries 0)
         (ogent-model-registry '((:id "m" :backend b)))
         (ogent-default-model "m"))
-    (with-temp-buffer
-      (org-mode)
-      (insert text)
-      (goto-char (point-min))
-      (funcall function
-               (ogent-ui-prepare-response-block
-                "question" nil '(:id "m" :backend b))))))
+    ;; Temporary buffers can suppress kill hooks.  Exercise real teardown.
+    (let ((buffer (generate-new-buffer " *ogent-engine-test*")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (org-mode)
+            (insert text)
+            (goto-char (point-min))
+            (funcall function
+                     (ogent-ui-prepare-response-block
+                      "question" nil '(:id "m" :backend b))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest ogent-ui-engine-callback-outcomes ()
+  "Accept curl's Continue status and defer truncation until the answer."
+  (should (eq (ogent-ui--callback-outcome "ok" '(:http-status 100)) 'done))
+  (should (eq (ogent-ui--callback-outcome "ok" '(:http-status "100 Continue" :stream t))
+              'intermediate))
+  (let ((info '(:stop-reason "MAX_TOKENS")))
+    (should (eq (ogent-ui--callback-outcome '(reasoning . t) info) 'intermediate))
+    (should (eq (ogent-ui--callback-outcome t info) 'truncated))))
 
 (ert-deftest ogent-ui-engine-reasoning-payload-keeps-request-open ()
   "Keep the request open until the answer follows the reasoning."
@@ -74,6 +87,97 @@ Point starts on the first heading, which becomes the request's parent."
        (should (eq (ogent-ui-request-status request) 'aborted))
        (should (string-prefix-p "partial"
                                 (ogent-ui--response-body-text request)))))))
+
+(ert-deftest ogent-ui-engine-deleted-response-rejects-late-chunks ()
+  "Keep late chunks out of the next heading after subtree deletion."
+  (ogent-ui-engine-tests--call
+   "* Topic\n* Neighbor\nkeep me\n"
+   (lambda (request)
+     (ogent-ui--append-response request "partial")
+     (should (equal (ogent-ui--response-body-text request) "partial"))
+     (goto-char (ogent-ui-request-response-pos request))
+     (org-end-of-subtree t t)
+     (delete-region (ogent-ui-request-response-pos request) (point))
+     (should (looking-at-p "\\* Neighbor"))
+     (let* ((before (buffer-string))
+            (cancelled 0)
+            (closed 0)
+            (ogent-after-request-hook (list (lambda (_) (cl-incf closed))))
+            (callback (ogent-ui--make-callback (ogent-ui-request-id request))))
+       (cl-letf (((symbol-function 'ogent-gptel-cancel)
+                  (lambda (&rest _)
+                    (cl-incf cancelled)
+                    (funcall callback 'abort '(:stream t)))))
+         (ogent-ui--append-response request "late")
+         (funcall callback t nil))
+       (should (= cancelled 1))
+       (should (= closed 1))
+       (should (ogent-ui-request-closed request))
+       (should (eq (ogent-ui-request-status request) 'aborted))
+       (should (equal before (buffer-string)))))))
+
+(ert-deftest ogent-ui-engine-demoted-response-keeps-unshifted-headings ()
+  "Keep streaming through changes to the outline level."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((ogent-shift-response-headings nil))
+       (goto-char (ogent-ui-request-response-pos request))
+       (org-demote)
+       (ogent-ui--append-response request "* Heading\n")
+       (ogent-ui--append-response request "body")
+       (should (equal (ogent-ui--response-body-text request) "* Heading\nbody"))))))
+
+(ert-deftest ogent-ui-engine-terminal-callback-rejects-crossed-marker ()
+  "Abort when the response marker reaches another member's heading."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((sibling (ogent-ui--append-response-headline
+                     (ogent-ui--request-block request) '(:id "other"))))
+       (set-marker (ogent-ui-request-marker request) (plist-get sibling :response-pos))
+       (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore))
+         (funcall (ogent-ui--make-callback (ogent-ui-request-id request)) t nil))
+       (should (eq (ogent-ui-request-status request) 'aborted))))))
+
+(ert-deftest ogent-ui-engine-kill-settles-active-request ()
+  "Cancel the watchdog and settle the request without a final callback."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((ogent-ui-request-timeout 60))
+       (ogent-ui--start-watchdog request))
+     (let ((timer (ogent-ui-request-watchdog request)))
+       (should (memq timer timer-list))
+       (fundamental-mode)
+       (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore))
+         (kill-buffer (current-buffer)))
+       (should-not (memq timer timer-list))
+       (should-not (ogent-ui-request-watchdog request))
+       (should-not (gethash (ogent-ui-request-id request) ogent-ui--request-table))
+       (should (ogent-ui-request-closed request))
+       (should (eq (ogent-ui-request-status request) 'aborted))))))
+
+(ert-deftest ogent-ui-engine-unsuccessful-streams-never-report-success ()
+  "Reject failed, aborted and truncated streams even with a final sentinel."
+  (pcase-dolist (`(,final ,info ,status)
+                 '((nil (:stream t) error)
+                   (t (:stream t :status failed) error)
+                   (t (:stream t :aborted t) aborted)
+                   (t (:stream t :finish-reason "length") error)))
+    (ogent-ui-engine-tests--call
+     "* Topic\n"
+     (lambda (request)
+       (let ((callback (ogent-ui--make-callback (ogent-ui-request-id request)))
+             flashes)
+         (cl-letf (((symbol-function 'ogent-ui--surface-error) #'ignore)
+                   ((symbol-function 'ogent-theme-flash)
+                    (lambda (kind &rest _) (push kind flashes))))
+           (funcall callback "partial" '(:stream t))
+           (funcall callback final info))
+         (should (ogent-ui-request-closed request))
+         (should (eq (ogent-ui-request-status request) status))
+         (should-not (memq 'success flashes)))))))
 
 (ert-deftest ogent-ui-engine-heading-shift-ignores-chunk-boundaries ()
   "Shift stars split across chunks only when they start a heading."

@@ -16,13 +16,12 @@
 (defun ogent-edit-parse-response (response source-buffer)
   "Parse RESPONSE text for SEARCH/REPLACE blocks.
 SOURCE-BUFFER is the buffer containing the source code.
-Returns list of `ogent-edit' structs."
+Return a list of `ogent-edit' structs."
   (let ((edits nil)
         ;; Capture source-file before entering temp buffer
         ;; to avoid calling buffer-file-name on potentially dead buffer
         (source-file (when (and source-buffer (buffer-live-p source-buffer))
                        (buffer-file-name source-buffer))))
-    (ogent-edit--reset-counter)
     (with-temp-buffer
       (insert response)
       (goto-char (point-min))
@@ -154,7 +153,6 @@ list of well-formed edits."
   (let ((entries (ogent-edit--structured-entries payload))
         (source-file (when (and source-buffer (buffer-live-p source-buffer))
                        (buffer-file-name source-buffer))))
-    (ogent-edit--reset-counter)
     (mapcar (lambda (entry)
               (ogent-edit--structured-entry-to-edit
                entry source-buffer source-file))
