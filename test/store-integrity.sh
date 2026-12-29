@@ -140,8 +140,7 @@ snapshot() {
   } | sort > "$out"
 }
 
-# Run the full ert suite exactly the way CI's Test step does, including
-# the Nix jka-compr preload workaround (see .github/workflows/ci.yml).
+# Run the full ERT suite locally with the Nix jka-compr preload workaround.
 run_suite() {
   local compat_dir lisp_dir
   compat_dir="$(mktemp -d "${TMPDIR:-/tmp}/ogent-jka-compat.XXXXXX")" || return 2

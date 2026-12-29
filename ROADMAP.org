@@ -35,8 +35,8 @@ work; they do not establish live provider access or measured coverage.
 
 Run =make test=, =make sandbox-test=, =make test-isolation= and =make lint=.
 The separate =make offline-test= runs actual dependencies with loopback HTTP
-and fixture CLI executables. CI requires Emacs 29.1/30.2 and minimum/current
-gptel workflow jobs; snapshot remains an early-warning job.
+and fixture CLI executables. Verification is local-only (supported targets: Emacs 29.1/30.2 with
+minimum/current gptel); no GitHub Actions CI is maintained.
 
 Live provider credentials, provider CLI installations, model entitlement,
 unattended execution outside Emacs, performance benchmarks and coverage
@@ -46,15 +46,15 @@ of them. Follow [[file:specs/armory-parity.org][Armory parity]] for intentional 
 * Architecture Overview
 
 #+begin_example
-                              ┌─────────────────────────────────────┐
-                              │           User Interface            │
-                              ├─────────────────────────────────────┤
-                              │  ogent-ui.el (transient dispatcher) │
-                              │  ogent-ui-context.el (preview)      │
-                              │  ogent-ui-status.el (header-line)   │
-                              │  ogent-ui-backlinks.el              │
-                              │  ogent-ui-graph.el                  │
-                              └──────────────────┬──────────────────┘
+                         ┌──────────────────────────────────────────────┐
+                         │                User Interface                │
+                         ├──────────────────────────────────────────────┤
+                         │  ogent-ui-dispatch.el (transient dispatcher) │
+                         │  ogent-ui-context.el (preview)               │
+                         │  ogent-ui-status.el (header-line)            │
+                         │  ogent-ui-backlinks.el                       │
+                         │  ogent-ui-graph.el                           │
+                         └───────────────────────┬──────────────────────┘
                                                  │
                     ┌────────────────────────────┼────────────────────────────┐
                     │                            │                            │
@@ -68,13 +68,13 @@ of them. Follow [[file:specs/armory-parity.org][Armory parity]] for intentional 
          │ ogent-codemap.el │         │ (registry)       │         │ (log, format)    │
          └──────────────────┘         └────────┬─────────┘         └──────────────────┘
                                                │
-                              ┌────────────────┴────────────────┐
-                              │          Tool System            │
-                              ├─────────────────────────────────┤
-                              │ ogent-tools.el (implementations)│
-                              │ ogent-tool-effects.el (policy)  │
-                              │ ogent-ui.el (approve/run/render)│
-                              └────────────────┬────────────────┘
+                         ┌─────────────────────┴───────────────────────┐
+                         │                 Tool System                 │
+                         ├─────────────────────────────────────────────┤
+                         │ ogent-tools.el (implementations)            │
+                         │ ogent-tool-effects.el (policy)              │
+                         │ ogent-ui-toolcalls.el (approve/run/render)  │
+                         └─────────────────────┬───────────────────────┘
                                                │
                               ┌────────────────┴────────────────┐
                               │        External Services        │
@@ -111,6 +111,7 @@ of them. Follow [[file:specs/armory-parity.org][Armory parity]] for intentional 
 * Verification scope
 
 Tests cover local contracts and actual-dependency offline workflows. Test
-counts change with implementation and optional packages; use the current CI
-artifacts, not a frozen count. The architecture's context coverage target is
+counts change with implementation and optional packages; run the local gates
+above for current results, not a frozen count. The architecture's context
+coverage target is
 a target; no coverage percentage is claimed here.

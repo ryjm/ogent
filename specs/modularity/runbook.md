@@ -23,10 +23,7 @@ emacs -Q --batch -l ../ogent__demonolith_workspace/scan-surface.el \
 # 4. Autoload target, regenerate loaddefs and confirm each cookied symbol still loads the FAÇADE:
 #    diff the generated autoloads before/after; targets must be "ogent-<base>", not a submodule.
 ```
-CI (`.github/workflows/ci.yml`) requires stable Emacs unit/store-integrity
-jobs, warning-free lint, and minimum/current gptel offline workflows. Snapshot
-is an optional early-warning job. The surface/autoload gates remain local
-checks for a mechanical façade split.
+Before merging, run `make test`, `make test-isolation`, `make lint`, and `make offline-test` locally. The surface/autoload gates are additional checks for a mechanical façade split.
 
 ## The façade move (one new sibling = one commit)
 

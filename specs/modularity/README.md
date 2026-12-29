@@ -1,6 +1,10 @@
 # Modularity / De-Monolithization (specs)
 
-Plan of record for splitting the four over-threshold `ogent` source files behind
+Status (2026-12-28): **Completed.** All four façade splits merged in PR #4 (`962ba57`),
+and the `ogent-armory-store.el` kernel extraction landed earlier (`ogent-xlo.7`).
+See `specs/architecture.org` ("Module Layout (façade decomposition)") for the current layout.
+
+Historical plan of record for splitting the four over-threshold `ogent` source files behind
 filename-preserving façades (strictly isomorphic), plus the safe execution runbook.
 
 - `decomposition-plan.md`: per-file winner designs, file tables, migration order, rubric scores,

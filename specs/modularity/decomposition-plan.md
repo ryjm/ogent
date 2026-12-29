@@ -1,5 +1,29 @@
 # Phase 8: Decomposition Plan (ogent, elisp, façade pattern)
 
+## Status (2026-12-28): Completed
+
+All four façade splits below were implemented and merged in PR #4 (`962ba57`,
+`refactor: de-monolithize ogent-ui, ogent-ui-armory, ogent-zen, ogent-issues (façade splits)`),
+and the `ogent-armory-store.el` kernel extraction (`ogent-xlo.7`) landed earlier.
+See `specs/architecture.org` ("Module Layout (façade decomposition)") for the current
+authoritative module map. The sections below are retained as the historical plan.
+
+Current file layout (line counts as of 2026-12-28):
+
+- `lisp/ui/ogent-ui.el` (47, façade) -> `ogent-ui-core.el` (235), `ogent-ui-format.el` (203),
+  `ogent-ui-toolcalls.el` (1348), `ogent-ui-engine.el` (1570), `ogent-ui-send.el` (747),
+  `ogent-ui-preview.el` (315), `ogent-ui-dispatch.el` (595).
+- `lisp/ui/ogent-ui-armory.el` (121, façade) -> `ogent-ui-armory-core.el`, `-home.el` (507),
+  `-agents.el`, `-org-chart.el` (154), `-agent.el`, `-jobs.el` (310), `-tasks.el` (602),
+  `-conversations.el`, `-search.el` (144), `-apps.el`.
+- `lisp/ogent-zen.el` (2565, façade) -> `ogent-zen-core.el` (793), `ogent-zen-tools.el` (353),
+  `ogent-zen-workspace.el` (302), `ogent-zen-edit.el` (298).
+- `lisp/ogent-issues.el` (1427, façade + list core) -> `ogent-issues-detail.el` (518),
+  `ogent-issues-kanban.el` (245), `ogent-issues-evil.el` (71), plus feature modules
+  `ogent-issues-br.el` (791, renamed from `ogent-issues-bd.el`), `ogent-issues-edit.el` (758),
+  `ogent-issues-graph.el` (689), `ogent-issues-transient.el` (368).
+- `lisp/ogent-armory.el` (1483, façade) -> `ogent-armory-store.el` (436).
+
 Base `5c206b9` · Emacs 30.1 · plan + beads only (no code moved). Inputs: the 5
 `phase2_findings_*.md`, `phase4_synthesis.md`, `phase4_native_idiom.md`, `phase3_baselines.md`.
 
