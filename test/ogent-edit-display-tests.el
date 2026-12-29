@@ -1405,6 +1405,77 @@
                                                source-buf))))
     (ogent-edit-display-test--cleanup-buffers)))
 
+(ert-deftest ogent-edit-display-test-stale-overlay-resolution ()
+  "Refuse both acceptance and merge after the source changes."
+  (unwind-protect
+      (let ((edit (ogent-edit-display-test--make-edit "original" "proposal")))
+        (with-current-buffer (ogent-edit-source-buffer edit)
+          (ogent-edit-apply-as-overlay edit)
+          (goto-char 4)
+          (insert "user")
+          (let ((ov (car ogent-edit--overlay-list)))
+            (dolist (resolve '(ogent-edit-overlay-accept ogent-edit-overlay-merge))
+              (should-error (funcall resolve ov) :type 'user-error)
+              (should (equal (buffer-string) "oriuserginal"))
+              (should (memq ov ogent-edit--overlay-list))
+              (should (eq (overlay-buffer ov) (current-buffer)))
+              (should (eq (ogent-edit-status edit) 'applied))))))
+    (ogent-edit-display-test--cleanup-buffers)))
+
+(ert-deftest ogent-edit-display-test-inline-diff-preserves-first-preview ()
+  "Reject a second preview before changing text or losing rollback markers."
+  (require 'inline-diff)
+  (unwind-protect
+      (let ((first (ogent-edit-display-test--make-edit "old" "new")))
+        (with-current-buffer (ogent-edit-source-buffer first)
+          (ogent-edit-apply-as-inline-diff first)
+          (let ((second (make-ogent-edit :id "second" :status 'pending
+                                         :source-buffer (current-buffer)
+                                         :old-text "new" :new-text "other")))
+            (ogent-edit-validate second)
+            (should-error (ogent-edit-apply-as-inline-diff second) :type 'user-error)
+            (should-error (ogent-edit-apply-all-as-inline-diff (list second))
+                          :type 'user-error)
+            (should (equal (buffer-string) "new"))
+            (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+              (inline-diff-reject-all))
+            (should (equal (buffer-string) "old"))
+            (should (eq (ogent-edit-status first) 'rejected))
+            (should (eq (ogent-edit-status second) 'pending)))))
+    (ogent-edit-display-test--cleanup-buffers)))
+
+(ert-deftest ogent-edit-display-test-inline-diff-protects-user-typing ()
+  "Preserve typing inside, at the end of, and outside a preview."
+  (require 'inline-diff)
+  (unwind-protect
+      (progn
+        (dolist (pos '(2 4))
+          (let ((edit (ogent-edit-display-test--make-edit "old" "new")))
+            (with-current-buffer (ogent-edit-source-buffer edit)
+              (goto-char (point-max))
+              (insert " tail")
+              (ogent-edit-apply-as-inline-diff edit)
+              (goto-char pos)
+              (insert "user")
+              (let ((before (buffer-string)))
+                (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+                  (should-error (inline-diff-reject-all) :type 'user-error))
+                (should (equal before (buffer-string)))
+                (should (eq (ogent-edit-status edit) 'pending))
+                (should (memq edit ogent-edit--pending-edits))))))
+        (let ((edit (ogent-edit-display-test--make-edit "old" "new")))
+          (with-current-buffer (ogent-edit-source-buffer edit)
+            (goto-char (point-max))
+            (insert " tail")
+            (ogent-edit-apply-as-inline-diff edit)
+            (goto-char 6)
+            (insert "user")
+            (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+              (inline-diff-reject-all))
+            (should (equal (buffer-string) "old tuserail"))
+            (should (eq (ogent-edit-status edit) 'rejected)))))
+    (ogent-edit-display-test--cleanup-buffers)))
+
 (provide 'ogent-edit-display-tests)
 
 ;;; ogent-edit-display-tests.el ends here

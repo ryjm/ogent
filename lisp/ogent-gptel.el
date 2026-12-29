@@ -37,19 +37,44 @@
 (declare-function gptel-abort "ext:gptel-request")
 (defvar gptel--request-alist)
 
+(declare-function gptel-fsm-info "ext:gptel-request" t t)
+
+(defun ogent-gptel--abort-transports (entries abort)
+  "Call ABORT and retain any live ENTRIES for a later cleanup attempt."
+  (let ((live nil))
+    (unwind-protect
+        (funcall abort)
+      ;; An abort callback can unregister itself before failing.
+      (dolist (entry entries)
+        (let ((transport (car entry)))
+          (when (and (processp transport) (process-live-p transport))
+            (setq live t)
+            (unless (assq transport gptel--request-alist)
+              (push entry gptel--request-alist))))))
+    ;; Recovery callers require an error to block a second dispatch.
+    (when live
+      (error "Transport cleanup did not stop the previous attempt"))))
+
 (defun ogent-gptel-cancel (handle buffer)
   "Cancel HANDLE and verify its transport is gone, using BUFFER as fallback.
-Target the request's own FSM so cancellation cannot abort a fan-out sibling."
+Signal an error if cancellation fails so callers cannot retry prematurely."
   (if (and handle (boundp 'gptel--request-alist))
       (let ((entries (seq-filter (lambda (entry) (eq (cadr entry) handle))
                                  gptel--request-alist)))
         (dolist (entry entries)
-          (funcall (cddr entry))
-          (setq gptel--request-alist (assq-delete-all (car entry) gptel--request-alist))
-          (when (and (processp (car entry)) (process-live-p (car entry)))
-            (error "Transport cleanup did not stop the previous attempt")))
-        (when (fboundp 'gptel--fsm-transition) (gptel--fsm-transition handle 'ABRT)))
-    (when (fboundp 'gptel-abort) (gptel-abort buffer))))
+          (ogent-gptel--abort-transports (list entry) (cddr entry))
+          (setq gptel--request-alist (delq entry gptel--request-alist)))
+        (when (fboundp 'gptel--fsm-transition)
+          (gptel--fsm-transition handle 'ABRT)))
+    (when (fboundp 'gptel-abort)
+      (let ((entries
+             (when (and (boundp 'gptel--request-alist) (fboundp 'gptel-fsm-info))
+               (seq-filter
+                (lambda (entry)
+                  (eq buffer (plist-get (gptel-fsm-info (cadr entry)) :buffer)))
+                gptel--request-alist))))
+        (ogent-gptel--abort-transports entries (lambda () (gptel-abort buffer)))))))
+
 (declare-function gptel-request "ext:gptel-request")
 (declare-function gptel-backend-header "ext:gptel-request" t t)
 (declare-function gptel-backend-p "ext:gptel-request" t t)

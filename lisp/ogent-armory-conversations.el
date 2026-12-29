@@ -536,6 +536,27 @@ Use AGENT, STATUS, and TRIGGER to filter conversations."
         (insert line "\n")
         (setq drawer-end (+ drawer-end (length line) 1))))))
 
+(defvar ogent-armory-conversations--held-indexes nil
+  "Canonical index paths locked by the current conversation operation.")
+
+(defun ogent-armory-conversations--call-with-lock
+    (directory conversation-id function &optional allow-missing)
+  "Call FUNCTION under the index lock for CONVERSATION-ID in DIRECTORY.
+Reuse a lock held by an enclosing operation such as run startup.
+Unless ALLOW-MISSING is non-nil, return nil without creating a lock
+directory when the conversation index file does not exist."
+  (let ((file (file-truename
+               (ogent-armory-conversation-file directory conversation-id))))
+    (when (or allow-missing (file-regular-p file))
+      (if (member file ogent-armory-conversations--held-indexes)
+          (funcall function)
+        (ogent-file-call-with-lock
+         file
+         (lambda ()
+           (let ((ogent-armory-conversations--held-indexes
+                  (cons file ogent-armory-conversations--held-indexes)))
+             (funcall function))))))))
+
 (defun ogent-armory-conversations--update-index-properties
     (directory conversation-id properties)
   "Update CONVERSATION-ID PROPERTIES under DIRECTORY."
@@ -564,8 +585,11 @@ Use AGENT, STATUS, and TRIGGER to filter conversations."
     (directory conversation-id properties)
   "Update CONVERSATION-ID PROPERTIES under DIRECTORY.
 PROPERTIES is an alist of Org property names to values."
-  (ogent-armory-conversations--update-index-properties
-   directory conversation-id properties))
+  (ogent-armory-conversations--call-with-lock
+   directory conversation-id
+   (lambda ()
+     (ogent-armory-conversations--update-index-properties
+      directory conversation-id properties))))
 
 (defun ogent-armory-conversations--next-turn-number
     (directory conversation-id role)
@@ -592,12 +616,12 @@ PROPERTIES is an alist of Org property names to values."
 (defun ogent-armory-conversations--start-run (root id start)
   "Call START with the next user turn for conversation ID under ROOT.
 Hold the index lock while START checks for overlap and writes the turn."
-  (let ((file (ogent-armory-conversation-file root id)))
-    (ogent-file-call-with-lock
-     file
-     (lambda ()
-       (funcall start
-                (ogent-armory-conversations--next-turn-number root id "user"))))))
+  (ogent-armory-conversations--call-with-lock
+   root id
+   (lambda ()
+     (funcall start
+              (ogent-armory-conversations--next-turn-number root id "user")))
+   t))
 
 (defun ogent-armory-conversations--nested-turn-content (content)
   "Return CONTENT with Org headings nested beneath the turn heading."
@@ -625,13 +649,23 @@ Hold the index lock while START checks for overlap and writes the turn."
       (split-string (or content "") "\n"))
      "\n")))
 
-(cl-defun ogent-armory-conversation-append-turn
+(defun ogent-armory-conversation-append-turn
+    (directory conversation-id role content &rest options)
+  "Append a ROLE turn with CONTENT to CONVERSATION-ID under DIRECTORY.
+Pass OPTIONS to `ogent-armory-conversations--append-turn'."
+  (ogent-armory-conversations--call-with-lock
+   directory conversation-id
+   (lambda ()
+     (apply #'ogent-armory-conversations--append-turn
+            directory conversation-id role content options))))
+
+(cl-defun ogent-armory-conversations--append-turn
     (directory conversation-id role content
                &key turn id ts session-id tokens awaiting-input pending
                exit-code error mentioned-paths attachment-paths artifacts skills)
   "Append a ROLE turn with CONTENT to CONVERSATION-ID under DIRECTORY."
   (unless (file-regular-p (ogent-armory-conversation-file directory conversation-id))
-    (cl-return-from ogent-armory-conversation-append-turn nil))
+    (cl-return-from ogent-armory-conversations--append-turn nil))
   (let* ((role (downcase role))
          (turn (or turn
                    (ogent-armory-conversations--next-turn-number
@@ -748,11 +782,21 @@ Hold the index lock while START checks for overlap and writes the turn."
            (< left-turn right-turn))))
      turns)))
 
-(cl-defun ogent-armory-conversation-append-event
+(defun ogent-armory-conversation-append-event
+    (directory conversation-id type &rest options)
+  "Append event TYPE to CONVERSATION-ID under DIRECTORY.
+Pass OPTIONS to `ogent-armory-conversations--append-event'."
+  (ogent-armory-conversations--call-with-lock
+   directory conversation-id
+   (lambda ()
+     (apply #'ogent-armory-conversations--append-event
+            directory conversation-id type options))))
+
+(cl-defun ogent-armory-conversations--append-event
     (directory conversation-id type &key seq ts payload)
   "Append event TYPE to CONVERSATION-ID under DIRECTORY."
   (unless (file-regular-p (ogent-armory-conversation-file directory conversation-id))
-    (cl-return-from ogent-armory-conversation-append-event nil))
+    (cl-return-from ogent-armory-conversations--append-event nil))
   (let* ((events-file (ogent-armory-conversation-events-file
                        directory conversation-id))
          (events (ogent-armory-conversation-read-events
