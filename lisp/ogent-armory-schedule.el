@@ -200,6 +200,18 @@ as event metadata."
           :job job
           :owner-task owner-task)))
 
+(defun ogent-armory-schedule--agent-enabled-p (agent)
+  "Return non-nil when AGENT can receive scheduled work."
+  (and (plist-get agent :active) (not (plist-get agent :archived))))
+
+(defun ogent-armory-schedule--active-target-p (root slug)
+  "Return non-nil when SLUG resolves to an enabled agent under ROOT."
+  (and slug
+       (condition-case nil
+           (ogent-armory-schedule--agent-enabled-p
+            (ogent-armory-resolve-agent root slug :include-visible t))
+         (user-error nil))))
+
 (defun ogent-armory-schedule--job-enabled-p (job)
   "Return non-nil when JOB is enabled for schedule expansion."
   (and (plist-get job :enabled)
@@ -212,7 +224,8 @@ as event metadata."
          (title (or (plist-get job :name) job-id))
          (path (ogent-armory-job-file root agent-slug job-id))
          events)
-    (when (ogent-armory-schedule--job-enabled-p job)
+    (when (and (ogent-armory-schedule--agent-enabled-p agent)
+               (ogent-armory-schedule--job-enabled-p job))
       (cl-flet ((add-event (type time)
                   (push (ogent-armory-schedule--event
                          :root root :agent agent-slug
@@ -237,8 +250,7 @@ as event metadata."
                     (plist-get agent :heartbeat)))
         events)
     (when (and heartbeat
-               (plist-get agent :active)
-               (not (plist-get agent :archived))
+               (ogent-armory-schedule--agent-enabled-p agent)
                (ogent-armory--cron-expression-p heartbeat))
       (dolist (time (ogent-armory-schedule--cron-times heartbeat start end))
         (push (ogent-armory-schedule--event
@@ -263,9 +275,23 @@ as event metadata."
                    conversation table))))
     table))
 
+(defun ogent-armory-schedule--queued-p (conversation)
+  "Return non-nil when CONVERSATION awaits its first scheduled run."
+  (and (plist-get conversation :scheduled-at)
+       (equal (plist-get conversation :status) "idle")
+       (not (or (plist-get conversation :started)
+                (plist-get conversation :completed)
+                (plist-get conversation :archived)
+                (plist-get conversation :awaiting-input)))))
+
 (defun ogent-armory-schedule--state (event conversation now)
   "Return EVENT state using CONVERSATION and NOW."
   (cond
+   ((ogent-armory-schedule--queued-p conversation)
+    (if (ogent-armory-schedule--time<=
+         (plist-get conversation :scheduled-at) now)
+        'missed
+      'upcoming))
    (conversation
     (intern (or (plist-get conversation :status) "done")))
    ((ogent-armory-schedule--time< (plist-get event :time) now)
@@ -316,7 +342,10 @@ Use GENERATED and NOW to suppress duplicates and classify events."
                           key
                           (plist-get conversation :id))))
             (when (and (not (gethash key seen))
-                       (ogent-armory-schedule--range-contains-p time start end))
+                       (ogent-armory-schedule--range-contains-p time start end)
+                       (or (not (ogent-armory-schedule--queued-p conversation))
+                           (ogent-armory-schedule--active-target-p
+                            root (plist-get conversation :agent))))
               (puthash key t seen)
               (push (append
                      (list :root root
@@ -715,28 +744,65 @@ keep the Armory scope through the buffer-local file list."
       (user-error "No Armory schedule source at point"))
     (find-file path)))
 
+(defun ogent-armory-schedule--check-target (event)
+  "Refuse EVENT if its agent or queued conversation is no longer eligible."
+  (let ((root (plist-get event :root))
+        (agent (plist-get event :agent))
+        (conversation (plist-get event :conversation)))
+    (unless (ogent-armory-schedule--active-target-p root agent)
+      (user-error "No active Armory agent for %s" agent))
+    (when conversation
+      (unless (and (ogent-armory-schedule--queued-p conversation)
+                   (equal agent (plist-get conversation :agent))
+                   (equal conversation
+                          (ogent-armory-conversation-read
+                           root (plist-get conversation :id))))
+        (user-error "Scheduled conversation changed, refresh the schedule")))))
+
+(defun ogent-armory-schedule--instruction (root id)
+  "Return the pending user instruction for conversation ID under ROOT."
+  (let ((turn (car (last (ogent-armory-conversation-read-turns root id)))))
+    (or (and (equal (plist-get turn :role) "user")
+             (ogent-armory--blank-to-nil (plist-get turn :content)))
+        (user-error "No pending user instruction for conversation %s" id))))
+
 (defun ogent-armory-schedule--run-event (event)
   "Run EVENT now with its scheduled key attached to the conversation."
+  (ogent-armory-schedule--check-target event)
   (let* ((root (plist-get event :root))
          (agent (plist-get event :agent))
          (source-type (plist-get event :source-type))
-         (job-id (when (memq source-type '(job task))
-                   (plist-get event :source-id)))
-         (instruction (unless job-id
-                        (format "Run the scheduled %s slot for %s at %s."
-                                source-type
-                                agent
-                                (plist-get event :minute-iso))))
+         (conversation (plist-get event :conversation))
+         (id (plist-get conversation :id))
+         ;; A scheduled action's source id names the proposal, not a job.
+         (job-id (unless id (plist-get (plist-get event :job) :id)))
+         (instruction
+          (cond
+           (id (ogent-armory-schedule--instruction root id))
+           ((not job-id)
+            (format "Run the scheduled %s slot for %s at %s."
+                    source-type agent (plist-get event :minute-iso)))))
          (plan (ogent-armory-runner-plan
                 root
                 agent
                 :job-id job-id
                 :instruction instruction
-                :trigger (symbol-name source-type)
+                :conversation-id id
+                :turn-content (and id instruction)
+                :trigger (or (plist-get conversation :trigger)
+                             (symbol-name source-type))
                 :conversation-title (plist-get event :title)
-                :scheduled-at (plist-get event :minute-iso)
+                :provider (plist-get conversation :provider)
+                :model (plist-get conversation :model)
+                :effort (plist-get conversation :effort)
+                :parent-task (plist-get conversation :parent-task)
+                :triggering-agent (plist-get conversation :triggering-agent)
+                :spawn-depth (plist-get conversation :spawn-depth)
+                :scheduled-at (or (plist-get conversation :scheduled-at)
+                                  (plist-get event :minute-iso))
                 :scheduled-key (plist-get event :schedule-key))))
     (when (ogent-armory-runner--confirm plan)
+      (ogent-armory-schedule--check-target event)
       (ogent-armory-runner-start plan))))
 
 ;;; Scheduler
@@ -783,7 +849,9 @@ not launch the whole missed backlog at once."
      (and (eq (plist-get event :state) 'missed)
           (not (gethash (plist-get event :schedule-key)
                         ogent-armory-scheduler--fired))))
-   (ogent-armory-schedule-events root window-start now :now now)))
+   ;; Advance the exclusive bound by one picosecond to include NOW.
+   (ogent-armory-schedule-events
+    root window-start (time-add now '(0 0 0 1)) :now now)))
 
 (defun ogent-armory-scheduler--fire (event)
   "Fire one due schedule EVENT, honoring the auto-run gate."
