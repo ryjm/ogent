@@ -470,11 +470,10 @@ it selects the Nth choice (1-based)."
                (plist-get cur :notes)))
     (nreverse changes)))
 
-(defun ogent-issues-edit--update-props (changes)
-  "Build the `ogent-issues-br-update' props plist.
-CHANGES is the change list from `ogent-issues-edit--changes'."
+(defun ogent-issues-edit--update-props (entries)
+  "Build the `ogent-issues-br-update' property list from ENTRIES."
   (let (props)
-    (pcase-dolist (`(,field ,_label ,old ,new) changes)
+    (pcase-dolist (`(,field ,_label ,old ,new) entries)
       (pcase field
         ('title (setq props (append props (list :title new))))
         ('priority (setq props (append props (list :priority new))))
@@ -600,15 +599,24 @@ CHANGES is the change list from `ogent-issues-edit--changes'."
                (ogent-issues--render-detail fresh root name)))
            nil)))))))
 
+(defun ogent-issues-edit--issue-key (field)
+  "Return the issue plist key for editable FIELD."
+  (pcase field
+    ('type :issue_type)
+    ('acceptance :acceptance_criteria)
+    (_ (intern (format ":%s" field)))))
+
+(defun ogent-issues-edit--expected (entries)
+  "Return the original issue values for the fields in ENTRIES."
+  (cl-loop for change in entries
+           for key = (ogent-issues-edit--issue-key (car change))
+           append (list key (plist-get ogent-issues-edit--original key))))
+
 (defun ogent-issues-edit--record-submission (entries)
   "Record submitted ENTRIES as the baseline for the remaining draft."
   (let ((original (copy-sequence ogent-issues-edit--original)))
     (pcase-dolist (`(,field ,_label ,_old ,new) entries)
-      (let ((key (pcase field
-                   ('type :issue_type)
-                   ('acceptance :acceptance_criteria)
-                   (_ (intern (format ":%s" field))))))
-        (setq original (plist-put original key new))))
+      (setq original (plist-put original (ogent-issues-edit--issue-key field) new)))
     (setq-local ogent-issues-edit--original original)))
 
 (defun ogent-issues-edit-apply ()
@@ -651,7 +659,8 @@ remains editable with all changes preserved."
                      (kill-buffer buf)))))
                (ogent-issues-edit--propagate id root))
              (append props
-                     (list :error-callback
+                     (list :expected (ogent-issues-edit--expected changes)
+                           :error-callback
                            (lambda (err)
                              (when (buffer-live-p buf)
                                (with-current-buffer buf
@@ -708,28 +717,42 @@ buffer-modified flag cannot be trusted here."
   "Return the edit buffer name for issue ID."
   (format "*ogent-issue-edit: %s*" id))
 
-(defun ogent-issues-edit--create-buffer (issue &optional root)
-  "Create and return an edit buffer for ISSUE plist.
-ROOT is the beads project root for `default-directory'."
+(defun ogent-issues-edit--draft (id)
+  "Return the live buffer for ID if it has pending or unsaved edits."
+  (when-let* ((buf (get-buffer (ogent-issues-edit--buffer-name id))))
+    (with-current-buffer buf
+      (when (or ogent-issues-edit--pending
+                (buffer-modified-p)
+                (and ogent-issues-edit--original (ogent-issues-edit--changes)))
+        buf))))
+
+(defun ogent-issues-edit--initialize-buffer (issue root)
+  "Populate a clean form for ISSUE in project ROOT."
   (let ((buf (get-buffer-create
               (ogent-issues-edit--buffer-name (plist-get issue :id)))))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (erase-buffer))
       (ogent-issues-edit-mode)
-      (when root (setq default-directory root))
-      (setq ogent-issues-edit--original issue)
-      (setq ogent-issues-edit--pills
-            (append
-             (list (cons 'priority (ogent-issues-edit--pill-original 'priority))
-                   (cons 'type (ogent-issues-edit--pill-original 'type)))
-             (unless (member (plist-get issue :status)
-                             ogent-issues-edit--terminal-statuses)
-               (list (cons 'status (ogent-issues-edit--pill-original 'status))))))
+      (when root (setq-local default-directory root))
+      (setq-local ogent-issues-edit--original issue)
+      (setq-local ogent-issues-edit--pills
+                  (mapcar (lambda (field)
+                            (cons field (ogent-issues-edit--pill-original field)))
+                          (if (member (plist-get issue :status)
+                                      ogent-issues-edit--terminal-statuses)
+                              '(priority type)
+                            '(priority type status))))
       (ogent-issues-edit--render)
       (set-buffer-modified-p nil)
       (goto-char (cdr (ogent-issues-edit--field-bounds 'title))))
     buf))
+
+(defun ogent-issues-edit--create-buffer (issue &optional root)
+  "Resume a draft or create an edit buffer for ISSUE in project ROOT."
+  ;; Recheck at delivery, since another fetch may have opened a form.
+  (or (ogent-issues-edit--draft (plist-get issue :id))
+      (ogent-issues-edit--initialize-buffer issue root)))
 
 (defun ogent-issues-edit--resolve-id ()
   "Return the issue id at point in an issues or detail buffer."
@@ -751,10 +774,8 @@ holds unsaved changes, resume it instead of clobbering them."
     (unless id
       (user-error "No issue at point"))
     ;; Resume an in-progress edit rather than discarding it.
-    (let ((existing (get-buffer (ogent-issues-edit--buffer-name id))))
-      (if (and existing
-               (buffer-live-p existing)
-               (with-current-buffer existing (ogent-issues-edit--changes)))
+    (let ((existing (ogent-issues-edit--draft id)))
+      (if existing
           (progn
             (pop-to-buffer existing '((display-buffer-same-window)))
             (message "ogent: resuming edit of %s (C-c C-k to discard)" id))

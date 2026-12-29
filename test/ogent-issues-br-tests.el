@@ -536,7 +536,86 @@ Binds `project-root` to the temp project path and `sub-dir` to a nested path."
                                (lambda (err) (setq error-msg err)))
       (should (equal "comment failed" error-msg)))))
 
+(ert-deftest ogent-issues-br-callback-error-after-valid-json ()
+  "Report a throwing success callback separately from JSON errors."
+  (with-temp-buffer
+    (insert "{\"id\":\"created\"}")
+    (let (received failure warning)
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (_type text &rest _) (setq warning text))))
+        (ogent-issues-br--deliver-output
+         (lambda (issue)
+           (setq received issue)
+           (error "Rendering failed"))
+         (lambda (reason) (setq failure reason)) nil)
+        (should (equal received '(:id "created")))
+        (should-not failure)
+        (should (string-match-p "callback failed.*Rendering failed" warning))))))
+
+(ert-deftest ogent-issues-br-invalid-json-skips-success ()
+  "Route malformed output exclusively to the error callback."
+  (with-temp-buffer
+    (insert "{")
+    (let (called failure)
+      (ogent-issues-br--deliver-output
+       (lambda (_) (setq called t)) (lambda (reason) (setq failure reason)) nil)
+      (should-not called)
+      (should (string-match-p "JSON parse error" failure)))))
+
 ;;; Update Tests
+
+(ert-deftest ogent-issues-br-conflict-accepts-cleared-strings ()
+  "Treat omitted and empty descriptions as the same original value."
+  (let ((props '(:description "New text")))
+    (should-not (ogent-issues-br--conflict
+                 '(:id "test-abc") props '(:description "")))
+    (should-not (ogent-issues-br--conflict
+                 '(:description "") props '(:description nil)))
+    (should (eq :description (ogent-issues-br--conflict
+                              '(:description "Other edit") props '(:description ""))))))
+
+(ert-deftest ogent-issues-br-update-forwards-preflight-errors ()
+  "Report a failed conflict check without starting the update."
+  (ogent-issues-br-test-with-mock '(:id "test-abc")
+    (let (failure)
+      (cl-letf (((symbol-function 'ogent-issues-br--conflict)
+                 (lambda (&rest _) (error "Preflight failed"))))
+        (ogent-issues-br-update
+         "test-abc" #'ignore :title "Edit" :expected '(:title "Original")
+         :error-callback (lambda (reason) (setq failure reason))))
+      (should (equal failure "Preflight failed"))
+      (should (equal ogent-issues-br-test--captured-args
+                     '(("show" "test-abc" "--json")))))))
+
+(ert-deftest ogent-issues-br-update-refuses-conflicting-field ()
+  "Bypass cached originals and refuse to replace a changed title."
+  (ogent-issues-br-test-with-mock '((:id "test-abc" :title "Concurrent edit"))
+    (let ((ogent-issues-br--cache (make-hash-table :test 'equal))
+          failure called)
+      (ogent-issues-br--cache-set '("show" "test-abc" "--json")
+                                  ogent-issues-br-test--sample-issue)
+      (ogent-issues-br-update
+       "test-abc" (lambda () (setq called t))
+       :title "My edit" :expected '(:title "Test issue")
+       :error-callback (lambda (reason) (setq failure reason)))
+      (should-not called)
+      (should (string-match-p "Conflict.*title" failure))
+      (should (equal ogent-issues-br-test--captured-args
+                     '(("show" "test-abc" "--json")))))))
+
+(ert-deftest ogent-issues-br-update-allows-unrelated-changes ()
+  "Check only submitted fields and accept equivalent label ordering."
+  (ogent-issues-br-test-with-mock
+      '(:id "test-abc" :title "Other edit" :issue_type "task" :labels ("b" "a"))
+    (let (called)
+      (ogent-issues-br-update
+       "test-abc" (lambda () (setq called t))
+       :type "bug" :add-labels '("c")
+       :expected '((title . "Original") (type . "task") (labels . ("a" "b"))))
+      (should called)
+      (should (equal (reverse ogent-issues-br-test--captured-args)
+                     '(("show" "test-abc" "--json")
+                       ("update" "test-abc" "--type" "bug" "--add-label" "c")))))))
 
 (ert-deftest ogent-issues-br-test-update-status ()
   "Test updating issue status sends correct args."
@@ -1083,6 +1162,26 @@ NO-MAIN-BEADS skips creating the main `.beads' directory."
                          (insert-file-contents redirect)
                          (string-trim (buffer-string)))
                        (plist-get layout :main-beads)))))))
+
+(ert-deftest ogent-issues-br-worktree-redirect-failed-rename ()
+  "Leave no partial redirect or temporary file after a failed rename."
+  (ogent-issues-br-test-with-temp-dir base
+    (let* ((layout (ogent-issues-br-test--worktree-layout base))
+           (worktree (plist-get layout :worktree))
+           (redirect (expand-file-name ".beads/redirect" worktree))
+           temp)
+      (cl-letf (((symbol-function 'rename-file)
+                 (lambda (source target &optional _overwrite)
+                   (should (equal target redirect))
+                   (should-not (file-exists-p redirect))
+                   (setq temp source)
+                   (signal 'file-error '("Rename failed")))))
+        (should-error (ogent-issues-br-ensure-worktree-redirect worktree)
+                      :type 'file-error))
+      (should temp)
+      (should (equal (file-name-directory temp) (file-name-directory redirect)))
+      (should-not (file-exists-p temp))
+      (should-not (file-exists-p redirect)))))
 
 (ert-deftest ogent-issues-br-worktree-redirect-idempotent ()
   "An existing redirect is returned untouched."

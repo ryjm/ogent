@@ -2034,6 +2034,42 @@ where RET was pressed."
     (should (> (buffer-size) 0))
     (should (string-match-p "test-001" (buffer-string)))))
 
+(ert-deftest ogent-issues-refresh-ignores-late-responses ()
+  "Preserve newer rows and loading state across overlapping refreshes."
+  (with-temp-buffer
+    (ogent-issues-mode)
+    (let ((older (list (car ogent-issues-test--sample-issues)))
+          (newer (list (cadr ogent-issues-test--sample-issues)))
+          requests)
+      (cl-letf (((symbol-function 'ogent-issues-br-list)
+                 (lambda (callback &optional _filters failure)
+                   (push (cons callback failure) requests))))
+        (ogent-issues-refresh)
+        (ogent-issues-refresh)
+        (funcall (cdr (cadr requests)) "stale failure")
+        (should ogent-issues--loading)
+        (with-temp-buffer
+          (funcall (caar requests) newer)
+          (funcall (car (cadr requests)) older))
+        (should-not ogent-issues--loading)
+        (should (equal ogent-issues--issues newer))
+        (should (string-match-p "Second test issue" (buffer-string)))
+        (should-not (string-match-p "First test issue" (buffer-string)))))))
+
+(ert-deftest ogent-issues-refresh-rejects-different-project ()
+  "Ignore a response after the buffer changes projects without refreshing."
+  (with-temp-buffer
+    (ogent-issues-mode)
+    (let (deliver)
+      (cl-letf (((symbol-function 'ogent-issues-br-list)
+                 (lambda (callback &rest _) (setq deliver callback))))
+        (ogent-issues-refresh)
+        (setq-local default-directory (expand-file-name "other/" default-directory))
+        (funcall deliver ogent-issues-test--sample-issues)
+        (should-not ogent-issues--loading)
+        (should-not ogent-issues--issues)
+        (should (zerop (buffer-size)))))))
+
 (ert-deftest ogent-issues-test-refresh-error-callback ()
   "Test that refresh handles errors from br-list."
   (cl-letf (((symbol-function 'ogent-issues-br-check-requirements)

@@ -145,8 +145,15 @@ the main checkout has no beads directory)."
           (let ((redirect (expand-file-name "redirect" worktree-beads)))
             (unless (file-exists-p redirect)
               (make-directory worktree-beads t)
-              (write-region (concat main-beads "\n") nil redirect
-                            nil 'silent))
+              (let ((temp (make-temp-file (concat redirect "."))))
+                (unwind-protect
+                    (progn
+                      (write-region (concat main-beads "\n") nil temp nil 'silent)
+                      (condition-case nil
+                          (rename-file temp redirect)
+                        (file-already-exists nil)))
+                  (when (file-exists-p temp)
+                    (delete-file temp)))))
             (when (called-interactively-p 'interactive)
               (message "beads worktree redirect: %s -> %s"
                        (abbreviate-file-name redirect)
@@ -154,6 +161,35 @@ the main checkout has no beads directory)."
             redirect))))))
 
 ;;; Core Async Execution
+
+(defun ogent-issues-br--deliver-output (callback error-callback raw-output)
+  "Decode the current buffer and pass it to CALLBACK.
+Report parsing failures to ERROR-CALLBACK.  Skip decoding for RAW-OUTPUT."
+  (goto-char (point-min))
+  (skip-chars-forward " \t\n\r")
+  (let ((result
+         (condition-case err
+             (cond
+              (raw-output (buffer-string))
+              ((eobp) nil)
+              (t (json-parse-buffer :object-type 'plist :array-type 'list
+                                    :null-object nil :false-object nil)))
+           (error
+            (let ((reason (format "JSON parse error: %s (buffer: %S)"
+                                  (error-message-string err)
+                                  (buffer-substring-no-properties
+                                   (point-min) (min (point-max) (+ (point-min) 100))))))
+              (if error-callback
+                  (funcall error-callback reason)
+                (message "ogent-br: %s" reason)))
+            :parse-failed))))
+    (unless (eq result :parse-failed)
+      (condition-case err
+          (funcall callback result)
+        (error
+         (display-warning 'ogent-issues-br
+                          (format "br succeeded but its callback failed: %s"
+                                  (error-message-string err))))))))
 
 (defun ogent-issues-br--run-async (args callback &optional error-callback raw-output)
   "Run br with ARGS asynchronously, call CALLBACK with result.
@@ -205,30 +241,7 @@ Returns the process object, or nil if no project root found."
                   ;; Success
                   ((string= event "finished\n")
                    (with-current-buffer (process-buffer process)
-                     (goto-char (point-min))
-                     ;; Skip any leading whitespace or empty lines
-                     (skip-chars-forward " \t\n\r")
-                     (condition-case err
-                         (let ((result (if raw-output
-                                           (buffer-string)
-                                         (if (eobp)
-                                             ;; Empty output - return empty list
-                                             '()
-                                           (json-parse-buffer
-                                            :object-type 'plist
-                                            :array-type 'list
-                                            :null-object nil
-                                            :false-object nil)))))
-                           (funcall callback result))
-                       (error
-                        (if error-callback
-                            (funcall error-callback
-                                     (format "JSON parse error: %s (buffer: %S)"
-                                             (error-message-string err)
-                                             (buffer-substring-no-properties
-                                              (point-min)
-                                              (min (point-max) (+ (point-min) 100)))))
-                          (message "ogent-br: JSON parse error: %s" (error-message-string err))))))
+                     (ogent-issues-br--deliver-output callback error-callback raw-output))
                    ;; Clean up buffers
                    (when (buffer-live-p (process-buffer process))
                      (kill-buffer (process-buffer process)))
@@ -491,6 +504,32 @@ ERROR-CALLBACK is called on error with an error message."
     (:notes . "--notes"))
   "Mapping from `ogent-issues-br-update' string props to br update flags.")
 
+(defun ogent-issues-br--conflict (issue props expected)
+  "Return the first changed field in PROPS whose ISSUE value differs from EXPECTED."
+  (when (consp (car expected))
+    (setq expected (cl-loop for (key . value) in expected append (list key value))))
+  (cl-loop for (field old) on expected by #'cddr
+           for key = (if (keywordp field) field (intern (format ":%s" field)))
+           for prop = (pcase key
+                        (:issue_type :type)
+                        (:acceptance_criteria :acceptance-criteria)
+                        (_ key))
+           for source = (pcase prop
+                          (:type :issue_type)
+                          (:acceptance-criteria :acceptance_criteria)
+                          (_ prop))
+           for current = (plist-get issue source)
+           when (if (eq prop :labels)
+                    (and (or (plist-get props :add-labels)
+                             (plist-get props :remove-labels))
+                         (not (equal (sort (copy-sequence old) #'string<)
+                                     (sort (copy-sequence current) #'string<))))
+                  (and (plist-member props prop)
+                       (if (assq prop ogent-issues-br--update-string-flags)
+                           (not (equal (or old "") (or current "")))
+                         (not (equal old current)))))
+           return prop))
+
 (defun ogent-issues-br-update (id callback &rest props)
   "Update issue ID with PROPS, calling CALLBACK on success.
 PROPS is a plist of fields to change: :title, :status, :type,
@@ -498,35 +537,45 @@ PROPS is a plist of fields to change: :title, :status, :type,
 take strings (an explicit empty string passes through, which br
 interprets as clearing the field); :priority takes a number;
 :add-labels and :remove-labels take lists of label strings.
-The last element of PROPS can be :error-callback followed by a function."
-  (let ((err (ogent-issues-br-check-requirements))
-        (error-callback (plist-get props :error-callback)))
-    (if err
-        (progn
-          (if error-callback
-              (funcall error-callback err)
-            (user-error "%s" err))
-          nil)
-      (let ((args (list "update" id)))
-        (pcase-dolist (`(,key . ,flag) ogent-issues-br--update-string-flags)
-          (let ((value (plist-get props key)))
-            (when (stringp value)
-              (setq args (append args (list flag value))))))
-        (let ((priority (plist-get props :priority)))
-          (when (numberp priority)
-            (setq args (append args (list "--priority"
-                                          (number-to-string priority))))))
-        (dolist (label (plist-get props :add-labels))
-          (setq args (append args (list "--add-label" label))))
-        (dolist (label (plist-get props :remove-labels))
-          (setq args (append args (list "--remove-label" label))))
-        (ogent-issues-br--run-async
-         args
-         (lambda (_result)
-           (ogent-issues-br-cache-invalidate)
-           (funcall callback))
-         error-callback
-         t)))))
+:expected accepts a plist or alist of original field values, keyed
+by issue or update keywords.  Check these against a fresh read before
+writing.  Use :error-callback to receive failures, including conflicts."
+  (let ((args (list "update" id)))
+    (pcase-dolist (`(,key . ,flag) ogent-issues-br--update-string-flags)
+      (let ((value (plist-get props key)))
+        (when (stringp value)
+          (setq args (append args (list flag value))))))
+    (let ((priority (plist-get props :priority)))
+      (when (numberp priority)
+        (setq args (append args (list "--priority"
+                                      (number-to-string priority))))))
+    (dolist (label (plist-get props :add-labels))
+      (setq args (append args (list "--add-label" label))))
+    (dolist (label (plist-get props :remove-labels))
+      (setq args (append args (list "--remove-label" label))))
+    (let ((expected (plist-get props :expected))
+          (error-callback (plist-get props :error-callback))
+          (directory default-directory))
+      (if (null expected)
+          (ogent-issues-br--run-mutation args callback error-callback)
+        ;; Never validate against the cached snapshot used to open the form.
+        (let ((ogent-issues-br-cache-ttl 0))
+          (ogent-issues-br-get
+           id
+           (lambda (issue)
+             (condition-case err
+                 (let ((default-directory directory))
+                   (unless issue
+                     (error "Issue %s no longer exists" id))
+                   (when-let* ((conflict (ogent-issues-br--conflict issue props expected)))
+                     (error "Conflict on %s: %s changed, reload before applying"
+                            id (substring (symbol-name conflict) 1)))
+                   (ogent-issues-br--run-mutation args callback error-callback))
+               (error
+                (if error-callback
+                    (funcall error-callback (error-message-string err))
+                  (message "ogent: %s" (error-message-string err))))))
+           error-callback))))))
 
 (defun ogent-issues-br-dep-add (blocked-id blocker-id callback &optional error-callback)
   "Add dependency: BLOCKED-ID depends on BLOCKER-ID.
