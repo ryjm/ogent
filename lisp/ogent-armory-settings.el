@@ -174,12 +174,6 @@
           :updated-at now
           :path (ogent-armory-settings-file root))))
 
-(defun ogent-armory-settings--field (key)
-  "Return settings field spec for KEY."
-  (seq-find (lambda (field)
-              (eq (plist-get field :key) key))
-            ogent-armory-settings--fields))
-
 (defun ogent-armory-settings--value-from-property (field value)
   "Return parsed settings FIELD VALUE."
   (pcase (plist-get field :type)
@@ -580,8 +574,7 @@ Use TEAM, or nil for `ogent-armory-onboard-default-team', as the agent roster."
              :default-effort (or default-effort "medium")
              :default-runtime runtime
              :storage-root root
-             :data-directory root)
-       :merge t))
+             :data-directory root)))
     (dolist (agent team)
       (let ((agent (copy-sequence agent)))
         (unless (plist-get agent :provider)
@@ -636,7 +629,6 @@ Use TEAM, or nil for `ogent-armory-onboard-default-team', as the agent roster."
 (defun ogent-armory-registry--sequence (value)
   "Return VALUE as a list."
   (cond
-   ((null value) nil)
    ((vectorp value) (append value nil))
    ((listp value) value)
    (t (list value))))
@@ -768,7 +760,7 @@ When MANIFEST is non-nil, import that object without reading MANIFEST-FILE."
                            :create-editor nil
                            :skip-existing t)
     (unless (ogent-armory--occupied-p (ogent-armory-settings-file root))
-      (ogent-armory-settings-write root settings :merge t))
+      (ogent-armory-settings-write root settings))
     (dolist (agent (ogent-armory-registry--sequence
                     (ogent-armory-registry--object-get manifest 'agents)))
       (let* ((agent-plist (ogent-armory-registry--agent-plist agent settings))
@@ -786,9 +778,9 @@ When MANIFEST is non-nil, import that object without reading MANIFEST-FILE."
               (cl-incf job-count))))))
     (dolist (job (ogent-armory-registry--sequence
                   (ogent-armory-registry--object-get manifest 'jobs)))
-      (when-let ((agent (ogent-armory-registry--object-get job 'agent)))
-        (when (ogent-armory-registry--import-job root agent job settings)
-          (cl-incf job-count))))
+      (when-let* ((agent (ogent-armory-registry--object-get job 'agent))
+                  ((ogent-armory-registry--import-job root agent job settings)))
+        (cl-incf job-count)))
     (dolist (page (ogent-armory-registry--sequence
                    (ogent-armory-registry--object-get manifest 'pages)))
       (let ((title (or (ogent-armory-registry--object-get page 'title)

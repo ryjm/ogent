@@ -22,9 +22,9 @@
   (let ((base (ogent-zen--workspace-base-directory)))
     (or (and (fboundp 'project-current)
              (let ((default-directory base))
-               (when-let ((project (project-current nil)))
+               (when-let* ((project (project-current nil)))
                  (project-root project))))
-        (when-let ((root (locate-dominating-file base ".git")))
+        (when-let* ((root (locate-dominating-file base ".git")))
           (file-name-as-directory root)))))
 
 (defun ogent-zen--workspace-resolution-bases ()
@@ -46,9 +46,8 @@
       (goto-char (point-min))
       (while (re-search-forward org-heading-regexp nil t)
         (beginning-of-line)
-        (unless (= (point) (point-min))
-          (when (ogent-zen--generated-heading-p)
-            (push (copy-marker (point)) positions)))
+        (when (and (/= (point) (point-min)) (ogent-zen--generated-heading-p))
+          (push (copy-marker (point)) positions))
         (forward-line 1)))
     (dolist (marker positions)
       (when (marker-position marker)
@@ -92,7 +91,7 @@
                             (lambda (dep)
                               (member (plist-get dep :handle) handles))
                             (plist-get context :dependencies)))))))
-    (when-let ((ancestors (plist-get context :ancestors)))
+    (when-let* ((ancestors (plist-get context :ancestors)))
       (setq next
             (plist-put next :ancestors
                        (mapcar (lambda (node)
@@ -116,13 +115,10 @@
 
 (defun ogent-zen--workspace-search-texts (context)
   "Return nearest-first text fragments for workspace inference from CONTEXT."
-  (let ((root (plist-get context :root))
-        (ancestors (plist-get context :ancestors)))
-    (delq nil
-          (append
-           (when root (list (ogent-zen--workspace-node-text root)))
-           (mapcar #'ogent-zen--workspace-node-text
-                   (reverse ancestors))))))
+  (delq nil
+        (cons (ogent-zen--workspace-node-text (plist-get context :root))
+              (mapcar #'ogent-zen--workspace-node-text
+                      (reverse (plist-get context :ancestors))))))
 
 (defun ogent-zen--workspace-directive-from-text (content)
   "Return the first explicit workspace path declared in CONTENT, or nil.
@@ -165,9 +161,9 @@ the colon is treated as the path, so users can append prose safely."
     (when (and ogent-zen-infer-workspace-from-prose content)
       (let ((pos 0))
         (while (string-match ogent-zen--workspace-path-regexp content pos)
-          (when-let ((path (ogent-zen--clean-workspace-token
-                            (or (match-string 1 content)
-                                (match-string 2 content)))))
+          (when-let* ((path (ogent-zen--clean-workspace-token
+                             (or (match-string 1 content)
+                                 (match-string 2 content)))))
             (push path paths))
           (setq pos (max (1+ pos) (match-end 0))))))
     (cl-remove-duplicates (nreverse paths) :test #'string= :from-end t)))
@@ -231,7 +227,7 @@ their containing directory as :root while preserving the file as :target."
          (implicit
           (and ogent-zen-infer-workspace-from-prose
                (ogent-zen--workspace-tool-intent-p texts)
-               (when-let ((root (ogent-zen--project-root)))
+               (when-let* ((root (ogent-zen--project-root)))
                  (list :root (file-truename (file-name-as-directory root))
                        :target (file-truename (file-name-as-directory root))
                        :raw "current project"
@@ -246,10 +242,6 @@ their containing directory as :root while preserving the file as :target."
                           t
                         nil)))
       info)))
-
-(defun ogent-zen--workspace-root (context)
-  "Return workspace root inferred from CONTEXT, nearest scope first."
-  (plist-get (ogent-zen--workspace-info context) :root))
 
 (defun ogent-zen--workspace-brief-files (workspace-root)
   "Return recent source/doc files under WORKSPACE-ROOT for a compact brief."
@@ -314,13 +306,13 @@ parents never duplicate the prompt, each other, or earlier transcripts."
                             (plist-get workspace-info :tool-intent)))
       (setq next (plist-put next :workspace-brief
                             (ogent-zen--workspace-brief workspace-root))))
-    (when-let ((root (plist-get next :root)))
+    (when-let* ((root (plist-get next :root)))
       (setf (ogent-context-node-content root) ""))
     next))
 
 (defun ogent-zen--selection-plist (scope)
   "Return persisted selection metadata for SCOPE."
-  (when-let ((text (ogent-zen-scope-original-text scope)))
+  (when-let* ((text (ogent-zen-scope-original-text scope)))
     (list :text text
           :begin (ogent-zen--marker-position
                   (ogent-zen-scope-start-marker scope))

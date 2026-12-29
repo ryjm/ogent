@@ -207,43 +207,27 @@ as event metadata."
 
 (defun ogent-armory-schedule--job-events (root agent job start end)
   "Return schedule events for JOB owned by AGENT under ROOT."
-  (let ((agent-slug (plist-get agent :slug))
-        (job-id (plist-get job :id))
-        (title (or (plist-get job :name) (plist-get job :id)))
-        (path (ogent-armory-job-file
-               root
-               (plist-get agent :slug)
-               (plist-get job :id)))
-        events)
+  (let* ((agent-slug (plist-get agent :slug))
+         (job-id (plist-get job :id))
+         (title (or (plist-get job :name) job-id))
+         (path (ogent-armory-job-file root agent-slug job-id))
+         events)
     (when (ogent-armory-schedule--job-enabled-p job)
-      (when-let ((cron (ogent-armory--blank-to-nil (plist-get job :cron))))
-        (dolist (time (ogent-armory-schedule--cron-times cron start end))
-          (push (ogent-armory-schedule--event
-                 :root root
-                 :agent agent-slug
-                 :source-type 'job
-                 :source-id job-id
-                 :title title
-                 :time time
-                 :path path
-                 :job job
-                 :owner-task (plist-get job :owner-task))
-                events)))
-      (when-let ((run-after (ogent-armory--blank-to-nil
-                             (plist-get job :run-after))))
-        (let ((time (ogent-armory-schedule-parse-time run-after)))
-          (when (ogent-armory-schedule--range-contains-p time start end)
-            (push (ogent-armory-schedule--event
-                   :root root
-                   :agent agent-slug
-                   :source-type 'task
-                   :source-id job-id
-                   :title title
-                   :time time
-                   :path path
-                   :job job
-                   :owner-task (plist-get job :owner-task))
-                  events)))))
+      (cl-flet ((add-event (type time)
+                  (push (ogent-armory-schedule--event
+                         :root root :agent agent-slug
+                         :source-type type :source-id job-id
+                         :title title :time time :path path :job job
+                         :owner-task (plist-get job :owner-task))
+                        events)))
+        (when-let* ((cron (ogent-armory--blank-to-nil (plist-get job :cron))))
+          (dolist (time (ogent-armory-schedule--cron-times cron start end))
+            (add-event 'job time)))
+        (when-let* ((run-after (ogent-armory--blank-to-nil
+                                (plist-get job :run-after))))
+          (let ((time (ogent-armory-schedule-parse-time run-after)))
+            (when (ogent-armory-schedule--range-contains-p time start end)
+              (add-event 'task time))))))
     (nreverse events)))
 
 (defun ogent-armory-schedule--heartbeat-events (root agent start end)
@@ -274,7 +258,7 @@ as event metadata."
   (let ((table (make-hash-table :test 'equal)))
     (dolist (root (if (listp roots) roots (list roots)))
       (dolist (conversation (ogent-armory-conversation-list root))
-        (when-let ((key (plist-get conversation :scheduled-key)))
+        (when-let* ((key (plist-get conversation :scheduled-key)))
           (puthash (ogent-armory-schedule--root-key root key)
                    conversation table))))
     table))
@@ -320,7 +304,7 @@ Use GENERATED and NOW to suppress duplicates and classify events."
       (puthash (plist-get event :schedule-key) t seen))
     (dolist (root (if (listp roots) roots (list roots)))
       (dolist (conversation (ogent-armory-conversation-list root))
-        (when-let ((scheduled-at (plist-get conversation :scheduled-at)))
+        (when-let* ((scheduled-at (plist-get conversation :scheduled-at)))
           (let* ((time (ogent-armory-schedule-parse-time scheduled-at))
                  (stored (plist-get conversation :scheduled-key))
                  (key (if stored
@@ -450,11 +434,11 @@ Armory scope instead of falling back to the global
          (files (ogent-armory-agenda-files root)))
     (let ((org-agenda-files files))
       (call-interactively #'org-agenda))
-    (when-let ((buf (if (boundp 'org-agenda-buffer) org-agenda-buffer
-                      (get-buffer org-agenda-buffer-name))))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (setq-local org-agenda-files files))))))
+    (when-let* ((buf (if (boundp 'org-agenda-buffer) org-agenda-buffer
+                       (get-buffer org-agenda-buffer-name)))
+                ((buffer-live-p buf)))
+      (with-current-buffer buf
+        (setq-local org-agenda-files files)))))
 
 ;;; Control-plane agenda
 
@@ -624,24 +608,17 @@ keep the Armory scope through the buffer-local file list."
            (cons (ogent-armory-agenda-control-plane-command)
                  org-agenda-custom-commands)))
       (org-agenda nil ogent-armory-agenda-control-plane-key))
-    (when-let ((buf (if (boundp 'org-agenda-buffer) org-agenda-buffer
-                      (get-buffer org-agenda-buffer-name))))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (setq-local org-agenda-files files)
-          (setq-local ogent-armory-agenda--root root)
-          (ogent-armory-agenda-actions-mode 1))))))
+    (when-let* ((buf (if (boundp 'org-agenda-buffer) org-agenda-buffer
+                       (get-buffer org-agenda-buffer-name)))
+                ((buffer-live-p buf)))
+      (with-current-buffer buf
+        (setq-local org-agenda-files files)
+        (setq-local ogent-armory-agenda--root root)
+        (ogent-armory-agenda-actions-mode 1)))))
 
 (defun ogent-armory-schedule--state-label (state)
   "Return a display label for schedule STATE."
-  (pcase state
-    ('missed "missed")
-    ('upcoming "upcoming")
-    ('done "done")
-    ('failed "failed")
-    ('running "running")
-    ('awaiting-input "awaiting")
-    (_ (format "%s" state))))
+  (if (eq state 'awaiting-input) "awaiting" (format "%s" state)))
 
 (defun ogent-armory-schedule--entry (event)
   "Return a tabulated-list entry for EVENT."

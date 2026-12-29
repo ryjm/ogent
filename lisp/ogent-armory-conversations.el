@@ -133,23 +133,16 @@
           (delete-directory pending-root t))))
     (nreverse attachments)))
 
-(defun ogent-armory-conversations--plist-value (plist key fallback)
-  "Return PLIST KEY or FALLBACK."
-  (if (plist-member plist key)
-      (plist-get plist key)
-    fallback))
-
 (defun ogent-armory-conversations--list-property (value)
   "Return VALUE as a list suitable for a multivalue property."
   (cond
-   ((null value) nil)
    ((listp value) value)
    ((stringp value) (ogent-armory--tags-from-string value))
    (t (list (format "%s" value)))))
 
 (defun ogent-armory-conversations--number-property (value)
   "Return VALUE as a number, or nil when blank."
-  (when-let ((text (ogent-armory--blank-to-nil value)))
+  (when-let* ((text (ogent-armory--blank-to-nil value)))
     (string-to-number text)))
 
 (defun ogent-armory-conversations--status (value)
@@ -161,8 +154,8 @@
       ((or "awaiting-input" "awaiting_input" "needs-reply") "awaiting-input")
       ((or "archive" "archived") "archived")
       ((or "cancelled" "canceled") "cancelled")
-      ((or "running" "idle") status)
-      (_ (if (string-empty-p status) "idle" status)))))
+      ("" "idle")
+      (_ status))))
 
 (defun ogent-armory-conversations--legacy-status (status)
   "Return canonical status from legacy session STATUS."
@@ -172,15 +165,11 @@
     ("TODO" "idle")
     (_ (ogent-armory-conversations--status status))))
 
-(defun ogent-armory-conversations--turn-file-name (turn role)
-  "Return file name for TURN and ROLE."
-  (format "%03d-%s.org" turn role))
-
 (defun ogent-armory-conversations--turn-file
     (directory conversation-id turn role)
   "Return the turn file under DIRECTORY for CONVERSATION-ID, TURN, and ROLE."
   (expand-file-name
-   (ogent-armory-conversations--turn-file-name turn role)
+   (format "%03d-%s.org" turn role)
    (ogent-armory-conversation-turns-directory directory conversation-id)))
 
 (defun ogent-armory-conversations--parse-turn-file-name (name)
@@ -751,8 +740,8 @@ Pass OPTIONS to `ogent-armory-conversations--append-turn'."
         turns)
     (when (file-directory-p turns-dir)
       (dolist (file (directory-files turns-dir t "\\.org\\'"))
-        (when-let ((fallback (ogent-armory-conversations--parse-turn-file-name
-                              (file-name-nondirectory file))))
+        (when-let* ((fallback (ogent-armory-conversations--parse-turn-file-name
+                               (file-name-nondirectory file))))
           (push (ogent-armory-conversations--read-turn-file file fallback)
                 turns))))
     (seq-sort
@@ -940,8 +929,8 @@ Include INSTRUCTION as the next user request."
        (format "Conversation: %s"
                (or (plist-get detail :title) conversation-id))
        (format "Status: %s" (or (plist-get detail :status) "idle"))
-       (when-let ((summary (ogent-armory--blank-to-nil
-                            (plist-get detail :context-summary))))
+       (when-let* ((summary (ogent-armory--blank-to-nil
+                             (plist-get detail :context-summary))))
          (format "Context summary:\n%s" summary))
        (when turns
          (concat
@@ -978,8 +967,8 @@ Include INSTRUCTION as the next user request."
        (format "Conversation %s is %s."
                (or (plist-get detail :title) (plist-get detail :id))
                (or (plist-get detail :status) "idle"))
-       (when-let ((summary (ogent-armory--blank-to-nil
-                            (plist-get detail :summary))))
+       (when-let* ((summary (ogent-armory--blank-to-nil
+                             (plist-get detail :summary))))
          (format "Latest summary: %s" summary))
        (when (ogent-armory--blank-to-nil turn-summary)
          (format "Recent turns:\n%s" turn-summary))))
@@ -1046,13 +1035,13 @@ Return the existing index unchanged if the conversation already exists."
                  :job-id (plist-get detail :job-id)
                  :exit-code (plist-get detail :exit-status)
                  :artifact-paths (plist-get detail :app-paths)))))
-    (when-let ((prompt (ogent-armory--blank-to-nil
-                        (plist-get detail :prompt))))
+    (when-let* ((prompt (ogent-armory--blank-to-nil
+                         (plist-get detail :prompt))))
       (ogent-armory-conversation-append-turn
        directory id "user" prompt
        :ts finished))
-    (when-let ((output (ogent-armory--blank-to-nil
-                        (plist-get detail :output))))
+    (when-let* ((output (ogent-armory--blank-to-nil
+                         (plist-get detail :output))))
       (ogent-armory-conversation-append-turn
        directory id "agent" output
        :ts finished
