@@ -443,6 +443,10 @@ Each entry is (TYPE . (UNICODE . ASCII))."
 (defvar-local ogent-issues--issues nil
   "Cached list of issues for the current buffer.")
 
+(defvar-local ogent-issues--refresh-generation 0
+  "Count refresh requests issued by this buffer.")
+(put 'ogent-issues--refresh-generation 'permanent-local t)
+
 (defvar-local ogent-issues--last-position nil
   "Last cursor position for restoration after refresh.")
 
@@ -1170,26 +1174,27 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-refresh (&optional _ignore-auto _noconfirm)
   "Refresh the issues buffer."
   (interactive)
-  (setq ogent-issues--last-position (ogent-issues--current-issue-id))
-  ;; Capture buffer for async callback
-  (let ((buf (current-buffer)))
-    ;; Start loading animation
+  (setq-local ogent-issues--last-position (ogent-issues--current-issue-id))
+  (let ((buf (current-buffer))
+        (root (file-truename default-directory))
+        (generation (cl-incf ogent-issues--refresh-generation)))
     (ogent-issues--start-loading)
-    ;; Fetch and render issues
-    (ogent-issues-br-list
-     (lambda (issues)
-       (when (buffer-live-p buf)
-         (with-current-buffer buf
-           ;; Stop loading animation
-           (ogent-issues--stop-loading)
-           (setq ogent-issues--issues (ogent-issues--apply-filters issues))
-           (ogent-issues--render-buffer buf))))
-     ogent-issues--filters
-     (lambda (err)
-       (when (buffer-live-p buf)
-         (with-current-buffer buf
-           (ogent-issues--stop-loading)))
-       (message "Failed to refresh: %s" err)))))
+    (cl-flet ((finish ()
+                (when (buffer-live-p buf)
+                  (with-current-buffer buf
+                    (when (= generation ogent-issues--refresh-generation)
+                      (ogent-issues--stop-loading)
+                      (equal root (file-truename default-directory)))))))
+      (ogent-issues-br-list
+       (lambda (issues)
+         (when (finish)
+           (with-current-buffer buf
+             (setq-local ogent-issues--issues (ogent-issues--apply-filters issues))
+             (ogent-issues--render-buffer buf))))
+       ogent-issues--filters
+       (lambda (err)
+         (when (finish)
+           (message "Failed to refresh: %s" err)))))))
 
 (defun ogent-issues-refresh-force ()
   "Force refresh, clearing cache."

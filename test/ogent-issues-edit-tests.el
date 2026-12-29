@@ -255,6 +255,8 @@
         (should (equal captured-id "test-42"))
         (should (equal (plist-get captured-props :title) "New Original title"))
         (should (equal (plist-get captured-props :type) "chore"))
+        (should (equal (plist-get captured-props :expected)
+                       '(:title "Original title" :issue_type "feature")))
         (should (functionp (plist-get captured-props :error-callback)))
         ;; Unchanged fields never travel.
         (dolist (key '(:status :priority :assignee :description
@@ -263,10 +265,9 @@
           (should-not (plist-member captured-props key)))
         ;; Buffer intact until the update is confirmed...
         (should (buffer-live-p (current-buffer)))
-        (should ogent-issues-edit--pending))
-      ;; ...and killed on confirmed success.
-      (funcall success-cb)
-      (should-not (get-buffer "*ogent-issue-edit: test-42*")))))
+        (should ogent-issues-edit--pending)
+        (with-temp-buffer (funcall success-cb))
+        (should-not (buffer-live-p buf))))))
 
 (ert-deftest ogent-issues-edit-apply-keeps-newer-draft ()
   "Preserve edits made after submission and ignore stale callbacks."
@@ -280,10 +281,11 @@
         (ogent-issues-edit-tests--type "Sent ")
         (ogent-issues-edit-apply)
         (ogent-issues-edit-tests--type "draft ")
+        (should-error (ogent-issues-edit-apply) :type 'user-error)
         (let ((old-success success)
               (old-failure failure)
               (draft (buffer-string)))
-          (funcall success)
+          (with-temp-buffer (funcall success))
           (should (buffer-live-p buf))
           (should-not ogent-issues-edit--pending)
           (should (buffer-modified-p))
@@ -295,6 +297,31 @@
           (funcall old-success)
           (should ogent-issues-edit--pending)
           (should (equal draft (buffer-string))))))))
+
+(ert-deftest ogent-issues-edit-delayed-fetch-preserves-draft ()
+  "Keep a modified draft when an earlier fetch finishes late."
+  (let (deliver)
+    (cl-letf (((symbol-function 'ogent-issues-br-get)
+               (lambda (_id callback &optional _error) (setq deliver callback)))
+              ((symbol-function 'pop-to-buffer) #'ignore))
+      (ogent-issues-edit "test-42")
+      (ogent-issues-edit-tests--with-buffer ogent-issues-edit-tests--issue
+        (ogent-issues-edit-tests--type " in progress")
+        (let ((draft (buffer-string))
+              (original ogent-issues-edit--original))
+          (with-temp-buffer
+            (funcall deliver '(:id "test-42" :title "Old fetch")))
+          (should (equal draft (buffer-string)))
+          (should (eq original ogent-issues-edit--original))
+          (should (buffer-modified-p)))))))
+
+(ert-deftest ogent-issues-edit-create-buffer-preserves-pill-only-draft ()
+  "Keep a changed pill even when the buffer modification flag is clear."
+  (ogent-issues-edit-tests--with-buffer ogent-issues-edit-tests--issue
+    (ogent-issues-edit--pill-set 'priority 3)
+    (should-not (buffer-modified-p))
+    (should (eq buf (ogent-issues-edit--create-buffer ogent-issues-edit-tests--issue)))
+    (should (= 3 (alist-get 'priority ogent-issues-edit--pills)))))
 
 (ert-deftest ogent-issues-edit-apply-failure-keeps-buffer-editable ()
   "A failed update preserves the buffer, its changes, and clears pending."

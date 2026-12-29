@@ -46,6 +46,12 @@
 (defvar-local ogent-issues-create--context nil
   "Captured context from the buffer where issue creation was initiated.")
 
+(defvar-local ogent-issues-create--pending nil
+  "Identify the pending create request for this draft, or nil.")
+
+(defvar-local ogent-issues-create--created-id nil
+  "ID of the issue already created from this draft, or nil.")
+
 (defun ogent-issues--capture-context ()
   "Capture context from current buffer for issue creation.
 Returns a plist with :file, :line, :function, and :formatted keys."
@@ -288,7 +294,14 @@ Captures context (file, line, function) from the current buffer."
 (defun ogent-issues-create-submit ()
   "Submit the issue from the create buffer."
   (interactive)
+  (when ogent-issues-create--pending
+    (user-error "Issue creation already in progress"))
+  (when ogent-issues-create--created-id
+    (user-error "This draft already created issue %s" ogent-issues-create--created-id))
   (let ((content (buffer-string))
+        (draft (current-buffer))
+        (tick (buffer-chars-modified-tick))
+        (request (make-symbol "create"))
         title description
         (type "task")
         (priority 2))
@@ -302,16 +315,36 @@ Captures context (file, line, function) from the current buffer."
       (setq description (string-trim (match-string 1 content))))
     (unless (and title (not (string-empty-p title)))
       (user-error "Title is required"))
-    (ogent-issues-br-create title
-                            (lambda (result)
-                              (message "Created: %s" (plist-get result :id))
-                              (kill-buffer)
-                              (when-let* ((buf (get-buffer "*ogent-issues*")))
-                                (with-current-buffer buf
-                                  (ogent-issues-refresh))))
-                            :type type
-                            :priority priority
-                            :description description)))
+    (setq-local ogent-issues-create--pending request)
+    (cl-flet ((finish ()
+                (when (buffer-live-p draft)
+                  (with-current-buffer draft
+                    (when (eq request ogent-issues-create--pending)
+                      (setq-local ogent-issues-create--pending nil)
+                      t)))))
+      (condition-case err
+          (ogent-issues-br-create
+           title
+           (lambda (result)
+             (let ((id (plist-get result :id))
+                   kept)
+               (when (finish)
+                 (with-current-buffer draft
+                   (setq-local ogent-issues-create--created-id id)
+                   (if (= tick (buffer-chars-modified-tick))
+                       (kill-buffer draft)
+                     (setq kept t))))
+               (message "Created: %s%s" id (if kept ", newer edits kept in draft" "")))
+             (when-let* ((buf (get-buffer "*ogent-issues*")))
+               (with-current-buffer buf
+                 (ogent-issues-refresh))))
+           :type type :priority priority :description description
+           :error-callback (lambda (reason)
+                             (finish)
+                             (message "ogent: creation failed: %s" reason)))
+        (error
+         (finish)
+         (signal (car err) (cdr err)))))))
 
 (defun ogent-issues-create-cancel ()
   "Cancel issue creation."

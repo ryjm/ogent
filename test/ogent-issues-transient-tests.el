@@ -254,6 +254,68 @@ footprint."
         (should (equal created-title "My Test Issue"))
         (should (equal created-type "bug"))))))
 
+(ert-deftest ogent-issues-transient-create-submit-once ()
+  "Reject duplicate creates and retire only the originating draft."
+  (with-temp-buffer
+    (ogent-issues-create-mode)
+    (insert "Title: New issue\n")
+    (let ((draft (current-buffer))
+          (calls 0)
+          success)
+      (cl-letf (((symbol-function 'ogent-issues-br-create)
+                 (lambda (_title callback &rest _props)
+                   (cl-incf calls)
+                   (setq success callback)))
+                ((symbol-function 'ogent-issues-refresh) #'ignore))
+        (ogent-issues-create-submit)
+        (should-error (ogent-issues-create-submit) :type 'user-error)
+        (should (= calls 1))
+        (with-temp-buffer
+          (let ((output (current-buffer)))
+            (funcall success '(:id "new-001"))
+            (should (buffer-live-p output))
+            (should-not (buffer-live-p draft))))))))
+
+(ert-deftest ogent-issues-transient-create-retry-and-keep-edits ()
+  "Allow retry after failure and keep edits typed during the retry."
+  (with-temp-buffer
+    (ogent-issues-create-mode)
+    (insert "Title: New issue\n")
+    (let (success failure)
+      (cl-letf (((symbol-function 'ogent-issues-br-create)
+                 (lambda (_title callback &rest props)
+                   (setq success callback failure (plist-get props :error-callback))))
+                ((symbol-function 'ogent-issues-refresh) #'ignore))
+        (ogent-issues-create-submit)
+        (with-temp-buffer (funcall failure "failed"))
+        (should-not ogent-issues-create--pending)
+        (ogent-issues-create-submit)
+        (insert "More detail")
+        (with-temp-buffer (funcall success '(:id "new-002")))
+        (should-not ogent-issues-create--pending)
+        (should (equal (buffer-string) "Title: New issue\nMore detail"))))))
+
+(ert-deftest ogent-issues-transient-create-refuses-kept-draft ()
+  "Report the created ID and reject another submission of the kept draft."
+  (with-temp-buffer
+    (ogent-issues-create-mode)
+    (insert "Title: New issue\n")
+    (let ((calls 0) success notice)
+      (cl-letf (((symbol-function 'ogent-issues-br-create)
+                 (lambda (_title callback &rest _)
+                   (cl-incf calls)
+                   (setq success callback)))
+                ((symbol-function 'ogent-issues-refresh) #'ignore)
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq notice (apply #'format fmt args)))))
+        (ogent-issues-create-submit)
+        (insert "Newer edits")
+        (funcall success '(:id "new-003"))
+        (should (string-match-p "new-003" notice))
+        (let ((err (should-error (ogent-issues-create-submit) :type 'user-error)))
+          (should (string-match-p "new-003" (error-message-string err))))
+        (should (= calls 1))))))
+
 (ert-deftest ogent-issues-transient-test-create-submit-empty-title ()
   "Test create-submit errors on empty title."
   (with-temp-buffer
