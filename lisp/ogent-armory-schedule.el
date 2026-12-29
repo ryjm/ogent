@@ -71,15 +71,18 @@
   (format-time-string "%Y-%m-%dT%H:%M"
                       (ogent-armory-schedule--minute-time time)))
 
-(defun ogent-armory-schedule-key (agent source-type source-id time)
-  "Return the stable schedule key for AGENT SOURCE-TYPE SOURCE-ID and TIME."
-  (format "%s::%s::%s::%s"
-          agent
-          (if (symbolp source-type)
-              (symbol-name source-type)
-            source-type)
-          (or source-id "--")
-          (ogent-armory-schedule--minute-iso time)))
+(defun ogent-armory-schedule--root-key (root key)
+  "Qualify a legacy or stored occurrence KEY with its current ROOT."
+  (concat (directory-file-name (file-truename root)) "::"
+          (string-join (last (split-string key "::") 4) "::")))
+
+(defun ogent-armory-schedule-key
+    (agent source-type source-id time &optional root)
+  "Return a key for AGENT, SOURCE-TYPE, SOURCE-ID and TIME under ROOT.
+Omit ROOT only to reproduce a legacy key."
+  (let ((key (format "%s::%s::%s::%s" agent source-type (or source-id "--")
+                     (ogent-armory-schedule--minute-iso time))))
+    (if root (ogent-armory-schedule--root-key root key) key)))
 
 (defun ogent-armory-schedule--time< (left right)
   "Return non-nil when LEFT is before RIGHT."
@@ -183,7 +186,8 @@
 Use SOURCE-TYPE, SOURCE-ID, TITLE, TIME, PATH, JOB, and OWNER-TASK
 as event metadata."
   (let* ((minute (ogent-armory-schedule--minute-iso time))
-         (key (ogent-armory-schedule-key agent source-type source-id time)))
+         (key (ogent-armory-schedule-key
+               agent source-type source-id time root)))
     (list :root root
           :agent agent
           :source-type source-type
@@ -271,7 +275,8 @@ as event metadata."
     (dolist (root (if (listp roots) roots (list roots)))
       (dolist (conversation (ogent-armory-conversation-list root))
         (when-let ((key (plist-get conversation :scheduled-key)))
-          (puthash key conversation table))))
+          (puthash (ogent-armory-schedule--root-key root key)
+                   conversation table))))
     table))
 
 (defun ogent-armory-schedule--state (event conversation now)
@@ -299,7 +304,7 @@ Use NOW to classify missed events."
 (defun ogent-armory-schedule--key-source (key fallback-id)
   "Return source metadata parsed from schedule KEY.
 FALLBACK-ID is used when KEY does not have the stable Armory shape."
-  (let ((parts (and key (split-string key "::"))))
+  (let ((parts (and key (last (split-string key "::") 4))))
     (if (= (length parts) 4)
         (list :source-type (intern (nth 1 parts))
               :source-id (nth 2 parts))
@@ -317,12 +322,12 @@ Use GENERATED and NOW to suppress duplicates and classify events."
       (dolist (conversation (ogent-armory-conversation-list root))
         (when-let ((scheduled-at (plist-get conversation :scheduled-at)))
           (let* ((time (ogent-armory-schedule-parse-time scheduled-at))
-                 (key (or (plist-get conversation :scheduled-key)
-                          (ogent-armory-schedule-key
-                           (or (plist-get conversation :agent) "manual")
-                           'manual
-                           (plist-get conversation :id)
-                           time)))
+                 (stored (plist-get conversation :scheduled-key))
+                 (key (if stored
+                          (ogent-armory-schedule--root-key root stored)
+                        (ogent-armory-schedule-key
+                         (or (plist-get conversation :agent) "manual")
+                         'manual (plist-get conversation :id) time root)))
                  (source (ogent-armory-schedule--key-source
                           key
                           (plist-get conversation :id))))
@@ -454,10 +459,8 @@ Armory scope instead of falling back to the global
 ;;; Control-plane agenda
 
 (declare-function ogent-armory-actions--claimed-p "ogent-armory-actions" (action))
-(declare-function ogent-armory-actions-read "ogent-armory-actions"
-                  (directory conversation-id))
-(declare-function ogent-armory-actions-store "ogent-armory-actions"
-                  (directory conversation-id actions))
+(declare-function ogent-armory-actions--update "ogent-armory-actions"
+                  (root conversation-id transform))
 
 (defcustom ogent-armory-agenda-control-plane-key "A"
   "Dispatch key for the Armory control-plane agenda custom command."
@@ -549,8 +552,8 @@ dispatch the same job run as `ogent-armory-agenda-run'."
 (defun ogent-armory-agenda-approve ()
   "Approve the pending Armory action behind the agenda headline at point.
 Resolve the action id from the headline's property drawer, derive
-the owning conversation from the actions file path, and persist the
-approved status through `ogent-armory-actions-store'."
+the owning conversation from the actions file path, and check the
+stored proposal while holding the actions file lock."
   (interactive)
   (let* ((entry (ogent-armory-agenda--entry))
          (action-id (or (plist-get entry :action-id)
@@ -561,16 +564,18 @@ approved status through `ogent-armory-actions-store'."
                            (directory-file-name (file-name-directory file))))
          (root (ogent-armory-agenda--resolve-root file)))
     (require 'ogent-armory-actions)
-    (ogent-armory-actions-store
+    (ogent-armory-actions--update
      root conversation-id
-     (mapcar (lambda (action)
-               (if (equal (plist-get action :id) action-id)
-                   (progn
-                     (when (ogent-armory-actions--claimed-p action)
-                       (user-error "This proposal has already entered dispatch"))
-                     (plist-put (copy-sequence action) :status "approved"))
-                 action))
-             (ogent-armory-actions-read root conversation-id)))
+     (lambda (actions)
+       (let ((action (seq-find (lambda (item)
+                                 (equal (plist-get item :id) action-id))
+                               actions)))
+         (unless (and (equal (plist-get action :status) "pending")
+                      (plist-get action :valid)
+                      (not (ogent-armory-actions--claimed-p action)))
+           (user-error "Action %s is not a valid pending proposal" action-id))
+         (cl-substitute (plist-put (copy-sequence action) :status "approved")
+                        action actions :test #'eq))))
     (message "ogent: approved action %s" action-id)))
 
 (defvar ogent-armory-agenda-actions-mode-map

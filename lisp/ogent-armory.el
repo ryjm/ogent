@@ -12,6 +12,7 @@
 (require 'subr-x)
 (require 'ogent-armory-store)
 (require 'ogent-armory-cache)
+(require 'ogent-file)
 
 (defgroup ogent-armory nil
   "Org-native Armory-style knowledge bases."
@@ -136,7 +137,7 @@ When SKIP-EXISTING is non-nil, keep an existing index file."
     (make-directory root t)
     (dolist (relative ogent-armory--managed-directories)
       (make-directory (expand-file-name relative root) t))
-    (if (and skip-existing (file-exists-p index))
+    (if (and skip-existing (ogent-armory--occupied-p index))
         index
       (ogent-armory--write-file
        index
@@ -1411,11 +1412,26 @@ With FORCE non-nil, force nested session listing rebuilds."
           :nodes (nreverse nodes)
           :edges (nreverse edges))))
 
+(defun ogent-armory--occupied-p (file)
+  "Return non-nil if FILE exists or is a dangling symbolic link."
+  (or (file-exists-p file) (file-symlink-p file)))
+
+(defun ogent-armory--unique-file (file)
+  "Return FILE or an unused numbered sibling with the same extension."
+  (let ((target file)
+        (stem (file-name-sans-extension file))
+        (extension (or (file-name-extension file t) ""))
+        (suffix 1))
+    (while (ogent-armory--occupied-p target)
+      (setq target (format "%s-%d%s" stem (cl-incf suffix) extension)))
+    target))
+
 (defun ogent-armory--import-target-file (root source-file)
-  "Return Org import target under ROOT for SOURCE-FILE."
-  (expand-file-name
-   (concat (ogent-armory--slug (file-name-base source-file) "import") ".org")
-   (expand-file-name "imports" root)))
+  "Return an unused Org import target under ROOT for SOURCE-FILE."
+  (ogent-armory--unique-file
+   (expand-file-name
+    (concat (ogent-armory--slug (file-name-base source-file) "import") ".org")
+    (expand-file-name "imports" root))))
 
 (defun ogent-armory--markdown-to-org (text)
   "Return a small Markdown-to-Org conversion for TEXT."
@@ -1445,18 +1461,23 @@ With FORCE non-nil, force nested session listing rebuilds."
                  (insert-file-contents file)
                  (buffer-string)))
          (relative (file-relative-name file (file-name-directory file))))
-    (ogent-armory--write-file
+    (ogent-file-call-with-lock
      target
-     (concat
-      (format "#+title: %s\n\n" title)
-      (format "* %s\n" title)
-      (ogent-armory--format-properties
-       `(("OGENT_IMPORT" . t)
-         ("OGENT_SOURCE_PATH" . ,file)
-         ("OGENT_SOURCE_FORMAT" . ,extension)))
-      "\n"
-      (ogent-armory--import-body file text)
-      "\n"))
+     (lambda ()
+       (when (ogent-armory--occupied-p target)
+         (user-error "Armory import already exists: %s" target))
+       (ogent-armory--write-file
+        target
+        (concat
+         (format "#+title: %s\n\n" title)
+         (format "* %s\n" title)
+         (ogent-armory--format-properties
+          `(("OGENT_IMPORT" . t)
+            ("OGENT_SOURCE_PATH" . ,file)
+            ("OGENT_SOURCE_FORMAT" . ,extension)))
+         "\n"
+         (ogent-armory--import-body file text)
+         "\n"))))
     (list :path target
           :source file
           :label relative

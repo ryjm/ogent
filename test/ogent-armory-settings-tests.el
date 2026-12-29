@@ -175,6 +175,29 @@
         (should (equal (plist-get job :cron) "0 9 * * 1"))
         (should (file-exists-p (expand-file-name "docs/plan.org" target)))))))
 
+(ert-deftest ogent-armory-registry-import-preserves-customizations ()
+  "Keep customized settings, agents, jobs and pages on repeated imports."
+  (ogent-armory-settings-test-with-temp-dir root
+    (let ((manifest (list :agents '((:slug "Lead" :jobs ((:id "Review"))))
+                          :jobs '((:agent "Lead" :id "Daily"))
+                          :pages '((:title "Notes")))))
+      (ogent-armory-registry-import nil root :manifest manifest)
+      (let ((files (list (ogent-armory-settings-file root)
+                         (ogent-armory-agent-file root "lead")
+                         (ogent-armory-job-file root "lead" "review")
+                         (ogent-armory-job-file root "lead" "daily")
+                         (expand-file-name "notes.org" root))))
+        (dolist (file files)
+          (should (file-exists-p file))
+          (write-region "Customized" nil file t 'silent))
+        (let ((result (ogent-armory-registry-import nil root :manifest manifest)))
+          (dolist (key '(:agents :jobs :pages))
+            (should (zerop (plist-get result key)))))
+        (ogent-armory-onboard root :team '((:slug "lead")))
+        (dolist (file files)
+          (should (string-suffix-p "Customized"
+                                   (ogent-armory-settings-test--slurp file))))))))
+
 (ert-deftest ogent-armory-backup-excludes-transient-state ()
   "Backup copies durable Org state and excludes transient process state."
   (ogent-armory-settings-test-with-temp-dir root
