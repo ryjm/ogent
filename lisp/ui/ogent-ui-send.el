@@ -182,7 +182,10 @@ When `ogent-multi-turn-history' is non-nil, prior completed exchanges
 found in the transcript buffer are replayed as leading conversation
 turns, compacted to `ogent-multi-turn-token-budget'."
   (ogent-ui--ensure-gptel)
-  (let* ((model (ogent-ui-request-model request))
+  (let* ((member (ogent-ui-request-model request))
+         (model (if-let* ((wire-id (plist-get member :wire-id)))
+                    (plist-put (copy-sequence member) :id wire-id)
+                  member))
          (prompt-text (ogent-ui--render-prompt (ogent-ui-request-prompt request)
                                                (ogent-ui-request-context request)))
          (callback (ogent-ui--make-callback (ogent-ui-request-id request) request))
@@ -208,7 +211,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
                       (or (ogent-ui-request-request-heading-pos request)
                           (ogent-ui-request-block-start request)
                           (ogent-ui-request-marker request))
-                      model-id)
+                      (plist-get member :id))
                      ogent-multi-turn-token-budget)))
          (args (list :buffer target-buffer
                      :stream (plist-get model :stream?)
@@ -274,11 +277,20 @@ turns, compacted to `ogent-multi-turn-token-budget'."
                                   (funcall sender))
                                (funcall sender))
                            (funcall sender))))
-            (setf (ogent-ui-request-gptel-handle request) handle)))
+            ;; Startup can yield to an abort, pause or watchdog timeout.
+            ;; Only the original, still-active generation may own HANDLE.
+            (if (funcall ogent-tool-request-active-function)
+                (setf (ogent-ui-request-gptel-handle request) handle)
+              (when handle
+                (with-demoted-errors "ogent: late transport cleanup failed: %S"
+                  (ogent-gptel-cancel handle target-buffer))))))
       (ogent-selection-error
-       (ogent-ui--close-response request (or (cadr err) (error-message-string err)) 'error t))
+       (when (funcall ogent-tool-request-active-function)
+         (ogent-ui--close-response
+          request (or (cadr err) (error-message-string err)) 'error t)))
       (error
-       (ogent-ui--close-response request (error-message-string err))))))
+       (when (funcall ogent-tool-request-active-function)
+         (ogent-ui--close-response request (error-message-string err)))))))
 
 (defun ogent-ui--source-model (source-buffer org-point)
   "Return the effective model in SOURCE-BUFFER at optional ORG-POINT."
@@ -287,13 +299,51 @@ turns, compacted to `ogent-multi-turn-token-budget'."
       (when org-point (goto-char org-point))
       (ogent-models-effective-model))))
 
+(defun ogent-ui--member-model (model-id group)
+  "Return the model for MODEL-ID, using its canonical id within GROUP."
+  (let* ((model (ogent-models-request-model model-id))
+         (wire-id (plist-get model :id)))
+    ;; A selected proxy may require an alias.  Keep it for transport only
+    ;; so the response still attaches to the registered group member.
+    (if (and group (not (equal wire-id model-id)))
+        (plist-put (plist-put (copy-sequence model) :id model-id)
+                   :wire-id wire-id)
+      model)))
+
 (defun ogent-ui--dispatch-request
     (source-buffer region-start region-end raw-prompt models preset templates
                    &optional org-point context-transform)
   "Dispatch RAW-PROMPT using MODELS from SOURCE-BUFFER.
 REGION-START and REGION-END bound the active region in SOURCE-BUFFER.
 PRESET and TEMPLATES shape the request, ORG-POINT anchors the transcript
-heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
+heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context.
+Group multiple models and return the last request dispatched."
+  (ogent-ui--dispatch-models
+   source-buffer region-start region-end raw-prompt models preset templates
+   (when (cdr models) (ogent-fanout--group-id)) org-point context-transform))
+
+(defun ogent-ui--dispatch-models
+    (source-buffer region-start region-end raw-prompt models preset templates
+                   group &optional org-point context-transform)
+  "Send RAW-PROMPT to MODELS together in GROUP or singly when GROUP is nil.
+Read REGION-START through REGION-END in SOURCE-BUFFER at ORG-POINT.
+Apply PRESET, TEMPLATES and CONTEXT-TRANSFORM before sending."
+  (when group
+    (setq models (with-current-buffer source-buffer
+                   (ogent-fanout--resolve-model-set models)))
+    (ogent-ui-fanout-begin-group group models))
+  (unwind-protect
+      (ogent-ui--dispatch-members
+       source-buffer region-start region-end raw-prompt models preset templates
+       org-point context-transform group)
+    (when group (ogent-ui-fanout-settle-group group))))
+
+(defun ogent-ui--dispatch-members
+    (source-buffer region-start region-end raw-prompt models preset templates
+                   org-point context-transform group)
+  "Send RAW-PROMPT to resolved MODELS with PRESET and TEMPLATES.
+Build context from SOURCE-BUFFER, REGION-START, REGION-END and ORG-POINT.
+Apply CONTEXT-TRANSFORM before tagging members of GROUP."
   (let* ((default-model (unless models (ogent-ui--source-model source-buffer org-point)))
          (model-ids (or models (list (plist-get default-model :id))))
          (tool-settings (with-current-buffer source-buffer (ogent-ui--tool-settings)))
@@ -319,6 +369,10 @@ heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
              (context (if context-transform
                           (funcall context-transform context)
                         context))
+             (context (if group
+                          (plist-put (copy-sequence context)
+                                     :fanout-group group)
+                        context))
              fanout-block
              last-request)
         (if (ogent-validate-and-prompt context)
@@ -329,7 +383,7 @@ heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
                 ;; leaves earlier requests running on their selected backends.
                 (let* ((model (or default-model
                                   (with-current-buffer source-buffer
-                                    (ogent-models-request-model model-id))))
+                                    (ogent-ui--member-model model-id group))))
                        (request (if fanout-block
                                     (ogent-ui-prepare-response-block
                                      final-prompt context model fanout-block)
@@ -337,8 +391,7 @@ heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
                                            final-prompt context model))))
                   (unless (ogent-ui-request-p request)
                     (user-error "Function `ogent-response-function' must return an `ogent-ui-request'"))
-                  (when (and (plist-get context :fanout-group)
-                             (null fanout-block))
+                  (when (and group (null fanout-block))
                     (setq fanout-block (ogent-ui--request-block request)))
                   (setf (ogent-ui-request-preset request) effective-preset)
                   (setf (ogent-ui-request-source-buffer request) source-buffer)
@@ -358,8 +411,9 @@ heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
 
 (defun ogent-request (&optional prompt models preset templates)
   "Dispatch PROMPT for the current subtree using MODELS via gptel.
-When PROMPT or MODELS are nil, prompt the user and fall back to the
-selected models from the dispatcher.
+Read a missing PROMPT from the region or minibuffer.  With no MODELS,
+use the effective model at point.  Multiple models share a fan-out
+group.  Reject duplicate model ids after resolving aliases and roles.
 PRESET overrides any dispatcher or model preset.  If PROMPT contains
 @preset cookies, they are extracted and applied (first cookie wins).
 TEMPLATES is an optional list of prompt template IDs to apply.
@@ -375,12 +429,14 @@ The source buffer content is captured for context."
     (ogent-ui--dispatch-request source-buffer region-start region-end
                                 raw-prompt models preset templates)))
 
+(define-obsolete-variable-alias
+  'ogent-fanout-models 'ogent-fanout-default-models "0.1.0")
+
 (defcustom ogent-fanout-default-models nil
   "Model ids `ogent-fanout' dispatches to when no set is given.
-A list of `ogent-model-registry' id strings (aliases are resolved).
-nil falls back to the dispatcher's live fan-out selection and finally
-to the distinct models the role picker resolves (see
-`ogent-fanout--model-set')."
+Use a list of `ogent-model-registry' id strings or aliases.  The live
+dispatcher selection takes precedence.  When both are nil, use the
+distinct models from the role picker (see `ogent-fanout--model-set')."
   :type '(repeat (string :tag "Model id"))
   :group 'ogent-mode)
 
@@ -466,7 +522,7 @@ closes with its error.
 When PROMPT is nil, read it from the region or minibuffer.
 Interactively, a prefix argument (\\[universal-argument]) prompts for
 the member set with completion over the registry; otherwise, and when
-MODELS is nil, the set falls back through
+MODELS is nil, the set falls back through the live selection,
 `ogent-fanout-default-models' and the role picker's distinct models
 \(see `ogent-fanout--resolve-model-set').  Aliases canonicalize;
 duplicate and empty sets are refused.  PRESET and TEMPLATES are
@@ -484,18 +540,10 @@ group id."
         (region-start (when (use-region-p) (region-beginning)))
         (region-end (when (use-region-p) (region-end)))
         (raw-prompt (or prompt (ogent-ui--read-prompt)))
-        (member-ids (ogent-fanout--resolve-model-set models))
         (group (ogent-fanout--group-id)))
-    (ogent-ui-fanout-begin-group group member-ids)
-    (unwind-protect
-        (ogent-ui--dispatch-request
-         source-buffer region-start region-end raw-prompt member-ids
-         preset templates nil
-         (lambda (context)
-           (plist-put (copy-sequence context) :fanout-group group)))
-      ;; Any non-dispatch outcome (validation nil, quit, mid-loop
-      ;; signal) must not leak group state: settle the stragglers.
-      (ogent-ui-fanout-settle-group group))
+    (ogent-ui--dispatch-models
+     source-buffer region-start region-end raw-prompt models preset templates
+     group)
     group))
 
 (defun ogent-fanout--group-at-point ()

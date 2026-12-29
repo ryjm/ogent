@@ -26,6 +26,9 @@
 (require 'ogent-analytics)
 (require 'cl-lib)
 
+(defvar gptel-backend)
+(defvar gptel-model)
+
 (defconst ogent-ui-send-tests--registry
   '((:id "test-model-1" :backend gptel-openai)
     (:id "test-model-2" :backend gptel-anthropic))
@@ -76,6 +79,63 @@ BODY is the trimmed text between the headline and the next heading."
   (let ((text (buffer-substring-no-properties (point-min) (point-max))))
     (setq text (replace-regexp-in-string ":latency [0-9.]+s" ":latency X" text))
     (replace-regexp-in-string ":OGENT_FANOUT_GROUP: [^\n]*\n" "" text)))
+
+(ert-deftest ogent-ui-send-cancels-handle-returned-after-abort ()
+  "Cancel a late transport without reopening the aborted request."
+  (ogent-test-with-fixture
+   "data/fixture.org"
+   (lambda ()
+     (ogent-ui-send-tests--goto-details)
+     (let ((ogent-ui--request-table (make-hash-table :test #'equal))
+           (ogent-ui--request-history nil)
+           (ogent-model-registry ogent-ui-send-tests--registry)
+           cancelled callback)
+       (cl-letf (((symbol-function 'gptel-request)
+                  (lambda (_prompt &rest args)
+                    (setq callback (plist-get args :callback))
+                    (ogent-ui--abort-request (car (ogent-ui-active-requests)))
+                    'late-handle))
+                 ((symbol-function 'ogent-gptel-cancel)
+                  (lambda (handle buffer)
+                    (when handle
+                      (push (cons handle buffer) cancelled)
+                      (funcall callback 'abort nil)))))
+         (let ((request (ogent-request "Stop" '("test-model-1"))))
+           (should (equal cancelled
+                          (list (cons 'late-handle (current-buffer)))))
+           (should (ogent-ui-request-closed request))
+           (should (eq (ogent-ui-request-status request) 'aborted))
+           (should-not (ogent-ui-request-gptel-handle request))
+           (should-not (ogent-ui-request-watchdog request))
+           (should-not (ogent-ui-active-requests))
+           (should (equal ogent-ui--request-history (list request)))))))))
+
+(ert-deftest ogent-ui-send-preserves-replacement-during-startup ()
+  "Cancel only the late handle when a new request takes over the same id."
+  (ogent-test-with-fixture
+   "data/fixture.org"
+   (lambda ()
+     (ogent-ui-send-tests--goto-details)
+     (let* ((ogent-ui--request-table (make-hash-table :test #'equal))
+            (ogent-ui-request-timeout nil)
+            (ogent-model-registry ogent-ui-send-tests--registry)
+            (request (ogent-ui-prepare-response-block
+                      "Compare" nil (car ogent-model-registry)))
+            (id (ogent-ui-request-id request))
+            (next (make-ogent-ui-request :id id :buffer (current-buffer)
+                                         :gptel-handle 'new-handle))
+            cancelled)
+       (cl-letf (((symbol-function 'gptel-request)
+                  (lambda (&rest _)
+                    (puthash id next ogent-ui--request-table)
+                    'old-handle))
+                 ((symbol-function 'ogent-gptel-cancel)
+                  (lambda (handle _buffer) (push handle cancelled))))
+         (ogent-ui--send-request request)
+         (should (equal cancelled '(old-handle)))
+         (should-not (ogent-ui-request-gptel-handle request))
+         (should (eq next (gethash id ogent-ui--request-table)))
+         (should (eq (ogent-ui-request-gptel-handle next) 'new-handle)))))))
 
 (ert-deftest ogent-fanout-shares-one-request-block ()
   "Fan-out members share one Request block with sibling Response headlines."
@@ -229,7 +289,7 @@ BODY is the trimmed text between the headline and the next heading."
                (lambda (&rest args) (push (cons 'failover args) schedules)))
               ((symbol-function 'gptel-request)
                (lambda (_prompt &rest args)
-                 (when-let ((callback (plist-get args :callback)))
+                 (when-let* ((callback (plist-get args :callback)))
                    (funcall callback nil '(:error "rate limit exceeded")))
                  'mock-request)))
       (let ((ogent-model-registry ogent-ui-send-tests--registry)
@@ -259,6 +319,62 @@ BODY is the trimmed text between the headline and the next heading."
         (should-not schedules)
         (should (= 2 (length ogent-ui--error-history)))))))
 
+(ert-deftest ogent-fanout-groups-ordinary-and-transient-requests ()
+  "Share one block and suppress recovery for every multi-model request."
+  (dolist (send '(ogent-request ogent--send-with-current-model))
+    (ogent-test-with-fixture
+     "data/fixture.org"
+     (lambda ()
+       (ogent-ui-send-tests--goto-details)
+       (let* ((ogent-model-registry
+               '((:id "first" :backend gptel-openai :aliases ("nick"))
+                 (:id "second" :backend gptel-anthropic)))
+              (ogent-ui--selected-models '("nick" "second"))
+              (ogent-ui--fanout-groups (make-hash-table :test #'equal))
+              (ogent-ui--error-history nil)
+              results recoveries sent
+              (ogent-fanout-group-done-hook
+               (list (lambda (group members)
+                       (push (cons group members) results)))))
+         ;; The transient's selected backend advertises the alias.
+         (when (eq send 'ogent--send-with-current-model)
+           (setq-local gptel-backend 'proxy gptel-model "nick"))
+         (cl-letf (((symbol-function 'gptel-backend-p) (lambda (_) t))
+                   ((symbol-function 'gptel-backend-models)
+                    (lambda (_) '(first second nick)))
+                   ((symbol-function 'ogent-gptel--prepared-backend) #'identity)
+                   ((symbol-function 'ogent-ui--update-error-buffer) #'ignore)
+                   ((symbol-function 'gptel-request)
+                    (lambda (_prompt &rest args)
+                      (push gptel-model sent)
+                      (funcall (plist-get args :callback)
+                               nil '(:error "rate limit exceeded"))
+                      nil))
+                   ((symbol-function 'ogent-provider-handle-error)
+                    (lambda (context)
+                      (push (plist-get context :dispatch) recoveries)
+                      'give-up)))
+           (let* ((request (if (eq send 'ogent-request)
+                               (ogent-request "Compare"
+                                              ogent-ui--selected-models)
+                             (ogent--send-with-current-model "Compare")))
+                  (group (plist-get (ogent-ui-request-context request)
+                                    :fanout-group)))
+             (should (stringp group))
+             (should (equal (nreverse sent)
+                            (if (eq send 'ogent-request)
+                                '("first" "second")
+                              '("nick" "second"))))
+             (should (equal (mapcar #'car results) (list group)))
+             (should (equal (mapcar #'car (cdar results)) '("first" "second")))
+             (should (equal (mapcar #'cadr (cdar results)) '(failed failed)))
+             (should (seq-every-p (lambda (entry) (markerp (cddr entry)))
+                                  (cdar results)))
+             (should (equal recoveries '(nil nil)))
+             (should (= 1 (ogent-ui-send-tests--count-matches
+                           "^\\*+ Request: Compare")))
+             (should (zerop (hash-table-count ogent-ui--fanout-groups))))))))))
+
 (ert-deftest ogent-fanout-builds-context-once ()
   "Fan-out builds the companion context exactly once for all members."
   (ogent-test-with-fixture
@@ -276,6 +392,16 @@ BODY is the trimmed text between the headline and the next heading."
            (ogent-fanout "Fanout prompt" '("test-model-1" "test-model-2"))
            (should (= 2 (ogent-test-request-count)))
            (should (= 1 builds))))))))
+
+(ert-deftest ogent-fanout-legacy-customization-selects-recipients ()
+  "Honor a saved value under the former fan-out option name."
+  (let ((ogent-model-registry ogent-ui-send-tests--registry)
+        (ogent-ui--selected-models nil)
+        (ogent-fanout-default-models nil)
+        (legacy (intern "ogent-fanout-models")))
+    (should (eq (indirect-variable legacy) 'ogent-fanout-default-models))
+    (set legacy '("test-model-2"))
+    (should (equal (ogent-fanout--resolve-model-set) '("test-model-2")))))
 
 (ert-deftest ogent-fanout-model-set-resolution-order ()
   "Explicit arg beats selection, defcustom, and the role fallback."
@@ -330,6 +456,29 @@ BODY is the trimmed text between the headline and the next heading."
                              :type 'user-error)))
       (should (string-match-p "Duplicate fan-out model" (cadr err)))
       (should (string-match-p "model-canonical" (cadr err))))))
+
+(ert-deftest ogent-fanout-all-entry-points-validate-before-sending ()
+  "Reject aliases of the same member and unknown members before any send."
+  (ogent-test-with-fixture
+   "data/fixture.org"
+   (lambda ()
+     (ogent-ui-send-tests--goto-details)
+     (let ((ogent-model-registry
+            '((:id "gpt-5.6-sol" :backend gptel-openai :aliases ("gpt-5.6"))))
+           (ogent-ui--fanout-groups (make-hash-table :test #'equal))
+           (before (buffer-string)))
+       (ogent-test-with-mock-gptel
+         (dolist (second '("gpt-5.6-sol" "unknown"))
+           (let ((ogent-ui--selected-models (list "gpt-5.6" second)))
+             (should-error (ogent--send-with-current-model "Compare")
+                           :type 'user-error)
+             (should-error (ogent-request "Compare" ogent-ui--selected-models)
+                           :type 'user-error)
+             (should-error (ogent-fanout "Compare" ogent-ui--selected-models)
+                           :type 'user-error)))
+         (should (zerop (ogent-test-request-count)))
+         (should (zerop (hash-table-count ogent-ui--fanout-groups)))
+         (should (equal before (buffer-string))))))))
 
 (ert-deftest ogent-fanout-resolve-precedence-canonicalizes-every-source ()
   "Explicit arg beats selection and defcustom; each source canonicalizes."

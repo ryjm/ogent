@@ -282,6 +282,116 @@ keyword arguments, newest first."
          :enabled t)
    "Review current work."))
 
+(ert-deftest ogent-armory-schedule-runs-queued-action-at-deadline ()
+  "Start a scheduled action in its original conversation with its user turn."
+  (ogent-armory-schedule-test-with-temp-dir root
+    (ogent-armory-scaffold root "Company" :kind "root" :create-editor nil)
+    (ogent-armory-schedule-test--make-agent root)
+    (ogent-armory-write-agent
+     root '(:slug "lead" :provider "codex" :model "review" :effort "high"
+                  :heartbeat nil))
+    (ogent-armory-conversation-create
+     root '(:id "parent" :agent "lead" :status "done"))
+    (let* ((actions (ogent-armory-actions-parse
+                     "SCHEDULE_TASK: cto | 2026-05-04T09:00 | Plan | Review."))
+           (approved (ogent-armory-actions-approve-all
+                      (ogent-armory-actions-validate
+                       root actions :triggering-agent "lead")))
+           (action (car (ogent-armory-actions-dispatch root "parent" approved)))
+           (id (plist-get action :dispatched-id))
+           (due (ogent-armory-schedule-test--time 2026 5 4 9 0))
+           (start (time-subtract due 60))
+           (end (time-add due 60))
+           (future (car (ogent-armory-schedule-events
+                         root start end :now start))))
+      (should (eq (plist-get future :state) 'upcoming))
+      (ogent-armory-schedule-tests--with-scheduler root calls
+        (ogent-armory-scheduler-tick start)
+        (let* ((event (car (ogent-armory-scheduler-tick due)))
+               (call (car calls)))
+          (should (eq (plist-get event :state) 'missed))
+          (should (equal (plist-get event :source-id) (plist-get action :id)))
+          (should (equal (plist-get call :conversation-id) id))
+          (should-not (plist-get call :job-id))
+          (should (equal (plist-get call :instruction) "Review."))
+          (should (equal (plist-get call :turn-content) "Review."))
+          (should (equal (plist-get call :provider) "codex"))
+          (should (equal (plist-get call :model) "review"))
+          (should (equal (plist-get call :effort) "high"))
+          (should (equal (plist-get call :parent-task) "parent"))
+          (should (equal (plist-get call :triggering-agent) "lead"))
+          (should (equal (plist-get call :scheduled-key)
+                         (plist-get future :schedule-key)))
+          (should-not (ogent-armory-scheduler-tick end))
+          (ogent-armory-conversation-update-properties
+           root id '(("OGENT_STATUS" . "done")))
+          (should-error (ogent-armory-schedule--run-event event)
+                        :type 'user-error)
+          (let ((events (ogent-armory-schedule-events root start end :now end)))
+            (should (eq (plist-get (car events) :state) 'done)))
+          (should (= 1 (length calls))))))))
+
+(ert-deftest ogent-armory-schedule-refuses-empty-queued-instructions ()
+  "Never substitute a job or generic prompt for a missing user turn."
+  (ogent-armory-schedule-test-with-temp-dir root
+    (ogent-armory-scaffold root "Company" :kind "root" :create-editor nil)
+    (ogent-armory-schedule-test--make-agent root)
+    (ogent-armory-conversation-create
+     root '(:id "queued" :agent "cto" :status "idle"
+                :scheduled-at "2026-05-04T09:00"))
+    (ogent-armory-schedule-tests--with-scheduler root calls
+      (let* ((start (ogent-armory-schedule-test--time 2026 5 4 9 0))
+             (end (time-add start 60))
+             (event (car (ogent-armory-schedule-events
+                          root start end :now end))))
+        (should (eq (plist-get event :state) 'missed))
+        (should-error (ogent-armory-schedule--run-event event)
+                      :type 'user-error)
+        (should-not calls)))))
+
+(ert-deftest ogent-armory-schedule-excludes-disabled-agents-and-stale-events ()
+  "Skip inactive or archived agents and refuse their previously listed work."
+  (ogent-armory-schedule-test-with-temp-dir root
+    (ogent-armory-schedule-tests--scheduler-job root)
+    (ogent-armory-write-job
+     root "cto" '(:id "once" :run-after "2026-05-04T09:05" :enabled t))
+    (ogent-armory-conversation-create
+     root '(:id "later" :agent "cto" :scheduled-at "2026-05-04T09:15"))
+    (ogent-armory-conversation-append-turn root "later" "user" "Follow up.")
+    (let* ((start (ogent-armory-schedule-test--time 2026 5 4 9 0))
+           (end (ogent-armory-schedule-test--time 2026 5 4 10 1))
+           (events (ogent-armory-schedule-events root start end :now end)))
+      (should (= 4 (length events)))
+      (ogent-armory-schedule-tests--with-scheduler root calls
+        (dolist (flags '((:active nil) (:active t :archived t)))
+          (ogent-armory-write-agent
+           root (append '(:slug "cto" :heartbeat "0 10 * * 1-5") flags))
+          (should-not (ogent-armory-schedule-events root start end :now end))
+          (dolist (event events)
+            (should-error (ogent-armory-schedule--run-event event)
+                          :type 'user-error)))
+        (should-not calls)))))
+
+(ert-deftest ogent-armory-schedule-rechecks-agent-after-confirmation ()
+  "Refuse to start when the agent was archived during confirmation."
+  (ogent-armory-schedule-test-with-temp-dir root
+    (ogent-armory-schedule-tests--scheduler-job root)
+    (let* ((start (ogent-armory-schedule-test--time 2026 5 4 9 0))
+           (end (time-add start 60))
+           (event (car (ogent-armory-schedule-events root start end :now end)))
+           started)
+      (cl-letf (((symbol-function 'ogent-armory-runner--confirm)
+                 (lambda (_plan)
+                   (ogent-armory-write-agent
+                    root '(:slug "cto" :active t :archived t))
+                   t))
+                ((symbol-function 'ogent-armory-runner-start)
+                 (lambda (_plan) (setq started t))))
+        (should-error (ogent-armory-schedule--run-event event)
+                      :type 'user-error)
+        (should (plist-get (ogent-armory-read-agent root "cto") :archived))
+        (should-not started)))))
+
 (ert-deftest ogent-armory-schedule-scheduler-fires-due-cron-job ()
   "The scheduler arms on the first tick and fires due cron slots after."
   (ogent-armory-schedule-test-with-temp-dir root
@@ -331,6 +441,30 @@ keyword arguments, newest first."
                                (if (file-equal-p (plist-get call :directory) first)
                                    "one"
                                  "two")))))))))))
+
+(ert-deftest ogent-armory-schedule-canonicalizes-aliases-and-moved-keys ()
+  "Share fired slots across aliases and scope copied keys to their new root."
+  (ogent-armory-schedule-test-with-temp-dir base
+    (let* ((first (expand-file-name "first" base))
+           (second (expand-file-name "second" base))
+           (alias (expand-file-name "alias" base))
+           (due (ogent-armory-schedule-test--time 2026 5 4 9 0))
+           (key (ogent-armory-schedule-key
+                 "cto" 'job "daily-review" due first)))
+      (ogent-armory-schedule-tests--scheduler-job first)
+      (ogent-armory-schedule-tests--scheduler-job second)
+      (make-symbolic-link first alias)
+      (ogent-armory-conversation-create
+       second (list :id "copied" :agent "cto" :status "done"
+                    :scheduled-at "2026-05-04T09:00" :scheduled-key key))
+      (ogent-armory-schedule-tests--with-scheduler first calls
+        (let ((ogent-armory-scheduler-roots (list second alias first)))
+          (ogent-armory-scheduler-tick (time-subtract due 60))
+          (let ((events (ogent-armory-scheduler-tick (time-add due 60))))
+            (should (= 1 (length events))))
+          (should (= 1 (length calls)))
+          (should (equal (plist-get (car calls) :scheduled-key) key))
+          (should (file-equal-p first (plist-get (car calls) :directory))))))))
 
 (ert-deftest ogent-armory-schedule-scheduler-dedups-fired-slots ()
   "A slot already fired in this session never fires twice."
