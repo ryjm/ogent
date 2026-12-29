@@ -22,7 +22,7 @@
 
 (defun ogent-ui-layout-width ()
   "Return the width of the window displaying the current buffer."
-  (if-let ((windows (get-buffer-window-list (current-buffer) nil t)))
+  (if-let* ((windows (get-buffer-window-list (current-buffer) nil t)))
       (apply #'min (mapcar #'window-body-width windows))
     (window-body-width (selected-window))))
 

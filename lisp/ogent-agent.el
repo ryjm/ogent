@@ -179,7 +179,7 @@ For example, batch a glob, search and file read in one local SDK round trip."
                            (append (plist-get spec :args) (plist-get spec :result-args)))
           :execution (if (plist-get spec :async) "ogent-agent-call-async" "ogent-agent-call")
           :result (if (plist-get spec :result-function) "structured data" "value envelope")
-          :examples (if-let ((args (plist-get spec :example-args)))
+          :examples (if-let* ((args (plist-get spec :example-args)))
                         (let ((print-length nil) (print-level nil))
                           (vector (prin1-to-string (list 'ogent-agent-call (symbol-name name)
                                                          (list 'quote args))))) [])

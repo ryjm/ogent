@@ -47,7 +47,7 @@ When nil, use $CODEX_HOME/auth.json if CODEX_HOME is set, otherwise
   "Return the Codex auth cache path."
   (expand-file-name
    (or ogent-codex-oauth-auth-file
-       (if-let ((codex-home (getenv "CODEX_HOME")))
+       (if-let* ((codex-home (getenv "CODEX_HOME")))
            (expand-file-name "auth.json" codex-home)
          "~/.codex/auth.json"))))
 
@@ -68,7 +68,7 @@ Malformed or missing files are treated as unauthenticated state."
 
 (defun ogent-codex-oauth-get-api-key ()
   "Return the OpenAI API key cached by Codex, or nil."
-  (when-let ((key (plist-get (ogent-codex-oauth--read-auth-file) :OPENAI_API_KEY)))
+  (when-let* ((key (plist-get (ogent-codex-oauth--read-auth-file) :OPENAI_API_KEY)))
     (unless (string-empty-p key)
       key)))
 

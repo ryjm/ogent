@@ -137,7 +137,7 @@ PARAMS can be an alist with string/symbol keys or a plist with keyword keys."
   (let ((all nil)
         (seen (make-hash-table :test 'equal)))
     (dolist (id ids)
-      (when-let ((prompt (ogent-prompt-get id)))
+      (when-let* ((prompt (ogent-prompt-get id)))
         (dolist (param (ogent-prompt-template-params
                         (ogent-prompt-content prompt)))
           (let ((name (plist-get param :name)))

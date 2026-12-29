@@ -102,7 +102,7 @@ Preserve nested objects; normalize only declared boolean arguments."
        (user-error "%s argument %s requires %s; provide %s with that type"
                    name key type key))
       (t
-       (when-let ((enum (plist-get argument :enum)))
+       (when-let* ((enum (plist-get argument :enum)))
          (unless (member value (append enum nil))
            (user-error "%s argument %s must be one of %S; choose a listed value"
                        name key enum)))

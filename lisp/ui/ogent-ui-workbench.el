@@ -129,7 +129,7 @@
             (plist-get record :note) "\n\n"
             (propertize "Passage\n" 'font-lock-face 'ogent-theme-muted)
             (plist-get record :text) "\n")
-    (when-let ((draft (plist-get record :draft)))
+    (when-let* ((draft (plist-get record :draft)))
       (insert "\n" (propertize (if (equal status "proposed")
                                    "Proposed replacement\n" "Saved draft\n")
                                'font-lock-face 'ogent-theme-section-heading)

@@ -170,7 +170,7 @@ new model ids must be added to the live backend or transcripts can claim
   (let* ((model-id (plist-get model :id))
          (symbol (intern model-id)))
     (ogent-gptel--copy-missing-model-props model-id symbol)
-    (when-let ((description (plist-get model :description)))
+    (when-let* ((description (plist-get model :description)))
       (put symbol :description description))
     (when (and backend (fboundp 'gptel-backend-models))
       (let ((models (gptel-backend-models backend)))

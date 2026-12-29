@@ -32,11 +32,11 @@ walking upward so an armory nested inside a repository sees the
 repository's export.  Graph builds ingest the file for issue
 parent edges, so `ogent-armory-cache-stamp' covers it."
   (when (stringp root)
-    (when-let ((base (locate-dominating-file
-                      (file-name-as-directory (expand-file-name root))
-                      (lambda (dir)
-                        (file-regular-p
-                         (expand-file-name ".beads/issues.jsonl" dir))))))
+    (when-let* ((base (locate-dominating-file
+                       (file-name-as-directory (expand-file-name root))
+                       (lambda (dir)
+                         (file-regular-p
+                          (expand-file-name ".beads/issues.jsonl" dir))))))
       (expand-file-name ".beads/issues.jsonl" base))))
 
 (defun ogent-armory-cache-stamp (root)
@@ -66,8 +66,8 @@ or unreadable; callers must bypass the cache then."
                             (file-attribute-modification-time
                              (file-attributes file)))
                       stamp))))
-          (when-let ((jsonl (ogent-armory-cache-issues-jsonl root))
-                     (attributes (file-attributes jsonl)))
+          (when-let* ((jsonl (ogent-armory-cache-issues-jsonl root))
+                      (attributes (file-attributes jsonl)))
             (push (list (file-relative-name jsonl root)
                         (file-attribute-modification-time attributes)
                         (file-attribute-size attributes))

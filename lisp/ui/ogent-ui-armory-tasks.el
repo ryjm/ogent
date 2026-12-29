@@ -7,8 +7,6 @@
 
 (require 'ogent-ui-armory-core)
 
-(declare-function ogent-armory-search "ogent-ui-armory-search")
-
 (defvar ogent-armory-tasks-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") #'ogent-armory-tasks-visit)
@@ -261,7 +259,7 @@
 
 (defun ogent-armory-tasks--current-agent ()
   "Return the task item agent at point when present."
-  (when-let ((item (ignore-errors (ogent-armory-ui--item-at-point))))
+  (when-let* ((item (ignore-errors (ogent-armory-ui--item-at-point))))
     (ogent-armory--blank-to-nil (plist-get item :agent))))
 
 (defun ogent-armory-tasks--read-agent (root)
@@ -285,9 +283,9 @@
 
 (defun ogent-armory-tasks--refresh-open-buffer (root &optional agent job-id)
   "Refresh the open task board for ROOT, then move to AGENT JOB-ID."
-  (when-let ((buffer (get-buffer
-                      (ogent-armory-ui--buffer-name
-                       ogent-armory-tasks-buffer-name-format root))))
+  (when-let* ((buffer (get-buffer
+                       (ogent-armory-ui--buffer-name
+                        ogent-armory-tasks-buffer-name-format root))))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (when (derived-mode-p 'ogent-armory-tasks-mode)
