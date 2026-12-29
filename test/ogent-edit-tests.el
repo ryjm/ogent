@@ -959,7 +959,8 @@ model the request never reached - and the entry's :capabilities and
               (request (list :source-buffer (current-buffer)
                              :region-start nil :region-end nil
                              :model "gpt-4o-mini" :backend 'gptel-openai
-                             :prompt "Return t")))
+                             :prompt "Return t" :full-prompt "Return t in first"
+                             :system ogent-edit-system-prompt :structured nil)))
           (cl-letf (((symbol-function 'gptel-request)
                      (lambda (_prompt &rest _args)
                        (setq sent-model gptel-model)
@@ -979,6 +980,44 @@ model the request never reached - and the entry's :capabilities and
           (should (equal (plist-get ogent-edit--pending-request :tried)
                          '("gpt-4o-mini"))))
       (set-buffer-modified-p nil))))
+
+(ert-deftest ogent-edit-fallback-freezes-source-and-system ()
+  "Retry the original payload after the selected text moves or disappears."
+  (with-temp-buffer
+    (insert "before TARGET after")
+    (setq-local buffer-file-name "/ogent-tests/frozen.el")
+    (let ((ogent-edit--pending-request nil)
+          (ogent-edit--streaming-response "")
+          (ogent-edit-log-to-companion nil)
+          (ogent-edit-use-structured-output nil)
+          sent)
+      (cl-letf (((symbol-function 'ogent-edit--ensure-gptel) #'ignore)
+                ((symbol-function 'ogent-edit--request-model)
+                 (lambda () '(:id "first")))
+                ((symbol-function 'ogent-models-ensure)
+                 (lambda (id) (list :id id)))
+                ((symbol-function 'ogent-gptel-resolve-backend)
+                 (lambda (_model) 'stub-backend))
+                ((symbol-function 'ogent-models-apply-gptel-props) #'ignore)
+                ((symbol-function 'ogent-gptel-request)
+                 (lambda (prompt &rest args)
+                   (push (list prompt (plist-get args :system)) sent))))
+        (ogent-request-edit "Fix this" 8 14)
+        (let ((original (car sent)))
+          (should (string-match-p "TARGET" (car original)))
+          (should (equal (cadr original) ogent-edit-system-prompt))
+          (goto-char (point-min))
+          (insert "private text ")
+          (let ((ogent-edit-use-structured-output t))
+            (cl-letf (((symbol-function 'ogent-edit--backend-schema-support-p)
+                       #'always))
+              (funcall (ogent-edit--fallback-dispatch ogent-edit--pending-request)
+                       "first" '(:attempt 1))
+              (erase-buffer)
+              (funcall (ogent-edit--fallback-dispatch ogent-edit--pending-request)
+                       "second" '(:attempt 0 :tried ("first")))))
+          (should (equal sent (list original original original)))
+          (should (equal (plist-get ogent-edit--pending-request :model) "second")))))))
 
 (ert-deftest ogent-edit-transient-error-retries-then-succeeds ()
   "A transient edit failure retries headlessly and completes silently."
@@ -1419,23 +1458,26 @@ model the request never reached - and the entry's :capabilities and
   (with-temp-buffer
     (let* ((source (current-buffer))
            (request (list :source-buffer source :prompt "First" :model "first"
+                          :full-prompt "First wrapped" :system "First system"
                           :backend 'test :attempt 1 :tried '("previous")))
            (callback (ogent-edit--request-callback request))
            (ogent-edit--pending-request '(:model "second" :prompt "Second"))
            context retry)
       (cl-letf (((symbol-function 'ogent-provider-handle-error)
                  (lambda (info) (setq context info)))
-                ((symbol-function 'ogent-request-edit)
-                 (lambda (prompt &rest _)
-                   (setq retry (list (current-buffer) prompt ogent-edit--fallback-state)))))
+                ((symbol-function 'ogent-models-ensure)
+                 (lambda (id) (list :id id)))
+                ((symbol-function 'ogent-edit--send-request)
+                 (lambda (payload model &optional recovery)
+                   (setq retry (list (current-buffer) payload model recovery)))))
         (with-temp-buffer
           (funcall callback nil '(:error "rate limit"))
           (should (equal (plist-get context :model) "first"))
           (should (equal (plist-get context :attempt) 1))
           (should (equal (plist-get context :tried) '("previous")))
           (funcall (plist-get context :dispatch) "next" '(:attempt 2 :tried ("first")))
-          (should (equal retry (list source "First"
-                                     '(:model-id "next" :attempt 2 :tried ("first")))))
+          (should (equal retry (list source request '(:id "next")
+                                     '(:attempt 2 :tried ("first")))))
           (should (equal (plist-get ogent-edit--pending-request :model) "second")))))))
 
 (ert-deftest ogent-edit-make-callback-accumulates-streaming ()
@@ -1579,6 +1621,21 @@ model the request never reached - and the entry's :capabilities and
       (ogent-edit-validate-all edits)
       (should-error (ogent-edit-auto-apply-all edits) :type 'user-error)
       (should (equal (buffer-string) "abcdef!"))
+      (should (cl-every #'ogent-edit-pending-p edits)))))
+
+(ert-deftest ogent-edit-auto-apply-all-refuses-shared-character ()
+  "Reject a one-character overlap before making any source change."
+  (with-temp-buffer
+    (insert "abcdef")
+    (let ((edits (list (make-ogent-edit :source-buffer (current-buffer)
+                                        :status 'pending :old-text "bcd" :new-text "X")
+                       (make-ogent-edit :source-buffer (current-buffer)
+                                        :status 'pending :old-text "de" :new-text "Y")))
+          (tick (buffer-chars-modified-tick)))
+      (ogent-edit-validate-all edits)
+      (should-error (ogent-edit-auto-apply-all edits) :type 'user-error)
+      (should (= tick (buffer-chars-modified-tick)))
+      (should (equal (buffer-string) "abcdef"))
       (should (cl-every #'ogent-edit-pending-p edits)))))
 
 (ert-deftest ogent-edit-auto-apply-all-reanchors-bottom-up ()

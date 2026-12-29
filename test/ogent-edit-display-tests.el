@@ -787,18 +787,52 @@
 ;;; Accept/Reject All Tests
 
 (ert-deftest ogent-edit-display-preserves-unrelated-git-conflicts ()
-  "Leave Git conflicts untouched by repeated and single resolutions."
+  "Leave Git conflicts untouched even when their labels match ogent's."
   (with-temp-buffer
-    (let ((git "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> topic\n"))
-      (insert git "<<<<<<< original\nold\n=======\nnew\n>>>>>>> ogent\n")
-      (smerge-mode 1)
-      (ogent-edit-accept-all)
+    (let ((git (concat "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> topic\n"
+                       "<<<<<<< original\na\n=======\nb\n>>>>>>> ogent\n")))
+      (insert git "old\n")
+      (let ((edit (ogent-edit-validate
+                   (make-ogent-edit :source-buffer (current-buffer) :status 'pending
+                                    :old-text "old" :new-text "new"))))
+        (ogent-edit-apply-as-smerge edit)
+        (ogent-edit--track-edits (list edit))
+        (ogent-edit-accept-all)
+        (should (eq (ogent-edit-status edit) 'accepted))
+        (should-not ogent-edit--pending-edits))
       (ogent-edit-accept-all)
       (ogent-edit-reject-all)
       (goto-char (point-min))
-      (should-error (ogent-edit-accept-current) :type 'user-error)
-      (should-error (ogent-edit-reject-current) :type 'user-error)
+      (while (re-search-forward "^<<<<<<< " nil t)
+        (should-error (ogent-edit-accept-current) :type 'user-error)
+        (should-error (ogent-edit-reject-current) :type 'user-error))
       (should (equal (buffer-string) (concat git "new\n"))))))
+
+(ert-deftest ogent-edit-display-follows-shifted-conflicts ()
+  "Resolve the right record after moving two adjacent conflicts."
+  (with-temp-buffer
+    (insert "one\ntwo\n")
+    (let* ((first (make-ogent-edit :id "1" :source-buffer (current-buffer)
+                                   :status 'pending :old-text "one" :new-text "ONE"))
+           (second (make-ogent-edit :id "2" :source-buffer (current-buffer)
+                                    :status 'pending :old-text "two" :new-text "TWO"))
+           (prefix (concat (make-string 512 ?x) "\n")))
+      (ogent-edit--track-edits
+       (ogent-edit-apply-all-as-smerge (ogent-edit-validate-all (list first second))))
+      (goto-char (point-min))
+      (insert prefix)
+      (should (eq first (ogent-edit--find-edit-at-point)))
+      (re-search-forward "^<<<<<<< original" nil nil 2)
+      (beginning-of-line)
+      ;; Also exercise marker lookup when the header loses its property.
+      (remove-text-properties (point) (1+ (point)) '(ogent-conflict-edit nil))
+      (should (eq second (ogent-edit--find-edit-at-point)))
+      (ogent-edit-accept-current)
+      (should (eq (ogent-edit-status second) 'accepted))
+      (should (eq (ogent-edit-status first) 'applied))
+      (ogent-edit-reject-all)
+      (should (eq (ogent-edit-status first) 'rejected))
+      (should (equal (buffer-string) (concat prefix "one\nTWO\n"))))))
 
 (ert-deftest ogent-edit-display-refuses-resolved-conflict ()
   "Keep a rejected proposal out of the source even after it is untracked."
@@ -840,8 +874,11 @@
   (unwind-protect
       (let* ((buf (generate-new-buffer " *ogent-test-all*")))
         (with-current-buffer buf
-          (insert "<<<<<<< original\nold1\n=======\nnew1\n>>>>>>> ogent\n")
-          (smerge-mode 1)
+          (insert "old1\n")
+          (ogent-edit-apply-as-smerge
+           (ogent-edit-validate
+            (make-ogent-edit :source-buffer buf :status 'pending
+                             :old-text "old1" :new-text "new1")))
           (ogent-edit-accept-all)
           ;; Conflict markers should be resolved
           (should-not (string-match-p "<<<<<<" (buffer-string)))
@@ -856,8 +893,11 @@
   (unwind-protect
       (let* ((buf (generate-new-buffer " *ogent-test-all*")))
         (with-current-buffer buf
-          (insert "<<<<<<< original\nold1\n=======\nnew1\n>>>>>>> ogent\n")
-          (smerge-mode 1)
+          (insert "old1\n")
+          (ogent-edit-apply-as-smerge
+           (ogent-edit-validate
+            (make-ogent-edit :source-buffer buf :status 'pending
+                             :old-text "old1" :new-text "new1")))
           (ogent-edit-reject-all)
           ;; Conflict markers should be resolved
           (should-not (string-match-p "<<<<<<" (buffer-string)))
@@ -1447,16 +1487,52 @@
       (let ((edit (ogent-edit-display-test--make-edit "original" "proposal")))
         (with-current-buffer (ogent-edit-source-buffer edit)
           (ogent-edit-apply-as-overlay edit)
+          (ogent-edit--track-edits (list edit))
           (goto-char 4)
           (insert "user")
           (let ((ov (car ogent-edit--overlay-list)))
             (dolist (resolve '(ogent-edit-overlay-accept ogent-edit-overlay-merge))
               (should-error (funcall resolve ov) :type 'user-error)
               (should (equal (buffer-string) "oriuserginal"))
+              (should (memq edit ogent-edit--pending-edits))
+              (should (eq edit (overlay-get ov 'ogent-edit)))
               (should (memq ov ogent-edit--overlay-list))
               (should (eq (overlay-buffer ov) (current-buffer)))
               (should (eq (ogent-edit-status edit) 'applied))))))
     (ogent-edit-display-test--cleanup-buffers)))
+
+(ert-deftest ogent-edit-display-inline-diff-isolates-batch ()
+  "Keep an unrelated overlay pending through inline acceptance and rejection."
+  (require 'inline-diff)
+  (with-temp-buffer
+    (insert "one two three")
+    (let* ((source (current-buffer))
+           (overlay-edit (ogent-edit-validate
+                          (make-ogent-edit :source-buffer source :status 'pending
+                                           :old-text "three" :new-text "THREE")))
+           (batch (ogent-edit-validate-all
+                   (list (make-ogent-edit :source-buffer source :status 'pending
+                                          :old-text "one" :new-text "ONE")
+                         (make-ogent-edit :source-buffer source :status 'pending
+                                          :old-text "two" :new-text "TWO")))))
+      (ogent-edit-apply-as-overlay overlay-edit)
+      (ogent-edit--track-edits (list overlay-edit))
+      (ogent-edit-apply-all-as-inline-diff batch)
+      (inline-diff-accept-all)
+      (should (equal (mapcar #'ogent-edit-status batch) '(accepted accepted)))
+      (should-not ogent-edit-inline-diff--edits)
+      (let ((next (ogent-edit-validate
+                   (make-ogent-edit :source-buffer source :status 'pending
+                                    :old-text "ONE" :new-text "other"))))
+        (ogent-edit-apply-as-inline-diff next)
+        (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+          (inline-diff-reject-all))
+        (should (eq (ogent-edit-status next) 'rejected)))
+      (should-not ogent-edit-inline-diff--edits)
+      (should (equal (buffer-string) "ONE TWO three"))
+      (should (equal ogent-edit--pending-edits (list overlay-edit)))
+      (should (eq (ogent-edit-status overlay-edit) 'applied))
+      (should (eq (overlay-buffer (car ogent-edit--overlay-list)) source)))))
 
 (ert-deftest ogent-edit-display-test-inline-diff-preserves-first-preview ()
   "Reject a second preview before changing text or losing rollback markers."

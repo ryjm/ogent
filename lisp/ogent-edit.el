@@ -156,39 +156,21 @@ structured output."
   (when (boundp 'gptel-backend)
     gptel-backend))
 
-(defvar ogent-edit--fallback-state nil
-  "Provider fallback state for the next edit request.
-Bound around a fallback re-dispatch so `ogent-request-edit' targets
-the substitute model and records the accumulated :attempt and :tried
-counters in `ogent-edit--pending-request', letting a subsequent
-failure re-enter `ogent-provider-handle-error' with that state.")
-
 (defun ogent-edit--fallback-dispatch (request)
-  "Return a provider fallback dispatch closure for edit REQUEST.
-The closure receives (MODEL-ID CONTEXT) from
-`ogent-provider-handle-error' and re-issues the stored edit request
-against MODEL-ID from the original source buffer, threading
-CONTEXT's :attempt and :tried counters into the new request via
-`ogent-edit--fallback-state'."
+  "Return a dispatch closure that retries REQUEST with its frozen payload.
+Keep the original selection for same-model retries and pass the provider's
+attempt and failover counters to the next request."
   (lambda (model-id context)
-    (let ((buffer (plist-get request :source-buffer))
-          (prompt (plist-get request :prompt)))
-      (if (not (and prompt (buffer-live-p buffer)))
-          (message
-           "ogent: dropped edit fallback dispatch; original request is gone")
+    (let ((buffer (plist-get request :source-buffer)))
+      (if (not (and (buffer-live-p buffer) (plist-get request :full-prompt)))
+          (message "ogent: dropped edit fallback dispatch; original request is gone")
         (with-current-buffer buffer
-          (let ((ogent-edit--fallback-state
-                 (list :model-id model-id
-                       :attempt (or (plist-get context :attempt) 0)
-                       :tried (plist-get context :tried))))
-            (when (and (equal model-id (plist-get request :model))
-                       (plist-get request :selection))
-              (setq ogent-edit--fallback-state
-                    (plist-put ogent-edit--fallback-state
-                               :selection (plist-get request :selection))))
-            (ogent-request-edit prompt
-                                (plist-get request :region-start)
-                                (plist-get request :region-end))))))))
+          (ogent-edit--send-request
+           request
+           (or (and (equal model-id (plist-get request :model))
+                    (plist-get request :selection))
+               (ogent-models-ensure model-id))
+           context))))))
 
 (defun ogent-edit--handle-provider-error (error-message)
   "Run headless provider fallback for the failed edit request.
@@ -707,25 +689,41 @@ when response arrives."
          (filename (file-name-nondirectory (buffer-file-name)))
          (mode (symbol-name major-mode))
          (full-prompt (ogent-edit-wrap-prompt user-prompt filename mode content))
-         (model (let ((fallback-id (plist-get ogent-edit--fallback-state
-                                              :model-id)))
-                  (or (plist-get ogent-edit--fallback-state :selection)
-                      (and fallback-id (ogent-models-ensure fallback-id))
-                      (ogent-edit--request-model))))
+         (model (ogent-edit--request-model)))
+    (ogent-edit--send-request
+     (list :source-buffer source-buffer
+           :region-start region-start :region-end region-end
+           :prompt (copy-sequence user-prompt) :full-prompt full-prompt)
+     model)))
+
+(defun ogent-edit--send-request (payload model &optional context)
+  "Send PAYLOAD to MODEL with optional provider recovery CONTEXT.
+Choose the response format once and retain it across retries.  Only
+attach a schema when the current backend supports it."
+  (let* ((source-buffer (plist-get payload :source-buffer))
          (model-id (plist-get model :id))
          (backend (ogent-gptel-resolve-backend model))
-         (structured (and ogent-edit-use-structured-output
-                          (ogent-edit--backend-schema-support-p backend)))
+         (schema (and (if (plist-member payload :structured)
+                          (plist-get payload :structured)
+                        ogent-edit-use-structured-output)
+                      (ogent-edit--backend-schema-support-p backend)))
+         (structured (or (plist-get payload :structured) schema))
+         (system (or (plist-get payload :system)
+                     (copy-sequence (if structured
+                                        ogent-edit-structured-system-prompt
+                                      ogent-edit-system-prompt))))
          (request (list :source-buffer source-buffer
-                        :region-start region-start
-                        :region-end region-end
+                        :region-start (plist-get payload :region-start)
+                        :region-end (plist-get payload :region-end)
                         :model model-id
                         :selection model
                         :backend (or (plist-get model :backend) backend)
-                        :prompt user-prompt
+                        :prompt (plist-get payload :prompt)
+                        :full-prompt (plist-get payload :full-prompt)
+                        :system system
                         :structured structured
-                        :attempt (or (plist-get ogent-edit--fallback-state :attempt) 0)
-                        :tried (plist-get ogent-edit--fallback-state :tried)))
+                        :attempt (or (plist-get context :attempt) 0)
+                        :tried (plist-get context :tried)))
          (callback (ogent-edit--request-callback request)))
     (when ogent-edit-log-to-companion
       (ogent-companion-get-or-create source-buffer))
@@ -749,14 +747,12 @@ when response arrives."
               (gptel-tools nil)
               (gptel--request-params
                (and (boundp 'gptel--request-params) gptel--request-params)))
-          (apply #'ogent-gptel-request full-prompt
+          (apply #'ogent-gptel-request (copy-sequence (plist-get request :full-prompt))
                  :ogent-model model
-                 :system (if structured
-                             ogent-edit-structured-system-prompt
-                           ogent-edit-system-prompt)
+                 :system (copy-sequence system)
                  :stream (ogent-edit--model-stream-p model)
                  :callback callback
-                 (when structured
+                 (when schema
                    (list :schema (ogent-edit--structured-schema-copy)))))
       (error (funcall callback nil (list :error (error-message-string err)))))))
 
@@ -865,10 +861,10 @@ Returns t on success, nil on failure."
 (defun ogent-edit-auto-apply-all (edits)
   "Apply valid pending EDITS bottom-up and return the number applied.
 Re-anchor stale proposals and reject overlaps before changing any buffer."
-  (let ((pending (cl-remove-if-not #'ogent-edit-pending-p
-                                   (ogent-edit-filter-valid edits)))
-        (count 0))
-    (dolist (group (ogent-edit-diff--preflight pending))
+  (let* ((pending (cl-remove-if-not #'ogent-edit-pending-p
+                                    (ogent-edit-filter-valid edits)))
+         (groups (ogent-edit-diff--preflight pending)))
+    (dolist (group groups)
       (with-current-buffer (car group)
         (save-restriction
           (widen)
@@ -876,10 +872,8 @@ Re-anchor stale proposals and reject overlaps before changing any buffer."
           (atomic-change-group
             (dolist (edit (cdr group)) (ogent-edit-diff--replace edit)))
           (undo-boundary)))
-      (dolist (edit (cdr group))
-        (ogent-edit-diff--resolve edit 'accepted)
-        (cl-incf count)))
-    count))
+      (ogent-edit--resolve (cdr group) 'accepted))
+    (length pending)))
 
 (defun ogent-edit--parse-response-dispatch (response source-buffer structured)
   "Parse RESPONSE into edit structs targeting SOURCE-BUFFER.
@@ -905,11 +899,11 @@ row (bead ogent-z0k.2)."
   (require 'ogent-analytics nil t)
   (when (fboundp 'ogent-analytics-record-completion)
     (condition-case err
-        (when-let ((completion (ogent-analytics-record-completion
-                                (or (plist-get request :model) "unknown")
-                                (or (plist-get request :prompt) "")
-                                (or response "")
-                                "edit")))
+        (when-let* ((completion (ogent-analytics-record-completion
+                                 (or (plist-get request :model) "unknown")
+                                 (or (plist-get request :prompt) "")
+                                 (or response "")
+                                 "edit")))
           (ogent-analytics-completion-id completion))
       (error
        (message "ogent-analytics: failed to record edit completion: %s"
@@ -932,8 +926,8 @@ Otherwise, edits are displayed for user review."
     ;; drawer plumbing cannot apply; the struct is the linkage channel
     ;; that `ogent-edit-resolved-hook' consumers read (bead ogent-z0k.2).
     ;; One request = one completion: multi-edit responses all share it.
-    (when-let ((completion-id
-                (ogent-edit--record-analytics-completion request response)))
+    (when-let* ((completion-id
+                 (ogent-edit--record-analytics-completion request response)))
       (setq ogent-edit--pending-request
             (plist-put request :completion-id completion-id))
       (dolist (edit edits)
