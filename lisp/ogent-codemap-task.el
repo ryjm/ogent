@@ -59,10 +59,9 @@ Keys are handle strings, values are content strings or nil if pending.")
 (defun ogent-codemap--files-hash ()
   "Generate a hash of all source file modification times.
 Used to invalidate cache when files change."
-  (let ((files (ogent-codemap--source-files))
-        (mtimes nil))
-    (dolist (file files)
-      (when-let ((attrs (file-attributes file)))
+  (let (mtimes)
+    (dolist (file (ogent-codemap--source-files))
+      (when-let* ((attrs (file-attributes file)))
         (push (format "%s:%s" file (file-attribute-modification-time attrs))
               mtimes)))
     (md5 (string-join (sort mtimes #'string<) "\n"))))
@@ -77,11 +76,10 @@ Used to invalidate cache when files change."
 
 (defun ogent-codemap--cache-get (cache-key)
   "Get cached codemap for CACHE-KEY if valid."
-  (when-let ((entry (gethash cache-key ogent-codemap--task-cache)))
-    (let ((timestamp (plist-get entry :timestamp))
-          (now (float-time)))
-      (when (< (- now timestamp) ogent-codemap-cache-ttl)
-        (plist-get entry :content)))))
+  (when-let* ((entry (gethash cache-key ogent-codemap--task-cache)))
+    (when (< (- (float-time) (plist-get entry :timestamp))
+             ogent-codemap-cache-ttl)
+      (plist-get entry :content))))
 
 (defun ogent-codemap--cache-put (cache-key content)
   "Store CONTENT in cache with CACHE-KEY."
@@ -124,8 +122,7 @@ Used to invalidate cache when files change."
 
 (defun ogent-codemap--all-file-summaries ()
   "Generate summaries for all project files."
-  (let ((files (ogent-codemap--source-files)))
-    (mapconcat #'ogent-codemap--file-summary files "\n")))
+  (mapconcat #'ogent-codemap--file-summary (ogent-codemap--source-files) "\n"))
 
 ;;; LLM Prompt Construction
 
@@ -310,7 +307,7 @@ sending placeholder text to the model."
            (known (gethash handle ogent-codemap--task-handles
                            :ogent-missing)))
       (cond
-       (cached cached)
+       (cached)
        ((not (eq known :ogent-missing)) nil)
        (task
         (puthash handle nil ogent-codemap--task-handles)
@@ -320,8 +317,7 @@ sending placeholder text to the model."
            (remhash handle ogent-codemap--task-handles)
            (when (and content cache-key)
              (ogent-codemap--cache-put cache-key content))))
-        nil)
-       (t nil)))))
+        nil)))))
 
 ;;; Enhanced Handle Resolution
 
@@ -335,8 +331,7 @@ Supports:
    ((ogent-codemap-task-handle-p handle)
     (ogent-codemap-resolve-task-handle handle))
    ((ogent-codemap-handle-p handle)
-    (ogent-codemap-resolve-handle handle))
-   (t nil)))
+    (ogent-codemap-resolve-handle handle))))
 
 (provide 'ogent-codemap-task)
 
