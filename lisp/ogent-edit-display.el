@@ -255,10 +255,26 @@ Each function receives the `ogent-edit' struct.")
 
 ;;; Convenience Commands
 
+(defun ogent-edit--own-conflict-p ()
+  "Check both ogent labels on the smerge conflict at point."
+  (save-excursion
+    (save-match-data
+      (let ((case-fold-search nil))
+        (when-let ((start (ignore-errors
+                            (smerge-match-conflict)
+                            (match-beginning 0))))
+          (goto-char start)
+          (and (looking-at-p "<<<<<<< original$")
+               (zerop (forward-line 1))
+               (re-search-forward "^\\(?:<<<<<<<\\|>>>>>>>\\).*" nil t)
+               (equal (match-string-no-properties 0) ">>>>>>> ogent")))))))
+
 (defun ogent-edit-accept-current ()
   "Accept the AI-proposed change at point (keep lower/new)."
   (interactive)
   (let ((edit (ogent-edit--find-edit-at-point)))
+    (unless (ogent-edit--own-conflict-p)
+      (user-error "No ogent conflict at point"))
     (smerge-keep-lower)
     (when edit
       (setf (ogent-edit-status edit) 'accepted)
@@ -270,6 +286,8 @@ Each function receives the `ogent-edit' struct.")
   "Reject the AI-proposed change at point (keep upper/original)."
   (interactive)
   (let ((edit (ogent-edit--find-edit-at-point)))
+    (unless (ogent-edit--own-conflict-p)
+      (user-error "No ogent conflict at point"))
     (smerge-keep-upper)
     (when edit
       (setf (ogent-edit-status edit) 'rejected)
@@ -277,40 +295,13 @@ Each function receives the `ogent-edit' struct.")
             (delq edit ogent-edit--pending-edits))
       (run-hook-with-args 'ogent-edit-resolved-hook edit))))
 
-(defun ogent-edit--smerge-conflict-positions ()
-  "Return smerge conflict start positions from top to bottom."
-  (let ((positions nil))
-    (save-excursion
-      (goto-char (point-min))
-      (let ((prev-pos nil))
-        (while (let ((cur-pos (point)))
-                 (and (not (eq cur-pos prev-pos))
-                      (ignore-errors (smerge-next) t)
-                      (setq prev-pos cur-pos)))
-          (push (point) positions))))
-    (nreverse positions)))
-
-(defun ogent-edit--tracked-edits-bottom-up ()
-  "Return tracked edits sorted from bottom to top."
-  (sort (delete-dups (copy-sequence ogent-edit--pending-edits))
-        (lambda (a b)
-          (> (or (ogent-edit-start-pos a) 0)
-             (or (ogent-edit-start-pos b) 0)))))
-
 (defun ogent-edit--resolve-all-smerge (resolver)
-  "Resolve all smerge conflicts with RESOLVER.
-Tracked ogent edits are resolved bottom-up so each edit's cached
-start position remains valid while lower conflicts are removed."
+  "Resolve only ogent conflicts with RESOLVER, from bottom to top."
   (save-excursion
-    (if ogent-edit--pending-edits
-        (dolist (edit (ogent-edit--tracked-edits-bottom-up))
-          (goto-char (or (and (markerp (ogent-edit-source-marker edit))
-                              (marker-position (ogent-edit-source-marker edit)))
-                         (ogent-edit-start-pos edit)))
-          (funcall resolver))
-      (dolist (pos (ogent-edit--smerge-conflict-positions))
-        (goto-char pos)
-        (funcall resolver)))))
+    (goto-char (point-max))
+    (while (re-search-backward "^<<<<<<< original$" nil t)
+      (when (ogent-edit--own-conflict-p)
+        (save-excursion (funcall resolver))))))
 
 (defun ogent-edit-accept-all ()
   "Accept every AI-proposed edit in current buffer."

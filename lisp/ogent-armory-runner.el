@@ -757,6 +757,12 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
                      root))))
      ogent-armory-runner--processes)))
 
+(defun ogent-armory-runner-conversation-live-p (root id)
+  "Return non-nil if conversation ID under ROOT has a live run."
+  (or (ogent-armory-runner--live-process root id)
+      (and (fboundp 'ogent-armory-native-running-p)
+           (ogent-armory-native-running-p root id))))
+
 (defun ogent-armory-runner--create-conversation (plan started)
   "Reserve a user turn and start the conversation for PLAN at STARTED."
   (let ((root (plist-get plan :root))
@@ -765,9 +771,7 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
      root id
      (lambda (turn)
        ;; A previous Emacs session may have left the index marked running.
-       (when (or (ogent-armory-runner--live-process root id)
-                 (and (fboundp 'ogent-armory-native-running-p)
-                      (ogent-armory-native-running-p root id)))
+       (when (ogent-armory-runner-conversation-live-p root id)
          (user-error "Conversation already running: %s" id))
        (plist-put plan :turn-number turn)
        (ogent-armory-runner--write-start plan started)))))
@@ -878,6 +882,17 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
 (defun ogent-armory-runner--finalize-conversation
     (plan output error-output exit-status)
   "Finalize PLAN conversation with OUTPUT, ERROR-OUTPUT, and EXIT-STATUS."
+  (let ((file (ogent-armory-conversation-file
+               (plist-get plan :root) (plist-get plan :conversation-id))))
+    (when (file-regular-p file)
+      (ogent-armory-runner--write-result plan output error-output exit-status))
+    (unless (plist-get plan :finished-notified)
+      (plist-put plan :finished-notified t)
+      (run-hook-with-args 'ogent-armory-runner-finished-hook plan exit-status))
+    (and (file-regular-p file) file)))
+
+(defun ogent-armory-runner--write-result (plan output error-output exit-status)
+  "Store PLAN's OUTPUT, ERROR-OUTPUT and EXIT-STATUS in its conversation."
   (let* ((root (plist-get plan :root))
          (conversation-id (plist-get plan :conversation-id))
          (finished (ogent-armory-runner--iso-now))
@@ -923,11 +938,7 @@ Use CONVERSATION-ID for a new or existing conversation when supplied."
     (ogent-armory-conversation-append-event
      root conversation-id "task.updated"
      :ts finished
-     :payload (format "status=%s" status))
-    (unless (plist-get plan :finished-notified)
-      (plist-put plan :finished-notified t)
-      (run-hook-with-args 'ogent-armory-runner-finished-hook plan exit-status))
-    (ogent-armory-conversation-file root conversation-id)))
+     :payload (format "status=%s" status))))
 
 (defun ogent-armory-runner--capture-actions (plan output exit-status)
   "Capture proposals from OUTPUT for a lead PLAN with zero EXIT-STATUS.

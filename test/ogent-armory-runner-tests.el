@@ -807,6 +807,20 @@ Return (MAIN . WORKTREE)."
   (should-not (ogent-armory-runner--session-id-from-output
                "no ids here" "still none")))
 
+(ert-deftest ogent-armory-runner-finalize-respects-deleted-conversation ()
+  "Keep a deleted conversation absent even when late writes arrive."
+  (ogent-armory-runner-test-with-temp-dir root
+    (let* ((file (ogent-armory-conversation-create root '(:id "gone" :agent "cto")))
+           (dir (file-name-directory file))
+           (plan (list :root root :conversation-id "gone" :conversation-file file))
+           (ogent-armory-runner-finished-hook nil))
+      (delete-directory dir t)
+      (should-not (ogent-armory-conversation-append-turn root "gone" "agent" "late"))
+      (should-not (ogent-armory-conversation-append-event root "gone" "late"))
+      (should-not (ogent-armory-runner--finalize-conversation plan "late" "" 0))
+      (should (plist-get plan :finished-notified))
+      (should-not (file-exists-p dir)))))
+
 (ert-deftest ogent-armory-runner-persists-and-resumes-adapter-session ()
   "Completed runs record the adapter session id; replans emit resume flags."
   (ogent-armory-runner-test-with-temp-dir dir

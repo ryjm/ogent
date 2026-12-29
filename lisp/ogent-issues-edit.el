@@ -96,7 +96,7 @@
   "Alist of (FIELD . CURRENT-VALUE) for the pill controls.")
 
 (defvar-local ogent-issues-edit--pending nil
-  "Non-nil while a `br update' spawned from this buffer is in flight.")
+  "Identify the pending `br update' with a unique token, or nil.")
 
 (defvar-local ogent-issues-edit--kill-confirmed nil
   "Non-nil once discarding this edit buffer has been confirmed or completed.")
@@ -605,6 +605,17 @@ CHANGES is the change list from `ogent-issues-edit--changes'."
                (ogent-issues--render-detail fresh root name)))
            nil)))))))
 
+(defun ogent-issues-edit--record-submission (entries)
+  "Record submitted ENTRIES as the baseline for the remaining draft."
+  (let ((original (copy-sequence ogent-issues-edit--original)))
+    (pcase-dolist (`(,field ,_label ,_old ,new) entries)
+      (let ((key (pcase field
+                   ('type :issue_type)
+                   ('acceptance :acceptance_criteria)
+                   (_ (intern (format ":%s" field))))))
+        (setq original (plist-put original key new))))
+    (setq-local ogent-issues-edit--original original)))
+
 (defun ogent-issues-edit-apply ()
   "Apply the changed fields with a single `br update' call.
 The buffer stays intact until the update is confirmed; on failure it
@@ -621,25 +632,37 @@ remains editable with all changes preserved."
     (let* ((id (plist-get ogent-issues-edit--original :id))
            (root (ogent-issues-br-project-root))
            (buf (current-buffer))
+           (tick (buffer-chars-modified-tick))
+           (generation (make-symbol "update"))
            (summary (mapconcat (lambda (c) (nth 1 c)) changes ", "))
            (props (ogent-issues-edit--update-props changes)))
-      (setq ogent-issues-edit--pending t)
+      (setq-local ogent-issues-edit--pending generation)
       (force-mode-line-update)
       (apply #'ogent-issues-br-update id
              (lambda ()
                (message "ogent: %s updated — %s" id summary)
                (when (buffer-live-p buf)
                  (with-current-buffer buf
-                   (setq ogent-issues-edit--kill-confirmed t))
-                 (kill-buffer buf))
+                   (cond
+                    ((not (eq generation ogent-issues-edit--pending))
+                     (message "ogent: ignored an earlier update to %s" id))
+                    ((/= tick (buffer-chars-modified-tick))
+                     (setq-local ogent-issues-edit--pending nil)
+                     (ogent-issues-edit--record-submission changes)
+                     (force-mode-line-update)
+                     (message "ogent: %s updated, newer edits kept in draft" id))
+                    (t
+                     (setq-local ogent-issues-edit--kill-confirmed t)
+                     (kill-buffer buf)))))
                (ogent-issues-edit--propagate id root))
              (append props
                      (list :error-callback
                            (lambda (err)
                              (when (buffer-live-p buf)
                                (with-current-buffer buf
-                                 (setq ogent-issues-edit--pending nil)
-                                 (force-mode-line-update)))
+                                 (when (eq generation ogent-issues-edit--pending)
+                                   (setq-local ogent-issues-edit--pending nil)
+                                   (force-mode-line-update))))
                              (message "ogent: update failed: %s" err))))))))
 
 (defun ogent-issues-edit-cancel ()
