@@ -321,6 +321,78 @@
         (should (equal (plist-get plan :effort) "high"))
         (should (equal (plist-get plan :parent-task) "parent"))))))
 
+(ert-deftest ogent-armory-actions-schedule-distinct-jobs-for-one-title ()
+  "Keep both job bodies and dispatch ids when titles collide."
+  (ogent-armory-actions-test-with-temp-dir root
+    (ogent-armory-actions-test--seed root)
+    (let* ((actions (ogent-armory-actions-approve-all
+                     (ogent-armory-actions-validate
+                      root
+                      (ogent-armory-actions-parse
+                       (concat "SCHEDULE_JOB: builder | Review | 0 9 * * 1 | First.\n"
+                               "SCHEDULE_JOB: builder | Review | 0 9 * * 2 | Second.")))))
+           (stored (ogent-armory-actions-dispatch root "parent" actions))
+           (ids (mapcar (lambda (item) (plist-get item :dispatched-id)) stored)))
+      (should (equal ids '("review" "review-2")))
+      (should (equal (mapcar (lambda (id)
+                               (plist-get (ogent-armory-read-job root "builder" id)
+                                          :body))
+                             ids)
+                     '("First." "Second."))))))
+
+(ert-deftest ogent-armory-actions-preserve-reused-proposal-ids ()
+  "Keep distinct proposals that reuse an id across turns or within a batch."
+  (ogent-armory-actions-test-with-temp-dir root
+    (ogent-armory-actions-test--seed root)
+    (cl-labels ((proposal (title)
+                  (list :id "1" :type 'launch-task :target-agent "builder"
+                        :title title :prompt title)))
+      (ogent-armory-actions-store
+       root "parent" (ogent-armory-actions-validate root (list (proposal "First"))))
+      (let* ((first (car (ogent-armory-actions-read root "parent")))
+             (batch (ogent-armory-actions-validate
+                     root (list (proposal "Second") (proposal "Third"))))
+             (added (ogent-armory-actions--merge root "parent" batch))
+             (stored (ogent-armory-actions-read root "parent"))
+             (ids (mapcar (lambda (item) (plist-get item :id)) stored)))
+        (should (equal (car stored) first))
+        (should (equal (car ids) "1"))
+        (should (equal (mapcar (lambda (item) (plist-get item :title)) stored)
+                       '("First" "Second" "Third")))
+        (should (= 3 (length (delete-dups (copy-sequence ids)))))
+        (should (equal (cdr ids) (mapcar (lambda (item) (plist-get item :id)) added)))
+        (should (equal (plist-get (car batch) :id) "1"))
+        (should-not (ogent-armory-actions--merge root "parent" batch))))))
+
+(ert-deftest ogent-armory-actions-continue-preserves-review-history ()
+  "Append fresh lead proposals and keep prior decisions and dispatch ids."
+  (ogent-armory-actions-test-with-temp-dir root
+    (ogent-armory-actions-test--seed root)
+    (let* ((plan (list :root root :conversation-id "parent"
+                       :agent '(:slug "lead" :type "lead" :can-dispatch t)))
+           (first "SCHEDULE_JOB: builder | Review | 0 9 * * 1 | Review.")
+           (batch (ogent-armory-runner--capture-actions
+                   plan (concat first "\nLAUNCH_TASK: builder | Build | Build.\n"
+                                "LAUNCH_TASK: builder | Skip | Skip.\n"
+                                "LAUNCH_TASK: builder | Wait | Wait.") 0))
+           (reviewed (ogent-armory-actions-approve-all (seq-take batch 2))))
+      (ogent-armory-actions-store
+       root "parent" (append reviewed (ogent-armory-actions-reject-all
+                                       (list (nth 2 batch)))))
+      (let* ((prior (ogent-armory-actions-dispatch root "parent" (list (car reviewed))))
+             (added (ogent-armory-runner--capture-actions
+                     plan (concat first "\nLAUNCH_TASK: builder | Skip | Skip.\n"
+                                  "LAUNCH_TASK: builder | Next | Next.") 0))
+             (stored (ogent-armory-actions-read root "parent")))
+        (should (equal (mapcar (lambda (item) (plist-get item :status)) prior)
+                       '("dispatched" "approved" "rejected" "pending")))
+        (should (equal (plist-get (car prior) :dispatched-id) "review"))
+        (should (equal (seq-take stored 4) prior))
+        (should (= 5 (length stored)))
+        (should (= 1 (length added)))
+        (should (equal (plist-get (car added) :title) "Next"))
+        (should (equal (plist-get (nth 4 stored) :status) "pending"))))))
+
 (ert-deftest ogent-armory-actions-scheduled-task-gets-stable-key ()
   "Approved scheduled tasks create idle conversations with schedule keys."
   (ogent-armory-actions-test-with-temp-dir root

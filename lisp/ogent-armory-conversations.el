@@ -590,6 +590,16 @@ PROPERTIES is an alist of Org property names to values."
         max-turn
       (1+ max-turn))))
 
+(defun ogent-armory-conversations--start-run (root id start)
+  "Call START with the next user turn for conversation ID under ROOT.
+Hold the index lock while START checks for overlap and writes the turn."
+  (let ((file (ogent-armory-conversation-file root id)))
+    (ogent-file-call-with-lock
+     file
+     (lambda ()
+       (funcall start
+                (ogent-armory-conversations--next-turn-number root id "user"))))))
+
 (defun ogent-armory-conversations--nested-turn-content (content)
   "Return CONTENT with Org headings nested beneath the turn heading."
   (let (in-org-block)

@@ -42,6 +42,12 @@
 (defvar ogent-armory-native--runs (make-hash-table :test #'equal)
   "Live native run states keyed by canonical conversation file.")
 
+(defun ogent-armory-native-running-p (directory conversation-id)
+  "Return non-nil for a live native CONVERSATION-ID under DIRECTORY."
+  (let ((state (gethash (ogent-armory-conversation-file directory conversation-id)
+                        ogent-armory-native--runs)))
+    (and state (not (plist-get state :finished)))))
+
 (defun ogent-armory-native-stop (directory conversation-id)
   "Stop the native CONVERSATION-ID under DIRECTORY and finalize it once."
   (let* ((file (ogent-armory-conversation-file directory conversation-id))
@@ -270,8 +276,9 @@ conversation index behave exactly like a CLI-backed run.  Return the
 conversation file, or nil when STATE already finished."
   (unless (plist-get state :finished)
     (plist-put state :finished t)
-    (remhash (plist-get (plist-get state :plan) :conversation-file)
-             ogent-armory-native--runs)
+    (let ((file (plist-get (plist-get state :plan) :conversation-file)))
+      (when (eq state (gethash file ogent-armory-native--runs))
+        (remhash file ogent-armory-native--runs)))
     (ogent-armory-native--stream-release state)
     (let* ((plan (plist-get state :plan))
            (output (ogent-armory-native--output state)))

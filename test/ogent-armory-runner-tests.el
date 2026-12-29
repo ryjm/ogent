@@ -705,6 +705,72 @@ Return (MAIN . WORKTREE)."
       (should-not (file-exists-p
                    (ogent-armory-actions-file dir "parent"))))))
 
+(ert-deftest ogent-armory-runner-cleans-up-failed-stdin ()
+  "Mark the run failed and release its process when input delivery fails."
+  (ogent-armory-runner-test-with-temp-dir dir
+    (ogent-armory-runner-test--seed-lead-armory dir)
+    (let ((ogent-armory-runner-ensure-beads-redirect nil)
+          (ogent-armory-runner--processes nil)
+          (plan (ogent-armory-runner-plan
+                 dir "lead" :conversation-id "broken" :instruction "Read."))
+          spawned)
+      (setf (plist-get plan :program) "cat"
+            (plist-get plan :args) nil
+            (plist-get plan :stdin) "Input")
+      (cl-letf (((symbol-function 'process-send-string)
+                 (lambda (process _input)
+                   (setq spawned process)
+                   (error "Input failed"))))
+        (should-error (ogent-armory-runner-start plan)))
+      (should (processp spawned))
+      (should-not (process-live-p spawned))
+      (should-not ogent-armory-runner--processes)
+      (should (equal (plist-get (ogent-armory-conversation-read dir "broken")
+                                :status)
+                     "failed")))))
+
+(ert-deftest ogent-armory-runner-isolates-concurrent-agent-output ()
+  "Keep each live pipe's output intact when the same agent starts again."
+  (ogent-armory-runner-test-with-temp-dir dir
+    (ogent-armory-runner-test--seed-lead-armory dir)
+    (let ((ogent-armory-runner-ensure-beads-redirect nil)
+          (ogent-armory-runner--processes nil)
+          first second)
+      (cl-labels ((start (id)
+                    (let ((plan (ogent-armory-runner-plan
+                                 dir "lead" :conversation-id id
+                                 :instruction "Read." :runtime-mode 'native)))
+                      (setf (plist-get plan :program) "cat"
+                            (plist-get plan :args) nil
+                            (plist-get plan :stdin) nil)
+                      (ogent-armory-runner-start plan))))
+        (unwind-protect
+            (progn
+              (setq first (start "one"))
+              (process-send-string first "first\n")
+              (let ((deadline (+ (float-time) 3)))
+                (while (and (< (float-time) deadline)
+                            (string-empty-p (ogent-armory-runner--buffer-output first)))
+                  (accept-process-output first 0.05)))
+              (should (equal (ogent-armory-runner--buffer-output first) "first\n"))
+              (should-error (start "one") :type 'user-error)
+              (setq second (start "two"))
+              (should (process-live-p first))
+              (should (process-live-p second))
+              (should-not (eq (process-buffer first) (process-buffer second)))
+              (should (equal (ogent-armory-runner--buffer-output first) "first\n"))
+              (process-send-string second "second\n")
+              (dolist (proc (list second first))
+                (process-send-eof proc)
+                (ogent-armory-runner-test--wait proc))
+              (should (equal (ogent-armory-runner--buffer-output first) "first\n"))
+              (should (equal (ogent-armory-runner--buffer-output second) "second\n"))
+              (should-not ogent-armory-runner--processes))
+          (dolist (proc (delq nil (list first second)))
+            (when (process-live-p proc) (delete-process proc))
+            (when (buffer-live-p (process-buffer proc))
+              (kill-buffer (process-buffer proc)))))))))
+
 (ert-deftest ogent-armory-runner-start-stores-lead-action-proposals ()
   "A finished lead run stores its proposals under the run's conversation."
   (ogent-armory-runner-test-with-temp-dir dir
@@ -811,10 +877,12 @@ Return (MAIN . WORKTREE)."
 (ert-deftest ogent-armory-runner-spawn-dispatches-term-vs-pipe ()
   "Terminal-mode spawns go through make-term; everything else uses pipe."
   (require 'term)
-  (let ((buffer (generate-new-buffer "*ogent-armory-agent:cto*"))
-        (stderr-buffer (generate-new-buffer " *ogent-armory-test-stderr*"))
-        (sentinel #'ignore)
-        term-call process-call sentinel-proc)
+  (let* ((agent-plan '(:agent (:slug "cto")))
+         (occupied (ogent-armory-runner--output-buffer agent-plan))
+         (buffer (ogent-armory-runner--output-buffer agent-plan))
+         (stderr-buffer (generate-new-buffer " *ogent-armory-test-stderr*"))
+         (sentinel #'ignore)
+         term-call process-call sentinel-proc)
     (unwind-protect
         (cl-letf (((symbol-function
                     'ogent-armory-runner--terminal-runtime-blocker)
@@ -840,8 +908,8 @@ Return (MAIN . WORKTREE)."
                          plan buffer stderr-buffer sentinel)
                         'fake-term-process))
             (should (equal term-call
-                           (list "ogent-armory-agent:cto" "fixture" nil
-                                 '("--flag"))))
+                           (list (substring (buffer-name buffer) 1 -1)
+                                 "fixture" nil '("--flag"))))
             (should (eq sentinel-proc 'fake-term-process))
             (should-not process-call))
           (let ((plan (list :runtime-mode 'native
@@ -855,6 +923,7 @@ Return (MAIN . WORKTREE)."
             (should (eq (plist-get process-call :connection-type) 'pipe))
             (should (equal (plist-get process-call :command)
                            '("fixture" "--flag")))))
+      (kill-buffer occupied)
       (kill-buffer buffer)
       (kill-buffer stderr-buffer))))
 
