@@ -168,6 +168,9 @@ not invalidate later marker positions."
 
 ;;; Hooks
 
+(defvar-local inline-diff-before-accept-hook nil
+  "Hook run before accepting a preview.  Signal an error to keep it open.")
+
 (defvar-local inline-diff-accept-hook nil
   "Hook run after inline-diff changes are accepted.")
 
@@ -518,6 +521,7 @@ When KEEP-SNAPSHOTS is non-nil, keep restoration snapshots."
 (defun inline-diff-accept-all ()
   "Accept every proposed edit, applying any deferred preview first."
   (interactive)
+  (run-hooks 'inline-diff-before-accept-hook)
   (when inline-diff--apply-function
     (funcall inline-diff--apply-function))
   (inline-diff-clear)

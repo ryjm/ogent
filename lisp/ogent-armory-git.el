@@ -176,8 +176,27 @@ When FILES is nil, all dirty paths are staged."
                             (ogent-armory-git-status-data root)))))
     (unless paths
       (user-error "No Armory git changes to commit"))
-    (apply #'ogent-armory-git--call root "add" "--" paths)
-    (ogent-armory-git--call root "commit" "-m" message)
+    (dolist (head '("MERGE_HEAD" "CHERRY_PICK_HEAD"))
+      (let ((path (ogent-armory-git--call root "rev-parse" "--git-path" head)))
+        (when (file-exists-p (expand-file-name path root))
+          (user-error "Finish the merge or cherry-pick before committing with Armory"))))
+    (let ((temp (make-temp-file "ogent-index-" t))
+          (process-environment (copy-sequence process-environment)))
+      (unwind-protect
+          (progn
+            (setenv "GIT_LITERAL_PATHSPECS" "1")
+            (let ((process-environment (copy-sequence process-environment)))
+              (setenv "GIT_INDEX_FILE" (expand-file-name "index" temp))
+              (pcase (process-file "git" nil nil nil "-C" root
+                                   "rev-parse" "--verify" "--quiet" "HEAD")
+                (0 (ogent-armory-git--call root "read-tree" "HEAD"))
+                (1 (ogent-armory-git--call root "read-tree" "--empty"))
+                (_ (user-error "Cannot determine Armory HEAD")))
+              (apply #'ogent-armory-git--call root "add" "--" paths)
+              (ogent-armory-git--call root "commit" "-m" message))
+            ;; Advance only the committed paths in the real index.
+            (apply #'ogent-armory-git--call root "reset" "-q" "HEAD" "--" paths))
+        (delete-directory temp t)))
     message))
 
 ;;;###autoload

@@ -346,6 +346,57 @@
     ;; Should error
     (should-error (ogent-edit-diff--apply-edit edit) :type 'user-error)))
 
+(ert-deftest ogent-edit-diff-rejection-disables-overlay ()
+  "Reject a diff and refuse acceptance through its original overlay."
+  (unwind-protect
+      (let* ((edit (ogent-edit-diff-test--make-edit-with-buffer "old" "new"))
+             (ogent-edit-overlay-default-action nil)
+             (ogent-edit-resolved-hook nil))
+        (with-current-buffer (ogent-edit-source-buffer edit)
+          (ogent-edit-apply-as-overlay edit)
+          (let ((overlay (car ogent-edit--overlay-list)))
+            (with-current-buffer (ogent-edit-diff-show (list edit))
+              (cl-letf (((symbol-function 'ogent-edit-diff--current-edit) (lambda () edit)))
+                (ogent-edit-diff-reject-at-point))
+              (should-not ogent-edit-diff--edits))
+            (should-not (overlay-buffer overlay))
+            (should-not ogent-edit--overlay-list)
+            (should-error (ogent-edit-overlay-accept overlay) :type 'user-error)
+            (should-error (ogent-edit-diff--apply-edit edit) :type 'user-error)
+            (should (eq 'rejected (ogent-edit-status edit)))
+            (should (equal "old" (buffer-string))))))
+    (ogent-edit-diff-test--cleanup)))
+
+(ert-deftest ogent-edit-diff-staged-observer-error ()
+  "Resolve every staged edit before calling even a failing observer."
+  (unwind-protect
+      (let* ((a (ogent-edit-diff-test--make-edit-with-buffer "one" "ONE"))
+             (b (ogent-edit-diff-test--make-edit-with-buffer "two" "TWO"))
+             (seen nil)
+             (warnings nil)
+             (ogent-edit-resolved-hook
+              (list (lambda (_) (error "Observer failed"))
+                    (lambda (edit)
+                      (when (and (null ogent-edit-diff--edits)
+                                 (zerop (hash-table-count ogent-edit-diff--staged))
+                                 (eq (ogent-edit-status a) 'accepted)
+                                 (eq (ogent-edit-status b) 'accepted))
+                        (push edit seen))))))
+        (with-current-buffer (ogent-edit-diff-show (list a b))
+          (ogent-edit-diff-stage-all)
+          (cl-letf (((symbol-function 'display-warning)
+                     (lambda (_type text &rest _) (push text warnings))))
+            (ogent-edit-diff-accept-staged))
+          (should (= 2 (length warnings)))
+          (should (string-match-p "Observer failed" (car warnings)))
+          (should (memq a seen))
+          (should (memq b seen)))
+        (dolist (edit (list a b))
+          (with-current-buffer (ogent-edit-source-buffer edit)
+            (should-not ogent-edit--pending-edits)
+            (should (equal (buffer-string) (ogent-edit-new-text edit))))))
+    (ogent-edit-diff-test--cleanup)))
+
 ;;; Accept Staged Tests
 
 (ert-deftest ogent-edit-diff-test-accept-staged-none ()

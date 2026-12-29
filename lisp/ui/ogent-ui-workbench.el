@@ -59,7 +59,6 @@
                      ogent-workbench--source (current-buffer)))
          (buffer (get-buffer-create
                   (format "*ogent-review:%s*" (buffer-name source)))))
-    (with-current-buffer source (ogent-workbench--load))
     (with-current-buffer buffer
       (unless (derived-mode-p 'ogent-workbench-comments-mode)
         (ogent-workbench-comments-mode))
@@ -71,6 +70,7 @@
   "Refresh comments while retaining the selected passage and viewport."
   (interactive)
   (unless (buffer-live-p ogent-workbench--source) (user-error "Source buffer was closed"))
+  (with-current-buffer ogent-workbench--source (ogent-workbench--load))
   (let ((records (buffer-local-value 'ogent-workbench--records ogent-workbench--source))
         (inhibit-read-only t))
     (ogent-ui-layout-preserve-location 'ogent-comment

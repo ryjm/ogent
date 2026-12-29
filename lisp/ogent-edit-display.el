@@ -29,6 +29,7 @@
 (declare-function inline-diff-mode "inline-diff" (&optional arg))
 (declare-function inline-diff-check-available "inline-diff" (&optional append))
 (declare-function inline-diff-words-region "inline-diff" (beg end old-text &optional append))
+(defvar inline-diff-before-accept-hook)
 (defvar inline-diff-accept-hook)
 (defvar inline-diff-reject-hook)
 
@@ -155,6 +156,8 @@ smerge resolves whole lines.  Mark EDIT as applied and go to its start."
     (goto-char line-start)
     (insert (ogent-edit--format-conflict
              old-lines (concat before new-text after)))
+    ;; Keep the association even if another view untracks this edit.
+    (put-text-property line-start (1+ line-start) 'ogent-conflict-edit edit)
     (delete-region (point) (+ (point) (length old-lines)))
     (goto-char line-start)
     (setf (ogent-edit-source-marker edit) (copy-marker line-start)
@@ -207,15 +210,61 @@ Returns list of successfully applied edits."
 
 (defun ogent-edit--find-edit-at-point ()
   "Find the edit struct for the smerge conflict at point."
-  (when-let* ((edits ogent-edit--pending-edits)
-              ((bound-and-true-p smerge-mode))
+  (when-let* (((bound-and-true-p smerge-mode))
               (start (save-match-data
                        (ignore-errors
                          (smerge-match-conflict)
                          (copy-marker (match-beginning 0))))))
-    (cl-find start edits :key #'ogent-edit-source-marker :test #'equal)))
+    (or (get-text-property start 'ogent-conflict-edit)
+        (cl-find start ogent-edit--pending-edits
+                 :key #'ogent-edit-source-marker :test #'equal))))
 
 ;;; Resolution Hooks
+
+(declare-function ogent-edit-diff--forget "ogent-edit-diff" (edits))
+(defvar ogent-edit--overlay-list)
+(defvar ogent-edit-preview--current-edit)
+
+(defun ogent-edit--resolved-p (edit)
+  "Return non-nil when EDIT can no longer be reviewed."
+  (memq (ogent-edit-status edit) '(accepted rejected resolved superseded)))
+
+(defun ogent-edit--notify-resolution (edit)
+  "Notify each observer of EDIT independently."
+  (run-hook-wrapped
+   'ogent-edit-resolved-hook
+   (lambda (observer)
+     (condition-case err
+         (save-current-buffer (funcall observer edit))
+       (error
+        (display-warning 'ogent
+                         (format "Edit observer failed: %s" (error-message-string err)))))
+     nil)))
+
+(defun ogent-edit--resolve (edits status)
+  "Settle EDITS with STATUS before notifying any observers."
+  (let ((pending (cl-remove-if #'ogent-edit--resolved-p edits)))
+    (dolist (edit pending)
+      (setf (ogent-edit-status edit) status))
+    (dolist (edit edits)
+      (when (buffer-live-p (ogent-edit-source-buffer edit))
+        (with-current-buffer (ogent-edit-source-buffer edit)
+          (setq-local ogent-edit--pending-edits (remq edit ogent-edit--pending-edits))
+          (dolist (ov (copy-sequence ogent-edit--overlay-list))
+            (when (eq edit (overlay-get ov 'ogent-edit))
+              (ogent-edit--overlay-cleanup ov))))))
+    (when edits
+      (when (fboundp 'ogent-edit-diff--forget)
+        (ogent-edit-diff--forget edits))
+      (dolist (buffer (buffer-list))
+        (with-current-buffer buffer
+          (when (and (bound-and-true-p ogent-edit-preview-mode)
+                     (memq ogent-edit-preview--current-edit edits))
+            (setq-local ogent-edit-preview--current-edit nil)
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (set-buffer-modified-p nil)))))
+      (mapc #'ogent-edit--notify-resolution pending))))
 
 (defun ogent-edit--smerge-resolved-hook ()
   "Called when a smerge conflict is resolved.
@@ -224,8 +273,7 @@ Updates the edit status based on which version was kept."
     (when edit
       ;; We can't easily detect which was kept from smerge,
       ;; so we mark as resolved and let logging handle details
-      (setf (ogent-edit-status edit) 'resolved)
-      (run-hook-with-args 'ogent-edit-resolved-hook edit))))
+      (ogent-edit--resolve (list edit) 'resolved))))
 
 (defvar ogent-edit-resolved-hook nil
   "Hook run when an edit is resolved (accepted or rejected).
@@ -269,18 +317,21 @@ Each function receives the `ogent-edit' struct.")
                (re-search-forward "^\\(?:<<<<<<<\\|>>>>>>>\\).*" nil t)
                (equal (match-string-no-properties 0) ">>>>>>> ogent")))))))
 
+(defun ogent-edit--check-unresolved (edit)
+  "Refuse to apply EDIT if another view already resolved it."
+  (when (and edit (ogent-edit--resolved-p edit))
+    (user-error "Edit %s is already resolved" (ogent-edit-id edit))))
+
 (defun ogent-edit-accept-current ()
   "Accept the AI-proposed change at point (keep lower/new)."
   (interactive)
   (let ((edit (ogent-edit--find-edit-at-point)))
     (unless (ogent-edit--own-conflict-p)
       (user-error "No ogent conflict at point"))
+    (ogent-edit--check-unresolved edit)
     (smerge-keep-lower)
     (when edit
-      (setf (ogent-edit-status edit) 'accepted)
-      (setq ogent-edit--pending-edits
-            (delq edit ogent-edit--pending-edits))
-      (run-hook-with-args 'ogent-edit-resolved-hook edit))))
+      (ogent-edit--resolve (list edit) 'accepted))))
 
 (defun ogent-edit-reject-current ()
   "Reject the AI-proposed change at point (keep upper/original)."
@@ -288,12 +339,10 @@ Each function receives the `ogent-edit' struct.")
   (let ((edit (ogent-edit--find-edit-at-point)))
     (unless (ogent-edit--own-conflict-p)
       (user-error "No ogent conflict at point"))
+    (ogent-edit--check-unresolved edit)
     (smerge-keep-upper)
     (when edit
-      (setf (ogent-edit-status edit) 'rejected)
-      (setq ogent-edit--pending-edits
-            (delq edit ogent-edit--pending-edits))
-      (run-hook-with-args 'ogent-edit-resolved-hook edit))))
+      (ogent-edit--resolve (list edit) 'rejected))))
 
 (defun ogent-edit--resolve-all-smerge (resolver)
   "Resolve only ogent conflicts with RESOLVER, from bottom to top."
@@ -301,7 +350,9 @@ Each function receives the `ogent-edit' struct.")
     (goto-char (point-max))
     (while (re-search-backward "^<<<<<<< original$" nil t)
       (when (ogent-edit--own-conflict-p)
-        (save-excursion (funcall resolver))))))
+        (let ((edit (ogent-edit--find-edit-at-point)))
+          (unless (and edit (ogent-edit--resolved-p edit))
+            (save-excursion (funcall resolver))))))))
 
 (defun ogent-edit-accept-all ()
   "Accept every AI-proposed edit in current buffer."
@@ -503,13 +554,7 @@ Untracks the edit from its source buffer and runs
   (unless ogent-edit-preview--current-edit
     (user-error "No edit to reject"))
   (let ((edit ogent-edit-preview--current-edit))
-    (setf (ogent-edit-status edit) 'rejected)
-    (let ((source-buf (ogent-edit-source-buffer edit)))
-      (when (buffer-live-p source-buf)
-        (with-current-buffer source-buf
-          (setq ogent-edit--pending-edits
-                (delq edit ogent-edit--pending-edits)))))
-    (run-hook-with-args 'ogent-edit-resolved-hook edit)
+    (ogent-edit--resolve (list edit) 'rejected)
     (message "Edit rejected"))
   (quit-window t))
 
@@ -658,6 +703,7 @@ Signals error if no overlay found."
 (defun ogent-edit--check-overlay-source (ov)
   "Require OV to cover the original source text in the current buffer."
   (unless (and (eq (overlay-buffer ov) (current-buffer))
+               (not (ogent-edit--resolved-p (overlay-get ov 'ogent-edit)))
                (equal (ogent-edit-old-text (overlay-get ov 'ogent-edit))
                       (buffer-substring-no-properties
                        (overlay-start ov) (overlay-end ov))))
@@ -672,16 +718,11 @@ Signals error if no overlay found."
          (start (overlay-start ov))
          (end (overlay-end ov)))
     (ogent-edit--check-overlay-source ov)
-    ;; Remove overlay first
-    (ogent-edit--overlay-cleanup ov)
-    ;; Replace text
-    (goto-char start)
-    (delete-region start end)
-    (insert new-text)
-    ;; Update edit status
-    (setf (ogent-edit-status edit) 'accepted)
-    (setq ogent-edit--pending-edits (delq edit ogent-edit--pending-edits))
-    (run-hook-with-args 'ogent-edit-resolved-hook edit)
+    (atomic-change-group
+      (goto-char start)
+      (delete-region start end)
+      (insert new-text))
+    (ogent-edit--resolve (list edit) 'accepted)
     (message "Edit accepted.")))
 
 (defun ogent-edit-overlay-reject (&optional ov)
@@ -689,12 +730,7 @@ Signals error if no overlay found."
   (interactive)
   (let* ((ov (or ov (ogent-edit--overlay-at)))
          (edit (overlay-get ov 'ogent-edit)))
-    ;; Remove overlay (original text is preserved)
-    (ogent-edit--overlay-cleanup ov)
-    ;; Update edit status
-    (setf (ogent-edit-status edit) 'rejected)
-    (setq ogent-edit--pending-edits (delq edit ogent-edit--pending-edits))
-    (run-hook-with-args 'ogent-edit-resolved-hook edit)
+    (ogent-edit--resolve (list edit) 'rejected)
     (message "Edit rejected.")))
 
 (defun ogent-edit-overlay-diff (&optional ov)
@@ -815,15 +851,18 @@ Returns list of successfully applied edits."
 
 ;;; Inline-diff Display (optional)
 
+(defvar-local ogent-edit-inline-diff--edits nil
+  "Edits in the current preview, including any resolved in another view.")
+
+(defun ogent-edit-inline-diff--check-accept ()
+  "Check the entire preview before discarding its restore snapshots."
+  (mapc #'ogent-edit--check-unresolved ogent-edit-inline-diff--edits))
 
 (defun ogent-edit-inline-diff--resolve-pending (status)
-  "Mark inline-diff pending edits with STATUS and run resolution hooks."
-  (dolist (edit (copy-sequence ogent-edit--pending-edits))
-    (when (eq (ogent-edit-status edit) 'pending)
-      (setf (ogent-edit-status edit) status)
-      (setq ogent-edit--pending-edits
-            (delq edit ogent-edit--pending-edits))
-      (run-hook-with-args 'ogent-edit-resolved-hook edit))))
+  "Resolve the current inline preview with STATUS."
+  (let ((edits ogent-edit-inline-diff--edits))
+    (setq-local ogent-edit-inline-diff--edits nil)
+    (ogent-edit--resolve edits status)))
 
 (defun ogent-edit-inline-diff--accept-hook ()
   "Mark all pending inline-diff edits as accepted."
@@ -835,6 +874,8 @@ Returns list of successfully applied edits."
 
 (defun ogent-edit-inline-diff--install-hooks ()
   "Install ogent resolution hooks for inline-diff in current buffer."
+  (add-hook 'inline-diff-before-accept-hook
+            #'ogent-edit-inline-diff--check-accept nil t)
   (add-hook 'inline-diff-accept-hook
             #'ogent-edit-inline-diff--accept-hook nil t)
   (add-hook 'inline-diff-reject-hook
@@ -862,6 +903,7 @@ installed.  Use APPEND to continue the current batch."
     (with-current-buffer buf
       (inline-diff-check-available append)
       (ogent-edit--re-anchor edit)
+      (ogent-edit--check-unresolved edit)
       (let* ((start (ogent-edit-start-pos edit))
              (end (ogent-edit-end-pos edit))
              (old-text (ogent-edit-old-text edit))
@@ -877,6 +919,7 @@ installed.  Use APPEND to continue the current batch."
         (let ((new-end (+ start (length new-text))))
           (inline-diff-words-region start new-end old-text t))
         (ogent-edit-inline-diff--install-hooks)
+        (push edit ogent-edit-inline-diff--edits)
         ;; Keep status pending until the user accepts or rejects.
         (ogent-edit--track-edits (list edit))
         ;; Move to the change

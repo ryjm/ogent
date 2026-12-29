@@ -25,6 +25,110 @@
        (when-let ((store (find-buffer-visiting ogent-workbench-file)))
          (kill-buffer store)))))
 
+(ert-deftest ogent-workbench-retry-produces-reviewable-revision ()
+  "Keep the original feedback until a scheduled retry succeeds."
+  (ogent-workbench-tests--with-source "Old"
+    (let* ((record (ogent-workbench--add 1 4 "Improve." 'comment))
+           (context '(:workbench-run "retry" :fallback-status "retrying (1/2)"))
+           (ogent-ui--request-history
+            (list (make-ogent-ui-request :status 'error :context context)))
+           (response (json-serialize (vector (list :id (plist-get record :id) :text "New"))))
+           (shown nil))
+      (puthash "retry" (list :id "retry" :buffer source :records (list record))
+               ogent-workbench--runs)
+      (ogent-workbench--finished context)
+      (should (gethash "retry" ogent-workbench--runs))
+      (let ((next '(:workbench-run "retry")))
+        (push (make-ogent-ui-request :status 'done :context next) ogent-ui--request-history)
+        (cl-letf (((symbol-function 'ogent-ui--response-body-text) (lambda (_) response))
+                  ((symbol-function 'ogent-edit-diff-show) (lambda (edits) (setq shown edits))))
+          (ogent-workbench--finished next)))
+      (should-not (gethash "retry" ogent-workbench--runs))
+      (should (equal "proposed" (plist-get record :status)))
+      (should (eq (car shown) (plist-get record :proposal)))
+      (should (eq 'pending (ogent-edit-status (car shown))))
+      (should (equal "New" (ogent-edit-new-text (car shown))))
+      (should (equal "Old" (buffer-string))))))
+
+(ert-deftest ogent-workbench-releases-abandoned-recovery ()
+  "Release the run if a scheduled retry loses its transcript."
+  (ogent-workbench-tests--with-source "Old"
+    (let* ((context '(:workbench-run "lost" :fallback-status "retrying (1/2)"))
+           (request (make-ogent-ui-request :id "lost" :context context :status 'error))
+           (ogent-ui--request-history (list request)))
+      (puthash "lost" (list :buffer source) ogent-workbench--runs)
+      (ogent-workbench--finished context)
+      (should (gethash "lost" ogent-workbench--runs))
+      (funcall (ogent-ui--fallback-dispatch request) "model" nil)
+      (should-not (gethash "lost" ogent-workbench--runs)))))
+
+(ert-deftest ogent-workbench-refuses-stale-decisions ()
+  "Preserve a newer keep decision after reopening the store."
+  (ogent-workbench-tests--with-source "Old"
+    (let* ((record (ogent-workbench--add 1 4 "Improve." 'comment))
+           (stale (copy-sequence record)))
+      (plist-put record :kind 'keep)
+      (plist-put record :status "kept")
+      (ogent-workbench--write record)
+      (kill-buffer (ogent-workbench--store))
+      (plist-put stale :status "dismissed")
+      (should-error (ogent-workbench--write stale) :type 'user-error)
+      (setq-local ogent-workbench--records nil)
+      (ogent-workbench--load)
+      (should (equal "kept" (plist-get (car ogent-workbench--records) :status))))))
+
+(ert-deftest ogent-workbench-preserves-external-edits ()
+  "Refuse a write when the disk changes behind the visiting buffer."
+  (ogent-workbench-tests--with-source "Old"
+    (let ((record (ogent-workbench--add 1 4 "Improve." 'comment)))
+      (write-region "** External feedback\n" nil ogent-workbench-file t 'silent)
+      (should-error (ogent-workbench--write record) :type 'user-error)
+      (with-temp-buffer
+        (insert-file-contents ogent-workbench-file)
+        (should (search-forward "External feedback" nil t))))))
+
+(ert-deftest ogent-workbench-reloads-after-refused-write ()
+  "Reload external feedback and allow a subsequent decision."
+  (ogent-workbench-tests--with-source "Old"
+    (let ((record (ogent-workbench--add 1 4 "Improve." 'comment)))
+      (with-temp-buffer
+        (insert-file-contents ogent-workbench-file)
+        (search-forward "Improve.")
+        (replace-match "External feedback." t t)
+        (write-region (point-min) (point-max) ogent-workbench-file nil 'silent))
+      (set-file-times ogent-workbench-file (time-subtract (current-time) 60))
+      (should-error (ogent-workbench--write record) :type 'user-error)
+      (ogent-workbench--load)
+      (let ((fresh (car ogent-workbench--records)))
+        (should (equal "External feedback." (plist-get fresh :note)))
+        (plist-put fresh :status "dismissed")
+        (ogent-workbench--write fresh))
+      (with-temp-buffer
+        (insert-file-contents ogent-workbench-file)
+        (should (search-forward "* DISMISSED" nil t))
+        (should (search-forward "External feedback." nil t))))))
+
+(ert-deftest ogent-workbench-reloads-saved-store-buffer ()
+  "Refresh a comment saved directly in the store before writing a decision."
+  (ogent-workbench-tests--with-source "Old"
+    (let* ((record (ogent-workbench--add 1 4 "Improve." 'comment))
+           (revision (plist-get record :revision)))
+      (with-current-buffer (ogent-workbench--store)
+        (goto-char (point-min))
+        (search-forward "Improve.")
+        (replace-match "Shorten." t t)
+        (save-buffer))
+      (ogent-workbench--load)
+      (let ((fresh (car ogent-workbench--records)))
+        (should-not (equal revision (plist-get fresh :revision)))
+        (should (equal "Shorten." (plist-get fresh :note)))
+        (plist-put fresh :status "dismissed")
+        (ogent-workbench--write fresh))
+      (with-temp-buffer
+        (insert-file-contents ogent-workbench-file)
+        (should (search-forward "* DISMISSED" nil t))
+        (should (search-forward "Shorten." nil t))))))
+
 (ert-deftest ogent-workbench-reloads-exact-text-and-comments ()
   "Org comments preserve escaped content, whitespace and source identity."
   (ogent-workbench-tests--with-source "First\n#+end_src\nLast\n"

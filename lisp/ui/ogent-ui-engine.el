@@ -907,6 +907,9 @@ single-member group keeps the plain request header shape."
     (format "Automatic retry stopped.  Check the effects of %s before retrying manually."
             (mapconcat (lambda (name) (format "%s" name)) tools ", "))))
 
+(defvar ogent-ui-fallback-abandoned-hook nil
+  "Hook receiving the original context when a scheduled dispatch fails.")
+
 (defun ogent-ui--fallback-dispatch (request &optional manual)
   "Return a provider fallback dispatch closure for REQUEST.
 Only a MANUAL retry may repeat a request with tool effects.
@@ -915,6 +918,18 @@ The closure receives (MODEL-ID CONTEXT) from
 prompt and preset as a fresh request against MODEL-ID, threading
 CONTEXT's :attempt and :tried counters into the new request via
 `ogent-ui--fallback-state'."
+  (let ((dispatch (ogent-ui--make-redispatch request manual)))
+    (lambda (model-id context)
+      (let ((dispatched nil))
+        (unwind-protect
+            (setq dispatched (funcall dispatch model-id context))
+          (unless (or dispatched manual)
+            (run-hook-with-args 'ogent-ui-fallback-abandoned-hook
+                                (ogent-ui-request-context request))))))))
+
+(defun ogent-ui--make-redispatch (request manual)
+  "Return a function to retry REQUEST and return the new request.
+Allow replay of tool effects only for a MANUAL retry."
   (lambda (model-id context)
     (when-let* ((warning (and (not manual) (ogent-ui--replay-warning request))))
       (user-error "%s" warning))
@@ -926,9 +941,10 @@ CONTEXT's :attempt and :tried counters into the new request via
     (let* ((buffer (ogent-ui-request-buffer request))
            (prompt (ogent-ui-request-prompt request)))
       (if (not (and prompt (buffer-live-p buffer)))
-          (message
-           "ogent: dropped fallback dispatch for %s; original request is gone"
-           (ogent-ui-request-id request))
+          (progn
+            (message "ogent: dropped fallback dispatch for %s; original request is gone"
+                     (ogent-ui-request-id request))
+            nil)
         (with-current-buffer buffer
           (let ((ogent-ui--fallback-state
                  (list :attempt (or (plist-get context :attempt) 0)
@@ -941,7 +957,8 @@ CONTEXT's :attempt and :tried counters into the new request via
                                 original
                               (ogent-models-ensure model-id)))
                      (next (funcall ogent-response-function prompt
-                                    (copy-tree (ogent-ui-request-context request))
+                                    (plist-put (copy-tree (ogent-ui-request-context request))
+                                               :fallback-status nil)
                                     model)))
                 (setf (ogent-ui-request-source-buffer next)
                       (ogent-ui-request-source-buffer request)
@@ -952,7 +969,8 @@ CONTEXT's :attempt and :tried counters into the new request via
                       (copy-tree (ogent-ui-request-wire-prompt request))
                       (ogent-ui-request-send-args next)
                       (copy-tree (ogent-ui-request-send-args request)))
-                (ogent-ui--send-request next)))))))))
+                (ogent-ui--send-request next)
+                next))))))))
 
 (defun ogent-ui--set-fallback-status (request status-text)
   "Show STATUS-TEXT as the header status of REQUEST's block.

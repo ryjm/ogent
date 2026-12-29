@@ -13,6 +13,7 @@
 
 ;; Defined by the optional inline-diff package, loaded at runtime.
 (declare-function inline-diff-reject-all "inline-diff" ())
+(declare-function inline-diff-accept-all "inline-diff" ())
 (defvar inline-diff--overlays)
 
 ;;; Test Helpers
@@ -798,6 +799,41 @@
       (should-error (ogent-edit-accept-current) :type 'user-error)
       (should-error (ogent-edit-reject-current) :type 'user-error)
       (should (equal (buffer-string) (concat git "new\n"))))))
+
+(ert-deftest ogent-edit-display-refuses-resolved-conflict ()
+  "Keep a rejected proposal out of the source even after it is untracked."
+  (unwind-protect
+      (let ((edit (ogent-edit-display-test--make-edit "old" "new"))
+            (ogent-edit-resolved-hook nil))
+        (with-current-buffer (ogent-edit-source-buffer edit)
+          (ogent-edit-apply-as-smerge edit)
+          (ogent-edit--track-edits (list edit))
+          (ogent-edit--resolve (list edit) 'rejected)
+          (goto-char (point-min))
+          (let ((before (buffer-string)))
+            (should-error (ogent-edit-accept-current) :type 'user-error)
+            (should-error (ogent-edit-reject-current) :type 'user-error)
+            (ogent-edit-accept-all)
+            (ogent-edit-reject-all)
+            (should (equal before (buffer-string)))
+            (should (eq 'rejected (ogent-edit-status edit))))))
+    (ogent-edit-display-test--cleanup-buffers)))
+
+(ert-deftest ogent-edit-display-refuses-superseded-inline-preview ()
+  "Keep restoration available when an inline preview becomes obsolete."
+  (require 'inline-diff)
+  (unwind-protect
+      (let ((edit (ogent-edit-display-test--make-edit "old" "new")))
+        (with-current-buffer (ogent-edit-source-buffer edit)
+          (ogent-edit-apply-as-inline-diff edit)
+          (setf (ogent-edit-status edit) 'superseded)
+          (ogent-edit--resolve (list edit) 'superseded)
+          (should-error (inline-diff-accept-all) :type 'user-error)
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+            (inline-diff-reject-all))
+          (should (equal "old" (buffer-string)))
+          (should (eq 'superseded (ogent-edit-status edit)))))
+    (ogent-edit-display-test--cleanup-buffers)))
 
 (ert-deftest ogent-edit-display-test-accept-all-resolves-single ()
   "ogent-edit-accept-all resolves a single smerge conflict with new text."

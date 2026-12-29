@@ -44,10 +44,10 @@
 (defun ogent-workbench--store ()
   "Return the review Org buffer, creating its directory when necessary."
   (make-directory (file-name-directory ogent-workbench-file) t)
-  (let ((buffer (find-file-noselect ogent-workbench-file)))
+  (let ((buffer (or (find-buffer-visiting ogent-workbench-file)
+                    (find-file-noselect ogent-workbench-file))))
     (with-current-buffer buffer
-      (unless (derived-mode-p 'org-mode) (org-mode))
-      (when (= (buffer-size) 0) (insert "#+title: Work review\n\n")))
+      (unless (derived-mode-p 'org-mode) (org-mode)))
     buffer))
 
 (defun ogent-workbench--src (text)
@@ -57,73 +57,127 @@
           (unless (string-suffix-p "\n" text) "\n")
           "#+end_src\n"))
 
-(defun ogent-workbench--write (record)
-  "Persist RECORD as a readable Org heading."
-  (with-current-buffer (ogent-workbench--store)
+(defun ogent-workbench--revision (position)
+  "Return the exact subtree at POSITION, or nil for a missing record."
+  (when position
     (save-excursion
-      (goto-char (point-min))
-      (let ((found (org-find-property "OGENT_COMMENT_ID"
-                                      (plist-get record :id))))
-        (if found
-            (progn (goto-char found)
-                   (delete-region (point) (save-excursion
-                                            (org-end-of-subtree t t) (point))))
-          (goto-char (point-max))))
-      (insert "* " (upcase (plist-get record :status)) " "
-              (if (eq (plist-get record :kind) 'keep) "Keep passage" "Comment")
-              "\n")
-      (forward-line -1)
-      (dolist (pair `(("OGENT_COMMENT_ID" . ,(plist-get record :id))
-                      ("OGENT_SOURCE" . ,(plist-get record :source))
-                      ("OGENT_KIND" . ,(symbol-name (plist-get record :kind)))
-                      ("OGENT_STATUS" . ,(plist-get record :status))
-                      ("OGENT_BEGIN" . ,(number-to-string (plist-get record :begin)))
-                      ("OGENT_END" . ,(number-to-string (plist-get record :end)))
-                      ("OGENT_TEXT_LENGTH" . ,(number-to-string
-                                               (length (plist-get record :text))))))
-        (org-entry-put (point) (car pair) (cdr pair)))
-      (org-end-of-meta-data t)
-      (insert (ogent-workbench--src (plist-get record :text))
-              (ogent-workbench--src (plist-get record :note))
-              (if (plist-get record :draft)
-                  (ogent-workbench--src (plist-get record :draft)) "") "\n"))
-    (save-buffer)))
+      (goto-char position)
+      (org-end-of-subtree t t)
+      (buffer-substring-no-properties position (point)))))
+
+(defun ogent-workbench--check-current (record)
+  "Return the position of RECORD in the store or refuse a stale write."
+  (goto-char (point-min))
+  (let ((store (current-buffer))
+        (file buffer-file-name)
+        (found (org-find-property "OGENT_COMMENT_ID" (plist-get record :id))))
+    (unless (and (equal (plist-get record :revision)
+                        (ogent-workbench--revision found))
+                 (if (file-exists-p file)
+                     (with-temp-buffer
+                       (insert-file-contents file)
+                       (let ((case-fold-search nil))
+                         (zerop (compare-buffer-substrings store nil nil nil nil nil))))
+                   (zerop (buffer-size))))
+      (user-error "Workbench feedback changed; reload the review before writing"))
+    found))
+
+(defun ogent-workbench--write (record)
+  "Persist RECORD as a readable Org heading unless its revision changed."
+  (with-current-buffer (ogent-workbench--store)
+    (org-with-wide-buffer
+     (if-let ((found (ogent-workbench--check-current record)))
+         (progn
+           (goto-char found)
+           (delete-region found (save-excursion (org-end-of-subtree t t) (point))))
+       (goto-char (point-max))
+       (when (zerop (buffer-size)) (insert "#+title: Work review\n\n")))
+     (insert "* " (upcase (plist-get record :status)) " "
+             (if (eq (plist-get record :kind) 'keep) "Keep passage" "Comment")
+             "\n")
+     (forward-line -1)
+     (dolist (pair `(("OGENT_COMMENT_ID" . ,(plist-get record :id))
+                     ("OGENT_SOURCE" . ,(plist-get record :source))
+                     ("OGENT_KIND" . ,(symbol-name (plist-get record :kind)))
+                     ("OGENT_STATUS" . ,(plist-get record :status))
+                     ("OGENT_BEGIN" . ,(number-to-string (plist-get record :begin)))
+                     ("OGENT_END" . ,(number-to-string (plist-get record :end)))
+                     ("OGENT_TEXT_LENGTH" . ,(number-to-string
+                                              (length (plist-get record :text))))))
+       (org-entry-put (point) (car pair) (cdr pair)))
+     (org-end-of-meta-data t)
+     (insert (ogent-workbench--src (plist-get record :text))
+             (ogent-workbench--src (plist-get record :note))
+             (if (plist-get record :draft)
+                 (ogent-workbench--src (plist-get record :draft)) "") "\n")
+     (save-buffer)
+     (goto-char (point-min))
+     (plist-put record :revision
+                (ogent-workbench--revision
+                 (org-find-property "OGENT_COMMENT_ID" (plist-get record :id)))))))
+
+(defun ogent-workbench--read-record (source id revision cached)
+  "Read SOURCE entry ID at point, reusing CACHED if REVISION matches."
+  (if (equal revision (plist-get cached :revision))
+      cached
+    (let* ((end (save-excursion (org-end-of-subtree t t) (point)))
+           (tree (save-restriction
+                   (narrow-to-region (point) end)
+                   (org-element-parse-buffer)))
+           (blocks (org-element-map tree 'src-block
+                     (lambda (element)
+                       (org-unescape-code-in-string
+                        (org-element-property :value element)))))
+           (status (org-entry-get (point) "OGENT_STATUS"))
+           (proposal (plist-get cached :proposal))
+           (record
+            (list :id id :revision revision :source source
+                  :kind (intern (org-entry-get (point) "OGENT_KIND"))
+                  :status (if (and (equal status "proposed") (not proposal))
+                              "open" status)
+                  :begin (string-to-number (org-entry-get (point) "OGENT_BEGIN"))
+                  :end (string-to-number (org-entry-get (point) "OGENT_END"))
+                  :text (substring (car blocks) 0
+                                   (string-to-number
+                                    (org-entry-get (point) "OGENT_TEXT_LENGTH")))
+                  :note (string-trim-right (cadr blocks))
+                  :draft (when (caddr blocks) (string-trim-right (caddr blocks)))
+                  :proposal proposal)))
+      (when (and (ogent-edit-p proposal)
+                 (eq cached (gethash (ogent-edit-id proposal) ogent-workbench--edits)))
+        (puthash (ogent-edit-id proposal) record ogent-workbench--edits))
+      record)))
 
 (defun ogent-workbench--load ()
   "Load durable comments for the current source buffer."
-  (unless ogent-workbench--records
-    (let ((source (ogent-workbench--key (current-buffer))) records)
-      (when (file-exists-p ogent-workbench-file)
-        (with-current-buffer (ogent-workbench--store)
-          (org-map-entries
-           (lambda ()
-             (when (equal source (org-entry-get (point) "OGENT_SOURCE"))
-               (let* ((end (save-excursion (org-end-of-subtree t t) (point)))
-                      (tree (save-restriction
-                              (narrow-to-region (point) end)
-                              (org-element-parse-buffer)))
-                      (blocks (org-element-map tree 'src-block
-				(lambda (element)
-				  (org-unescape-code-in-string
-				   (org-element-property :value element))))))
-                 (push (list :id (org-entry-get (point) "OGENT_COMMENT_ID")
-                             :source source
-                             :kind (intern (org-entry-get (point) "OGENT_KIND"))
-                             :status (let ((status (org-entry-get (point) "OGENT_STATUS")))
-                                       (if (equal status "proposed") "open" status))
-                             :begin (string-to-number
-                                     (org-entry-get (point) "OGENT_BEGIN"))
-                             :end (string-to-number
-                                   (org-entry-get (point) "OGENT_END"))
-                             :text (substring (car blocks) 0
-                                              (string-to-number
-                                               (org-entry-get
-                                                (point) "OGENT_TEXT_LENGTH")))
-                             :note (string-trim-right (cadr blocks))
-                             :draft (when (caddr blocks) (string-trim-right (caddr blocks))))
-                       records))))
-           nil 'file)))
-      (setq-local ogent-workbench--records (nreverse records)))))
+  (let ((source (ogent-workbench--key (current-buffer)))
+        (cached (make-hash-table :test #'equal))
+        records)
+    (dolist (record ogent-workbench--records)
+      (puthash (plist-get record :id) record cached))
+    (when (file-exists-p ogent-workbench-file)
+      (with-current-buffer (ogent-workbench--store)
+        (unless (or (buffer-modified-p) (verify-visited-file-modtime (current-buffer)))
+          (revert-buffer t t t))
+        (org-map-entries
+         (lambda ()
+           (when (equal source (org-entry-get (point) "OGENT_SOURCE"))
+             (let ((id (org-entry-get (point) "OGENT_COMMENT_ID")))
+               (push (ogent-workbench--read-record
+                      source id (ogent-workbench--revision (point)) (gethash id cached))
+                     records))))
+         nil 'file)))
+    (dolist (record records)
+      (let ((old (gethash (plist-get record :id) cached)))
+        (when (and (not (eq old record)) (plist-get old :overlay))
+          (plist-put record :overlay (plist-get old :overlay))
+          (ogent-workbench--decorate record))
+        (remhash (plist-get record :id) cached)))
+    (maphash (lambda (_id old)
+               (when-let ((overlay (plist-get old :overlay)))
+                 (delete-overlay overlay)))
+             cached)
+    (setq-local ogent-workbench--records (nreverse records))))
 
 (defun ogent-workbench--anchor (record)
   "Return the exact source bounds of RECORD, rejecting changed text."
@@ -262,6 +316,8 @@ In a delegated task patch, attach the comment to the current diff hunk."
                                     (list (plist-get record :text) (plist-get record :note)
                                           (plist-get record :draft)))))
               (user-error "Feedback changed during revision; review it and revise again"))
+            (with-current-buffer (ogent-workbench--store)
+              (org-with-wide-buffer (ogent-workbench--check-current record)))
             (push id seen)
             (let* ((bounds (ogent-workbench--anchor record))
                    (edit (make-ogent-edit
@@ -281,7 +337,9 @@ In a delegated task patch, attach the comment to the current diff hunk."
               (request (cl-find-if
                         (lambda (r) (equal id (plist-get (ogent-ui-request-context r)
                                                          :workbench-run)))
-                        ogent-ui--request-history)))
+                        ogent-ui--request-history))
+              ((not (and (eq (ogent-ui-request-status request) 'error)
+                         (plist-get (ogent-ui-request-context request) :fallback-status)))))
     (remhash id ogent-workbench--runs)
     (if (not (eq (ogent-ui-request-status request) 'done))
         (message "ogent: revision stopped; comments remain open")
@@ -294,8 +352,7 @@ In a delegated task patch, attach the comment to the current diff hunk."
                (when-let ((old (plist-get record :proposal)))
                  (setf (ogent-edit-status old) 'superseded)
                  (remhash (ogent-edit-id old) ogent-workbench--edits)
-                 (with-current-buffer (ogent-edit-source-buffer old)
-                   (setq ogent-edit--pending-edits (delq old ogent-edit--pending-edits))))
+                 (ogent-edit--resolve (list old) 'superseded))
                (plist-put record :proposal edit)
                (plist-put record :draft (ogent-edit-new-text edit))
                (plist-put record :status "proposed")
@@ -385,6 +442,12 @@ INSTRUCTION adds a shared direction to the batch."
           (ogent-workbench--revise-buffer instruction)))
     (ogent-workbench--revise-buffer instruction)))
 
+(defun ogent-workbench--abandon (context)
+  "Release the revision in CONTEXT when recovery cannot dispatch."
+  (when-let ((id (plist-get context :workbench-run)))
+    (remhash id ogent-workbench--runs)))
+
+(add-hook 'ogent-ui-fallback-abandoned-hook #'ogent-workbench--abandon)
 (add-hook 'ogent-after-request-hook #'ogent-workbench--finished)
 (add-hook 'ogent-edit-resolved-hook #'ogent-workbench--resolved)
 

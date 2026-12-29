@@ -859,8 +859,7 @@ Returns t on success, nil on failure."
             (delete-region start end)
             (insert new-text)
             (undo-boundary)))
-        (setf (ogent-edit-status edit) 'accepted)
-        (run-hook-with-args 'ogent-edit-resolved-hook edit)
+        (ogent-edit--resolve (list edit) 'accepted)
         t))))
 
 (defun ogent-edit-auto-apply-all (edits)
