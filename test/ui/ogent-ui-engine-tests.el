@@ -237,6 +237,95 @@ Point starts on the first heading, which becomes the request's parent."
      (goto-char (ogent-ui-request-request-heading-pos request))
      (should (equal (org-entry-get (point) "OGENT_RESULT") "finished")))))
 
+(ert-deftest ogent-ui-engine-register-survives-ledger-error ()
+  "Finish registration and install cleanup when the ledger fails."
+  (let (warnings)
+    (cl-letf (((symbol-function 'ogent-ledger-record-request-start)
+               (lambda (_) (signal 'file-error '("Ledger unavailable"))))
+              ((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (ogent-ui-engine-tests--call
+       "* Topic\n"
+       (lambda (request)
+         (should (seq-some (lambda (text) (string-match-p "Ledger unavailable" text))
+                           warnings))
+         (should (eq request (gethash (ogent-ui-request-id request)
+                                      ogent-ui--request-table)))
+         (should (memq #'ogent-ui--on-buffer-kill kill-buffer-hook))
+         (ogent-ui--close-response request)
+         (should-not (ogent-ui-active-requests)))))))
+
+(ert-deftest ogent-ui-engine-close-resists-reentrant-edits ()
+  "Close once when a transcript change synchronously triggers another close."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let* ((reentered nil)
+            (closed 0)
+            (ogent-after-request-hook (list (lambda (_) (cl-incf closed))))
+            (after-change-functions
+             (cons (lambda (&rest _)
+                     (unless reentered
+                       (setq reentered t)
+                       (ogent-ui--close-response request)))
+                   after-change-functions)))
+       (ogent-ui--close-response request)
+       (should reentered)
+       (should (= closed 1))
+       (should (equal ogent-ui--request-history (list request)))
+       (should-not (ogent-ui-active-requests))))))
+
+(ert-deftest ogent-ui-engine-close-survives-fold-error ()
+  "Finish the request once even when folding the prompt fails."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let* ((closed 0)
+            (warnings nil)
+            (ogent-ui-request-timeout 60)
+            (ogent-after-request-hook (list (lambda (_) (cl-incf closed)))))
+       (ogent-ui--start-watchdog request)
+       (should (ogent-ui-request-watchdog request))
+       (cl-letf (((symbol-function 'ogent-ui--fold-prompt-block)
+                  (lambda (_) (error "Cannot fold prompt")))
+                 ((symbol-function 'display-warning)
+                  (lambda (_type message &rest _) (push message warnings))))
+         (ogent-ui--close-response request)
+         (should (zerop (hash-table-count ogent-ui--request-table)))
+         (should-not (ogent-ui-request-watchdog request))
+         (should (= closed 1))
+         (puthash (ogent-ui-request-id request) request ogent-ui--request-table)
+         (ogent-ui--close-response request))
+       (should (zerop (hash-table-count ogent-ui--request-table)))
+       (should (equal warnings '("Response close rendering failed: Cannot fold prompt")))
+       (should (equal ogent-ui--request-history (list request)))
+       (should (= closed 1))))))
+
+(ert-deftest ogent-ui-engine-observer-errors-preserve-fanout ()
+  "Finish fan-out and notify later observers after individual errors."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let* ((ogent-ui--fanout-groups (make-hash-table :test #'equal))
+            (events nil)
+            (warnings nil)
+            (fail (lambda (_) (error "Observer failed")))
+            (ogent-after-request-hook
+             (list fail (lambda (_) (push 'request events))))
+            (ogent-fanout-group-done-hook
+             (list (lambda (group _results) (push group events))))
+            (ogent-after-completion-hook
+             (list fail (lambda (info) (push (plist-get info :status) events)))))
+       (ogent-ui-fanout-begin-group "group" '("m"))
+       (setf (ogent-ui-request-context request) '(:fanout-group "group"))
+       (ogent-ui--fanout-attach request)
+       (cl-letf (((symbol-function 'display-warning)
+                  (lambda (_type message &rest _) (push message warnings))))
+         (ogent-ui--close-response request))
+       (should (equal (reverse events) '(request "group" done)))
+       (should (= (length warnings) 2))
+       (should-not (gethash "group" ogent-ui--fanout-groups))))))
+
 (ert-deftest ogent-ui-engine-close-survives-ledger-error ()
   "Finish bookkeeping and run hooks once even when the ledger fails."
   (ogent-ui-engine-tests--call
@@ -315,6 +404,84 @@ Point starts on the first heading, which becomes the request's parent."
        (ogent-ui--close-response request "HTTP 500" status)
        (should-not (ogent-ui--conversation-history
                     (current-buffer) (point-max) "m"))))))
+
+(ert-deftest ogent-ui-engine-history-skips-archived-and-unfinished-answers ()
+  "Replay only successful answers outside archived subtrees."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Old :ARCHIVE:\n** Request: old\n*** Response (m)\nhidden\n"
+            "* Topic\n** Request: discarded\n*** Response (m) :ARCHIVE:\nold\n")
+    (dolist (status '("error" "failed" "aborted" "truncated" "typing" "paused"))
+      (insert "** Request: interrupted\n#+begin_src text :model m :status "
+              status "\nquestion\n#+end_src\n*** Response (m)\npartial\n"))
+    (insert "** Request: mixed\n"
+            "#+begin_src text :model m :status error :members m=failed,b=done,c=done\n"
+            "question\n#+end_src\n*** Response (m)\npartial\n"
+            "*** Response (b) :ARCHIVE:\nrejected\n*** Response (c)\nkept\n")
+    (should (equal (ogent-ui--conversation-history (current-buffer) (point-max) "m")
+                   '("mixed" "kept")))))
+
+(ert-deftest ogent-ui-engine-manual-retry-consumes-backoff ()
+  "Cancel scheduled recovery before sending a manual retry."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((ogent-provider-max-retries 1)
+           (ogent-provider-retry-base-delay 60)
+           (sends 0))
+       (ogent-ui--close-response request "HTTP 503" 'error)
+       (let ((timer (cdr (assq request ogent-ui--pending-retries))))
+         (unwind-protect
+             (progn
+               (should (memq timer timer-list))
+               (cl-letf (((symbol-function 'ogent-ui--send-request)
+                          (lambda (next)
+                            (should-not (memq timer timer-list))
+                            (cl-incf sends)
+                            (ogent-ui--close-response next))))
+                 (with-temp-buffer
+                   (ogent-retry-request (ogent-ui-request-id request))))
+               (should (= sends 1))
+               (should-not (assq request ogent-ui--pending-retries)))
+           (when (timerp timer) (cancel-timer timer))))))))
+
+(ert-deftest ogent-ui-engine-fallback-uses-target-stream-option ()
+  "Derive streaming from the new model without mutating the snapshot."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((args (list :system "Frozen" :stream t))
+           (wire '("first" "answer" "question"))
+           (ogent-model-registry '((:id "target" :backend b :stream? nil)))
+           sent)
+       (setf (ogent-ui-request-send-args request) args
+             (ogent-ui-request-wire-prompt request) wire
+             (ogent-ui-request-context request) '(:scope "original"))
+       (ogent-ui--close-response request)
+       (cl-letf (((symbol-function 'ogent-ui--send-request)
+                  (lambda (next) (setq sent next))))
+         (funcall (ogent-ui--fallback-dispatch request) "target" nil))
+       (should (equal (ogent-ui-request-send-args sent) '(:system "Frozen" :stream nil)))
+       (should (plist-get args :stream))
+       (should (equal (ogent-ui-request-wire-prompt sent) wire))
+       (should (equal (plist-get (ogent-ui-request-context sent) :scope) "original"))
+       (ogent-ui--close-response sent)))))
+
+(ert-deftest ogent-ui-engine-fallback-preserves-nil-send-args ()
+  "Keep absent send arguments nil when switching models."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((ogent-model-registry '((:id "target" :backend b :stream? t)))
+           sent)
+       (setf (ogent-ui-request-send-args request) nil)
+       (ogent-ui--close-response request)
+       (cl-letf (((symbol-function 'ogent-ui--send-request)
+                  (lambda (next) (setq sent next))))
+         (funcall (ogent-ui--fallback-dispatch request) "target" nil))
+       (should sent)
+       (should-not (ogent-ui-request-send-args sent))
+       (ogent-ui--close-response sent)))))
 
 (ert-deftest ogent-ui-engine-pause-keeps-only-the-response-text ()
   "Quote the partial answer without its heading when resuming."

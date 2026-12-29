@@ -313,13 +313,26 @@ This wrapper preserves the current buffer and window configuration."
                                                 :foreground original-fg)
                             (force-mode-line-update t))))))
 
+(defun ogent--run-request-observers (hook payload)
+  "Call each observer on HOOK with PAYLOAD, warning on individual errors."
+  (run-hook-wrapped
+   hook
+   (lambda (observer)
+     (condition-case err
+         (save-current-buffer (funcall observer payload))
+       (error
+        (display-warning 'ogent
+                         (format "%s observer failed: %s"
+                                 hook (error-message-string err)))))
+     nil)))
+
 (defun ogent-notify-completion (request)
   "Trigger completion notification based on `ogent-notify-on-completion'.
 REQUEST is a plist containing :model, :status, :start-time, :end-time.
 Runs `ogent-after-completion-hook' with REQUEST as argument."
   (when request
     ;; Run hook first
-    (run-hook-with-args 'ogent-after-completion-hook request)
+    (ogent--run-request-observers 'ogent-after-completion-hook request)
     
     ;; Trigger notification based on setting
     (pcase ogent-notify-on-completion
