@@ -153,8 +153,8 @@ at the end of it.  RAW is the model text since then."
            (resumed nil)
            (ogent-after-request-hook
             (list (lambda (context) (push (plist-get context :n) finished)))))
-      (cl-letf (((symbol-function 'ogent-request)
-                 (lambda (prompt &rest _) (push prompt resumed))))
+      (cl-letf (((symbol-function 'ogent-ui--send-snapshot)
+                 (lambda (_request prompt &rest _) (push prompt resumed))))
         (cl-labels
             ((model (index) (nth index (reverse models)))
              (send (index payload &optional info)

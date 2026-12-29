@@ -26,8 +26,6 @@
 (defvar ogent-tool-execution-start-function)
 
 ;; Request build & send lives downstream; resume/retry dispatch back into it.
-(declare-function ogent-request "ogent-ui-send"
-                  (&optional prompt models preset templates))
 (declare-function ogent-ui--send-request "ogent-ui-send")
 
 ;; Zen presentation hooks (decoupled: declare + fboundp, never required).
@@ -1016,6 +1014,17 @@ CONTEXT's :attempt and :tried counters into the new request via
             (run-hook-with-args 'ogent-ui-fallback-abandoned-hook
                                 (ogent-ui-request-context request))))))))
 
+(defun ogent-ui--send-snapshot (request prompt context model wire)
+  "Send PROMPT and CONTEXT to MODEL with REQUEST's options and WIRE payload."
+  (let ((next (funcall ogent-response-function prompt context model)))
+    (setf (ogent-ui-request-source-buffer next) (ogent-ui-request-source-buffer request)
+          (ogent-ui-request-tool-settings next) (ogent-ui-request-tool-settings request)
+          (ogent-ui-request-preset next) (ogent-ui-request-preset request)
+          (ogent-ui-request-wire-prompt next) (copy-tree wire)
+          (ogent-ui-request-send-args next) (copy-tree (ogent-ui-request-send-args request)))
+    (ogent-ui--send-request next)
+    next))
+
 (defun ogent-ui--make-redispatch (request manual)
   "Return a function to retry REQUEST and return the new request.
 Allow replay of tool effects only for a MANUAL retry."
@@ -1045,21 +1054,10 @@ Allow replay of tool effects only for a MANUAL retry."
                      (model (if (equal model-id (plist-get original :id))
                                 original
                               (ogent-models-ensure model-id)))
-                     (next (funcall ogent-response-function prompt
-                                    (plist-put (copy-tree (ogent-ui-request-context request))
-                                               :fallback-status nil)
-                                    model)))
-                (setf (ogent-ui-request-source-buffer next)
-                      (ogent-ui-request-source-buffer request)
-                      (ogent-ui-request-tool-settings next)
-                      (ogent-ui-request-tool-settings request)
-                      (ogent-ui-request-preset next) (ogent-ui-request-preset request)
-                      (ogent-ui-request-wire-prompt next)
-                      (copy-tree (ogent-ui-request-wire-prompt request))
-                      (ogent-ui-request-send-args next)
-                      (copy-tree (ogent-ui-request-send-args request)))
-                (ogent-ui--send-request next)
-                next))))))))
+                     (snapshot (copy-tree (ogent-ui-request-context request))))
+                (ogent-ui--send-snapshot
+                 request prompt (plist-put snapshot :fallback-status nil) model
+                 (ogent-ui-request-wire-prompt request))))))))))
 
 (defun ogent-ui--set-fallback-status (request status-text)
   "Show STATUS-TEXT as the header status of REQUEST's block.
@@ -1605,17 +1603,16 @@ Stops the HTTP stream but keeps the request in a resumable state."
            (set-marker marker (point))))))))
 
 (defun ogent-ui--resume-request (request)
-  "Resume a paused REQUEST by continuing from where it left off.
-Creates a new request with the partial response as context."
+  "Resume paused REQUEST with its original task and partial answer."
   (when (eq (ogent-ui-request-status request) 'paused)
     (let* ((partial (ogent-ui-request-paused-response request))
-           (model (ogent-ui-request-model request))
-           (preset (ogent-ui-request-preset request))
            (buffer (ogent-ui-request-buffer request))
-           ;; Create continuation prompt
-           (continuation-prompt
-            (format "Continue from where you left off. Your previous partial response was:\n\n%s\n\n---\nPlease continue naturally from this point, completing your response to the original request."
-                    (or partial "[No partial response captured]"))))
+           (wire (ogent-ui-request-wire-prompt request))
+           (context (copy-tree (ogent-ui-request-context request)))
+           (instruction "Continue from where you left off without repeating the answer.")
+           (prompt (concat (ogent-ui-request-prompt request)
+                           "\n\nPartial answer:\n" (or partial "[No partial response captured]")
+                           "\n\n" instruction)))
       ;; Mark old request as resumed (close it)
       (ogent-ui--update-status request 'done)
       (setf (ogent-ui-request-closed request) t)
@@ -1630,12 +1627,20 @@ Creates a new request with the partial response as context."
                                        (ogent-ui-request-response-pos request) t)
                (delete-region (line-beginning-position)
                               (min (1+ (line-end-position)) (point-max))))))))
-      ;; Create new request to continue
       (with-current-buffer buffer
-        (goto-char (point-max))
-        (ogent-request continuation-prompt
-                       (list (plist-get model :id))
-                       preset)))))
+        (org-with-wide-buffer
+         (let ((heading (ogent-ui-request-request-heading-pos request)))
+           (goto-char (if (and (markerp heading) (eq (marker-buffer heading) buffer))
+                          heading
+                        (point-max))))
+         ;; Retain the exact history and rendered scope, including frozen pins.
+         (when (plist-get context :fallback-status)
+           (setf (plist-get context :fallback-status) nil))
+         (ogent-ui--send-snapshot
+          request prompt context (ogent-ui-request-model request)
+          (if (and wire partial (not (string-empty-p partial)))
+              (append (ensure-list wire) (list partial instruction))
+            wire)))))))
 
 (defun ogent-abort-request (&optional request-id)
   "Abort the request with REQUEST-ID, or prompt for one if interactive.
