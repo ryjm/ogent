@@ -34,20 +34,12 @@
 (require 'ogent-file)
 
 ;; Forward declarations for gptel
-(declare-function gptel-backend-header "ext:gptel-request" t t)
-(declare-function gptel-curl--get-args "ext:gptel-curl")
-(declare-function gptel--request-data "ext:gptel-request")
 (declare-function gptel-backend-name "ext:gptel-request" t t)
 (declare-function gptel-anthropic-p "ext:gptel-anthropic" t t)
 (declare-function gptel--get-api-key "ext:gptel-request")
 (defvar gptel-backend)
 (defvar gptel--known-backends)
 (defvar gptel--system-message)
-
-;; We need to declare the setf expander for gptel-backend-header
-;; This is defined by cl-defstruct in gptel-openai.el
-(eval-when-compile
-  (require 'cl-lib))
 
 ;;; OAuth Constants
 
@@ -159,7 +151,7 @@ Checks multiple possible locations for Doom/Spacemacs compatibility."
     bytes))
 
 (defun ogent-anthropic-oauth--base64url-encode (string)
-  "Base64url encode STRING per RFC 4648.
+  "Encode STRING as base64url per RFC 4648.
 URL-safe characters, no padding."
   (let ((b64 (base64-encode-string string t)))
     (setq b64 (replace-regexp-in-string "+" "-" b64))
@@ -227,7 +219,7 @@ Return plist (:verifier VERIFIER :challenge CHALLENGE)."
 ;;; HTTP Helpers
 
 (defun ogent-anthropic-oauth--url-retrieve-sync (url method headers data)
-  "Synchronous HTTP request to URL with METHOD, HEADERS, and DATA.
+  "Send a synchronous HTTP request to URL with METHOD, HEADERS, and DATA.
 Return parsed JSON response as plist."
   (let* ((url-request-method method)
          (url-request-extra-headers
@@ -391,7 +383,7 @@ only the rejected grant.  Never hold the file lock during HTTP."
 Retry once if a rejected grant was concurrently replaced and the
 replacement has also expired.  Keep unsaved rotations in memory."
   (ogent-anthropic-oauth--ensure-tokens-loaded)
-  (when-let ((pending ogent-anthropic-oauth--pending-save))
+  (when-let* ((pending ogent-anthropic-oauth--pending-save))
     (ogent-anthropic-oauth--sync-refresh (cdr pending) (car pending)))
   (let ((attempts 2))
     (while (and (> attempts 0)
@@ -437,16 +429,13 @@ replacement has also expired.  Keep unsaved rotations in memory."
   "Return OAuth headers for Anthropic API requests, or nil.
 For max mode: Bearer token with beta headers.
 For console mode: Standard x-api-key header."
-  (when-let ((api-key (ogent-anthropic-oauth--ensure-valid-token)))
-    (let ((auth-type (plist-get ogent-anthropic-oauth--tokens :type)))
-      (if (eq auth-type 'auth/oauth)
-          ;; Max mode: Bearer token with required beta headers
-          `(("Authorization" . ,(concat "Bearer " api-key))
-            ("anthropic-version" . "2023-06-01")
-            ("anthropic-beta" . ,ogent-anthropic-oauth--beta-features))
-        ;; Console mode: standard API key
-        `(("x-api-key" . ,api-key)
-          ("anthropic-version" . "2023-06-01"))))))
+  (when-let* ((api-key (ogent-anthropic-oauth--ensure-valid-token)))
+    (if (eq (plist-get ogent-anthropic-oauth--tokens :type) 'auth/oauth)
+        `(("Authorization" . ,(concat "Bearer " api-key))
+          ("anthropic-version" . "2023-06-01")
+          ("anthropic-beta" . ,ogent-anthropic-oauth--beta-features))
+      `(("x-api-key" . ,api-key)
+        ("anthropic-version" . "2023-06-01")))))
 
 (defun ogent-anthropic-oauth-using-bearer-p ()
   "Return non-nil if using OAuth bearer tokens (max mode)."
@@ -457,7 +446,7 @@ For console mode: Standard x-api-key header."
 
 ;;;###autoload
 (defun ogent-anthropic-login (&optional mode)
-  "Login to Anthropic via OAuth.
+  "Log in to Anthropic via OAuth.
 
 Prompts for login MODE if not provided:
 - `max': Use refresh tokens with auto-refresh (Claude Pro/Max subscription)
@@ -539,8 +528,8 @@ Opens browser for authorization, then prompts for the authorization code."
 (defun ogent-anthropic-status ()
   "Display current Anthropic OAuth authentication status."
   (interactive)
-  (if-let ((tokens (or ogent-anthropic-oauth--tokens
-                       (ogent-anthropic-oauth--restore-tokens))))
+  (if-let* ((tokens (or ogent-anthropic-oauth--tokens
+                        (ogent-anthropic-oauth--restore-tokens))))
       (let* ((mode (plist-get tokens :mode))
              (auth-type (plist-get tokens :type))
              (expires-at (plist-get tokens :expires-at))
@@ -562,7 +551,7 @@ Opens browser for authorization, then prompts for the authorization code."
 
 ;;;###autoload
 (defun ogent-claude-code-login (&optional mode)
-  "Login through the Claude Code-compatible OAuth flow.
+  "Log in through the Claude Code-compatible OAuth flow.
 MODE defaults to `max' for Claude Pro/Max subscriptions."
   (interactive
    (list (intern (completing-read
@@ -611,7 +600,7 @@ MODE defaults to `max' for Claude Pro/Max subscriptions."
   (when ogent-anthropic-oauth-debug
     (message "OAuth debug: backend=%S anthropic-p=%S tokens=%S token-file=%S"
              (and (boundp 'gptel-backend) gptel-backend
-                  (when gptel-backend (type-of gptel-backend)))
+                  (type-of gptel-backend))
              (and (fboundp 'gptel-anthropic-p)
                   (boundp 'gptel-backend)
                   gptel-backend
@@ -639,8 +628,8 @@ MODE defaults to `max' for Claude Pro/Max subscriptions."
     result))
 
 (defun ogent-anthropic-oauth--backend-header (&rest _info)
-  "Dynamic `header' function for an OAuth Anthropic backend.
-Return Bearer OAuth headers when OAuth is active, otherwise the standard
+  "Return headers for an OAuth Anthropic backend.
+Use Bearer OAuth headers when OAuth is active, otherwise the standard
 x-api-key headers (matching gptel's default).  gptel now calls the
 backend `header' with an INFO argument, so we accept and ignore any args.
 
@@ -677,7 +666,7 @@ non-OAuth request through the same backend still gets x-api-key headers."
         (aset backend slot #'ogent-anthropic-oauth--backend-header)))))
 
 (defun ogent-anthropic-oauth--request-data-advice (orig-fn backend prompts &rest args)
-  "Advice to prepend Claude Code system message for OAuth requests.
+  "Prepend the Claude Code system message for OAuth requests.
 ORIG-FN is the original `gptel--request-data' method.
 BACKEND and PROMPTS are passed through; ARGS forwards any additional
 arguments gptel passes (its `gptel--request-data' arity has grown across
@@ -707,11 +696,11 @@ versions, so we must not pin the count or the call fails with
             (cl-struct-slot-offset 'gptel-backend 'header))))
 
 (defun ogent-anthropic-oauth--curl-args-advice (orig-fn data token &rest args)
-  "Advice to inject OAuth headers into curl args.
+  "Inject OAuth headers into curl arguments.
 ORIG-FN is `gptel-curl--get-args', DATA and TOKEN are passed through;
 ARGS forwards any additional arguments gptel passes (its arity has grown
 across versions, so we must not pin the count)."
-  (if-let ((oauth-headers (ogent-anthropic-oauth--get-oauth-headers-for-gptel)))
+  (if-let* ((oauth-headers (ogent-anthropic-oauth--get-oauth-headers-for-gptel)))
       ;; Temporarily override the backend's header slot
       (let* ((backend gptel-backend)
              (slot-idx (ogent-anthropic-oauth--get-header-slot-index))

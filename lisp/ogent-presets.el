@@ -113,9 +113,9 @@ searches for .ogent.el or common project markers."
                         (bound-and-true-p projectile-mode))
                (ignore-errors (projectile-project-root)))
              ;; Try project.el (built-in since Emacs 28)
-             (when (fboundp 'project-current)
-               (when-let ((proj (project-current nil directory)))
-                 (project-root proj)))
+             (when-let* (((fboundp 'project-current))
+                         (proj (project-current nil directory)))
+               (project-root proj))
              ;; Look for .ogent.el
              (locate-dominating-file directory ogent-presets-file-name)
              ;; Look for common project markers
@@ -126,8 +126,7 @@ searches for .ogent.el or common project markers."
              (locate-dominating-file directory "Makefile")
              ;; Last resort
              directory)))
-       (puthash directory root ogent-presets--project-cache)
-       root))))
+       (puthash directory root ogent-presets--project-cache)))))
 
 (defun ogent-presets-clear-cache ()
   "Clear the project root cache."
@@ -224,25 +223,22 @@ Keep unfamiliar project variables as data for the configuration editor."
   "Load project presets for the current buffer.
 If FORCE is non-nil, reload even if already loaded for this project."
   (interactive "P")
-  (let* ((root (ogent-presets-project-root))
-         (preset-file (when root
-                        (expand-file-name ogent-presets-file-name root))))
-    (when (and preset-file (file-readable-p preset-file))
-      (let ((already-loaded (gethash root ogent-presets--loaded-projects)))
-        (when (or force (not already-loaded))
-          (let ((settings (ogent-presets--safe-read preset-file)))
-            (when settings
-              (ogent-presets--apply-settings settings)
-              (ogent-presets--register-prompts)
-              (ogent-presets--auto-pin-files)
-              (puthash root (current-time) ogent-presets--loaded-projects)
-              (when (called-interactively-p 'interactive)
-                (message "Loaded ogent presets from %s" preset-file)))))))))
+  (when-let* ((root (ogent-presets-project-root))
+              (preset-file (expand-file-name ogent-presets-file-name root))
+              ((file-readable-p preset-file))
+              ((or force (not (gethash root ogent-presets--loaded-projects))))
+              (settings (ogent-presets--safe-read preset-file)))
+    (ogent-presets--apply-settings settings)
+    (ogent-presets--register-prompts)
+    (ogent-presets--auto-pin-files)
+    (puthash root (current-time) ogent-presets--loaded-projects)
+    (when (called-interactively-p 'interactive)
+      (message "Loaded ogent presets from %s" preset-file))))
 
 ;;; Buffer Switch Hook
 
 (defun ogent-presets--on-buffer-switch ()
-  "Hook function to load project presets on buffer switch."
+  "Load project presets on buffer switch."
   (when (and ogent-presets-auto-load
              (buffer-file-name))
     (ogent-presets-load)))
@@ -286,8 +282,8 @@ Preserve unknown project variables and refuse unsupported file formats."
                      (ogent-presets--read-settings preset-file))))
 
     ;; Model selection
-    (when-let ((model-ids (when (fboundp 'ogent-models-ids)
-                            (ogent-models-ids))))
+    (when-let* ((model-ids (and (fboundp 'ogent-models-ids)
+                                (ogent-models-ids))))
       (let* ((current (or (cdr (assq 'ogent-project-model settings)) ""))
              (choice (completing-read
                       (format "Model (current: %s): " (if (string-empty-p current) "default" current))
@@ -297,8 +293,8 @@ Preserve unknown project variables and refuse unsupported file formats."
           (setf (alist-get 'ogent-project-model settings) choice))))
 
     ;; Preset selection
-    (when-let ((preset-names (when (fboundp 'ogent-presets-available)
-                               (ogent-presets-available))))
+    (when-let* ((preset-names (and (fboundp 'ogent-presets-available)
+                                   (ogent-presets-available))))
       (let* ((current (or (cdr (assq 'ogent-project-preset settings)) ""))
              (current-str (if (symbolp current) (symbol-name current) current))
              (choice (completing-read
@@ -310,7 +306,7 @@ Preserve unknown project variables and refuse unsupported file formats."
 
     ;; Context files
     (let* ((current (cdr (assq 'ogent-project-context-files settings)))
-           (current-str (mapconcat #'identity (or current '()) ", "))
+           (current-str (mapconcat #'identity current ", "))
            (input (read-string
                    (format "Context files (comma-sep, current: %s): "
                            (if (string-empty-p current-str) "none" current-str))
@@ -322,7 +318,7 @@ Preserve unknown project variables and refuse unsupported file formats."
 
     ;; Codemap roots
     (let* ((current (cdr (assq 'ogent-project-codemap-roots settings)))
-           (current-str (mapconcat #'identity (or current '()) ", "))
+           (current-str (mapconcat #'identity current ", "))
            (input (read-string
                    (format "Codemap dirs (comma-sep, current: %s): "
                            (if (string-empty-p current-str) "default" current-str))

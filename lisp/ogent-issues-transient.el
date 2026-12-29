@@ -16,14 +16,12 @@
 (declare-function ogent-issues-refresh "ogent-issues")
 (declare-function ogent-issues-refresh-force "ogent-issues")
 (declare-function ogent-issues--current-issue "ogent-issues")
-(declare-function ogent-issues--current-issue-id "ogent-issues")
 (declare-function ogent-issues-next-issue "ogent-issues")
 (declare-function ogent-issues-prev-issue "ogent-issues")
 (declare-function ogent-issues-next-ready "ogent-issues")
 (declare-function ogent-issues--issue-ready-p "ogent-issues")
 (declare-function ogent-issues-visit "ogent-issues")
 (declare-function ogent-issues-toggle-section "ogent-issues")
-(declare-function ogent-issues-create "ogent-issues")
 (declare-function ogent-issues-close "ogent-issues")
 (declare-function ogent-issues-reopen "ogent-issues")
 (declare-function ogent-issues-start "ogent-issues")
@@ -55,7 +53,7 @@ Returns a plist with :file, :line, :function, and :formatted keys."
          (line (line-number-at-pos))
          (func (ignore-errors (which-function)))
          (project-root (ignore-errors
-                         (when-let ((proj (project-current)))
+                         (when-let* ((proj (project-current)))
                            (project-root proj))))
          (relative-file (when (and file project-root)
                           (file-relative-name file project-root)))
@@ -86,17 +84,16 @@ Returns a plist with :file, :line, :function, and :formatted keys."
 
 (defun ogent-issues-transient--refresh-stats ()
   "Refresh cached stats for transient display."
-  (when-let ((issues ogent-issues--issues))
+  (when-let* ((issues ogent-issues--issues))
     (let ((open 0) (in-progress 0) (blocked 0) (closed 0) (ready 0))
       (dolist (issue issues)
-        (let ((status (plist-get issue :status)))
-          (pcase status
-            ("open" (cl-incf open)
-             (when (ogent-issues--issue-ready-p issue)
-               (cl-incf ready)))
-            ("in_progress" (cl-incf in-progress))
-            ("blocked" (cl-incf blocked))
-            ("closed" (cl-incf closed)))))
+        (pcase (plist-get issue :status)
+          ("open" (cl-incf open)
+           (when (ogent-issues--issue-ready-p issue)
+             (cl-incf ready)))
+          ("in_progress" (cl-incf in-progress))
+          ("blocked" (cl-incf blocked))
+          ("closed" (cl-incf closed))))
       (setq ogent-issues-transient--cached-stats
             (list :open open :in-progress in-progress :blocked blocked
                   :closed closed :ready ready :total (length issues))))))
@@ -107,9 +104,9 @@ Returns a plist with :file, :line, :function, and :formatted keys."
   (let* ((project (or (ignore-errors (ogent-issues-br-project-name)) "unknown"))
          (stats ogent-issues-transient--cached-stats)
          (issue (ignore-errors (ogent-issues--current-issue)))
-         (id (when issue (plist-get issue :id)))
-         (title (when issue (plist-get issue :title)))
-         (status (when issue (plist-get issue :status)))
+         (id (plist-get issue :id))
+         (title (plist-get issue :title))
+         (status (plist-get issue :status))
          (view (symbol-name (or ogent-issues--current-view 'list))))
     (concat
      (propertize "Issues" 'face 'transient-heading)
@@ -219,8 +216,7 @@ Automatically captures context (file, line) if invoked from a file buffer."
                               (ogent-issues-refresh))
                             :type type
                             :priority priority
-                            :description (when context
-                                           (ogent-issues--format-context-for-description context)))))
+                            :description (ogent-issues--format-context-for-description context))))
 
 (defun ogent-issues-create-full ()
   "Create issue with full description in a buffer.
@@ -292,38 +288,30 @@ Captures context (file, line, function) from the current buffer."
 (defun ogent-issues-create-submit ()
   "Submit the issue from the create buffer."
   (interactive)
-  (let ((content (buffer-string)))
-    ;; Parse the buffer content
-    (let ((title nil)
-          (type "task")
-          (priority 2)
-          (description nil))
-      ;; Extract title
-      (when (string-match "^Title: \\(.+\\)$" content)
-        (setq title (string-trim (match-string 1 content))))
-      ;; Extract type
-      (when (string-match "^Type: \\(.+\\)$" content)
-        (setq type (string-trim (match-string 1 content))))
-      ;; Extract priority
-      (when (string-match "^Priority: \\([0-3]\\)" content)
-        (setq priority (string-to-number (match-string 1 content))))
-      ;; Extract description (everything after ## Description)
-      (when (string-match "## Description\n\n\\(\\(?:.\\|\n\\)*?\\)\n\n<!--" content)
-        (setq description (string-trim (match-string 1 content))))
-      ;; Validate
-      (unless (and title (not (string-empty-p title)))
-        (user-error "Title is required"))
-      ;; Create the issue
-      (ogent-issues-br-create title
-                              (lambda (result)
-                                (message "Created: %s" (plist-get result :id))
-                                (kill-buffer)
-                                (when-let ((buf (get-buffer "*ogent-issues*")))
-                                  (with-current-buffer buf
-                                    (ogent-issues-refresh))))
-                              :type type
-                              :priority priority
-                              :description description))))
+  (let ((content (buffer-string))
+        title description
+        (type "task")
+        (priority 2))
+    (when (string-match "^Title: \\(.+\\)$" content)
+      (setq title (string-trim (match-string 1 content))))
+    (when (string-match "^Type: \\(.+\\)$" content)
+      (setq type (string-trim (match-string 1 content))))
+    (when (string-match "^Priority: \\([0-3]\\)" content)
+      (setq priority (string-to-number (match-string 1 content))))
+    (when (string-match "## Description\n\n\\(\\(?:.\\|\n\\)*?\\)\n\n<!--" content)
+      (setq description (string-trim (match-string 1 content))))
+    (unless (and title (not (string-empty-p title)))
+      (user-error "Title is required"))
+    (ogent-issues-br-create title
+                            (lambda (result)
+                              (message "Created: %s" (plist-get result :id))
+                              (kill-buffer)
+                              (when-let* ((buf (get-buffer "*ogent-issues*")))
+                                (with-current-buffer buf
+                                  (ogent-issues-refresh))))
+                            :type type
+                            :priority priority
+                            :description description)))
 
 (defun ogent-issues-create-cancel ()
   "Cancel issue creation."

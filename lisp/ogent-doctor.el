@@ -21,7 +21,6 @@
 (require 'ogent-models)
 (require 'ogent-tool-contract)
 
-(declare-function gptel-request "ext:gptel-request")
 (declare-function ogent-codex-oauth--auth-file "ogent-codex-oauth")
 (declare-function ogent-codex-oauth-mode "ogent-codex-oauth")
 (declare-function ogent-codex-oauth-get-api-key "ogent-codex-oauth")
@@ -259,13 +258,10 @@ Return (STATUS . DETAIL)."
 (defun ogent-doctor--check-default-model ()
   "Check `ogent-default-model' resolves to a registered model.
 Return (STATUS . DETAIL)."
-  (if (and (boundp 'ogent-default-model)
-           ogent-default-model
-           (ogent-models-get ogent-default-model))
-      (cons 'ok (format "Default model: %s" ogent-default-model))
-    (cons 'error (format "Default model is not registered: %S"
-                         (and (boundp 'ogent-default-model)
-                              ogent-default-model)))))
+  (let ((model (bound-and-true-p ogent-default-model)))
+    (if (and model (ogent-models-get model))
+        (cons 'ok (format "Default model: %s" model))
+      (cons 'error (format "Default model is not registered: %S" model)))))
 
 (defun ogent-doctor--check-backend ()
   "Check the default model resolves to a gptel backend candidate.
@@ -286,14 +282,14 @@ Return (STATUS . DETAIL)."
 
 (defun ogent-doctor--check-gptel-tools ()
   "Report whether gptel tool execution is enabled.  Return (STATUS . DETAIL)."
-  (if (and (boundp 'gptel-use-tools) gptel-use-tools)
+  (if (bound-and-true-p gptel-use-tools)
       (cons 'ok "`gptel-use-tools' is enabled")
     (cons 'info "`gptel-use-tools' is not enabled")))
 
 (defun ogent-doctor--check-br ()
   "Check whether br is available for issue integration.
 Return (STATUS . DETAIL)."
-  (if-let ((path (executable-find "br")))
+  (if-let* ((path (executable-find "br")))
       (cons 'ok (format "br found at %s" path))
     (cons 'warn "br executable not found in PATH")))
 
@@ -356,7 +352,7 @@ already expired.  Return (STATUS . DETAIL)."
 
 (defun ogent-doctor--backend-key-present-p (backend)
   "Return non-nil when BACKEND's key resolves to a non-empty secret."
-  (when-let ((key (ignore-errors (gptel-backend-key backend))))
+  (when-let* ((key (ignore-errors (gptel-backend-key backend))))
     (let ((resolved (cond
                      ((functionp key) (ignore-errors (funcall key)))
                      ((and (symbolp key) (boundp key)) (symbol-value key))
@@ -386,7 +382,7 @@ Return (STATUS . DETAIL)."
 (defun ogent-doctor--check-curl ()
   "Check curl is on PATH for the streaming MCP HTTP transport.
 Return (STATUS . DETAIL)."
-  (if-let ((path (executable-find "curl")))
+  (if-let* ((path (executable-find "curl")))
       (cons 'ok (format "curl found at %s" path))
     (cons 'warn "curl not found in PATH; MCP HTTP falls back to non-streaming (buffered url.el POSTs)")))
 
@@ -519,7 +515,7 @@ incompatible expansions.  Return (STATUS . DETAIL)."
 
 (defun ogent-doctor--mcp-server-ready-p (name)
   "Return non-nil when the MCP connection named NAME is ready."
-  (when-let ((conn (gethash name ogent-mcp--connections)))
+  (when-let* ((conn (gethash name ogent-mcp--connections)))
     (eq (ogent-mcp-connection-status conn) 'ready)))
 
 (defun ogent-doctor--mcp-probe-server (name)

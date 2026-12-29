@@ -16,9 +16,6 @@
   "Org-first AI prompting inside Emacs."
   :group 'applications)
 
-;; Forward declaration for companion linking
-(declare-function ogent-companion-source-buffer "ogent-companion")
-
 ;; Forward declarations for codemap handle resolution
 (declare-function ogent-codemap-handle-p "ogent-codemap")
 (declare-function ogent-codemap-resolve-handle "ogent-codemap")
@@ -333,18 +330,15 @@ the full size when CONTENT is only its beginning."
 
 (defun ogent-pinned-context-string ()
   "Format all pinned items as a string for inclusion in prompt context."
-  (let ((valid-items (ogent-pinned-items-valid)))
-    (when valid-items
-      (mapconcat
-       (lambda (item)
-         (let ((content (ogent-pinned-item-content item))
-               (label (ogent-pinned-item-label item))
-               (type (ogent-pinned-item-type item)))
-           (format "--- Pinned %s: %s ---\n%s"
-                   type label
-                   (or content "(content unavailable)"))))
-       valid-items
-       "\n\n"))))
+  (when-let* ((valid-items (ogent-pinned-items-valid)))
+    (mapconcat
+     (lambda (item)
+       (let ((content (ogent-pinned-item-content item))
+             (label (ogent-pinned-item-label item))
+             (type (ogent-pinned-item-type item)))
+         (format "--- Pinned %s: %s ---\n%s"
+                 type label (or content "(content unavailable)"))))
+     valid-items "\n\n")))
 
 (defun ogent-context--ensure-org ()
   "Ensure the current buffer is an Org buffer."
@@ -578,7 +572,7 @@ If REGION-START and REGION-END are provided, include the selected region."
                 (format "; sha256:%s" (substring hash 0 12))
               "")
             (plist-get entry :reason)
-            (if-let ((source (plist-get entry :source)))
+            (if-let* ((source (plist-get entry :source)))
                 (format "; source: %s" source)
               ""))))
 
@@ -1129,7 +1123,7 @@ Returns an `ogent-context-node' if found, nil otherwise."
         (with-current-buffer buffer
           (save-excursion
             (goto-char point)
-            (when-let ((element (org-element-at-point)))
+            (when-let* ((element (org-element-at-point)))
               (ogent-context--node-from-element element buffer))))))))
 
 ;;; Completion-at-point for handles
@@ -1149,7 +1143,7 @@ A plist with :tick and :handles keys.")
 (defun ogent-context--extract-annotation (node)
   "Extract annotation string from NODE.
 Returns first ~50 chars of content, skipping property drawers."
-  (when-let ((content (ogent-context-node-content node)))
+  (when-let* ((content (ogent-context-node-content node)))
     (let ((position 0)
           (in-drawer nil))
       (catch 'found

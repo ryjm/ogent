@@ -82,44 +82,12 @@ model when the designator is absent or unknown."
   (let* ((designator (plist-get plan :model))
          (id (and designator
                   (ogent-models-resolve-designator designator))))
-    (cond
-     (id (ogent-models-ensure id))
-     (t
+    (if id
+        (ogent-models-ensure id)
       (when designator
         (message "ogent: unknown native run model %S; using session default"
                  designator))
-      (ogent-models-effective-model)))))
-
-;;; Tool-call plumbing
-
-(defun ogent-armory-native--approval (name args)
-  "Return `approved' or `denied' for tool NAME with ARGS.
-Defer to `ogent-tool-approval-check'; a quit or error raised by an
-interactive approval prompt counts as denial, so unattended runs
-never execute a tool the policy would not auto-approve."
-  (condition-case nil
-      (ogent-tool-approval-check name args)
-    ((quit error) 'denied)))
-
-(defun ogent-armory-native--execute-tool (plan name args)
-  "Execute tool NAME with ARGS for PLAN and return the result.
-Delegate to the canonical executor `ogent-ui--execute-tool', which
-records tool start/finish to the proof ledger and the debug tool-call
-history, inside the plan workspace.  Approval is decided by
-`ogent-tool-approval-check' before execution; the executor does not
-re-check it."
-  (let* ((tool-symbol (ogent-tool--name-symbol name))
-         (spec (and tool-symbol (ogent-tool-spec-get tool-symbol))))
-    (cond
-     ((not (functionp (plist-get spec :function)))
-      (format "Unknown tool: %s" name))
-     ((not (eq (ogent-armory-native--approval name args) 'approved))
-      (format "Tool %s denied by approval policy" name))
-     (t
-      (let* ((workspace (plist-get plan :workspace))
-             (default-directory (or workspace default-directory))
-             (ogent-tools-project-root workspace))
-        (ogent-ui--execute-tool name args))))))
+      (ogent-models-effective-model))))
 
 ;;; Transcript and fabricated output
 
@@ -185,18 +153,18 @@ canonical finalize write stays the only file mutation.  Insertion is
 read-only-safe, takes no file lock, and leaves the buffer's modified
 flag and undo list untouched, keeping a later revert against the
 finalized file clean."
-  (when (and text (not (string-empty-p text)))
-    (when-let ((buffer (ogent-armory-native--stream-buffer state)))
-      (let ((marker (ogent-armory-native--stream-marker state buffer)))
-        (with-current-buffer buffer
-          (save-excursion
-            (goto-char marker)
-            (let ((inhibit-read-only t)
-                  (create-lockfiles nil)
-                  (buffer-undo-list t)
-                  (modified (buffer-modified-p)))
-              (insert text)
-              (restore-buffer-modified-p modified))))))))
+  (when-let* (((and text (not (string-empty-p text))))
+              (buffer (ogent-armory-native--stream-buffer state)))
+    (let ((marker (ogent-armory-native--stream-marker state buffer)))
+      (with-current-buffer buffer
+        (save-excursion
+          (goto-char marker)
+          (let ((inhibit-read-only t)
+                (create-lockfiles nil)
+                (buffer-undo-list t)
+                (modified (buffer-modified-p)))
+            (insert text)
+            (restore-buffer-modified-p modified)))))))
 
 (defun ogent-armory-native--stream-release (state)
   "Detach STATE's streaming marker, if any."
@@ -240,7 +208,7 @@ pass through unchanged; return the finalized conversation file."
   (unless (fboundp 'userlock--check-content-unchanged)
     (load "userlock" nil t))
   (let ((conversation-file
-         (when-let ((file (plist-get plan :conversation-file)))
+         (when-let* ((file (plist-get plan :conversation-file)))
            (expand-file-name file)))
         ;; Emacs 29 checks the current buffer before reaching the public
         ;; prompt.  Shadow its entry point so a temporary writer is safe too.
@@ -263,11 +231,11 @@ Streaming never marks the visiting buffer modified, so after the
 canonical write the buffer swaps its transient round echoes for the
 authoritative conversation record.  A buffer the user edited is left
 alone."
-  (when-let ((buffer (and file (file-regular-p file) (get-file-buffer file))))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (unless (buffer-modified-p)
-          (revert-buffer :ignore-auto :noconfirm :preserve-modes))))))
+  (when-let* ((buffer (and file (file-regular-p file) (get-file-buffer file)))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (unless (buffer-modified-p)
+        (revert-buffer :ignore-auto :noconfirm :preserve-modes)))))
 
 (defun ogent-armory-native--release-run (state)
   "Remove STATE from the registry without disturbing a successor."

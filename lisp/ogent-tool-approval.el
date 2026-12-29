@@ -44,11 +44,8 @@ When nil, all tools execute without prompting."
 
 (defun ogent-tool--name-string (tool-name)
   "Return TOOL-NAME as a string, or nil when it is not usable."
-  (cond
-   ((null tool-name) nil)
-   ((or (stringp tool-name) (symbolp tool-name))
-    (symbol-name (ogent-tool--name-symbol tool-name)))
-   (t nil)))
+  (when (and tool-name (or (stringp tool-name) (symbolp tool-name)))
+    (symbol-name (ogent-tool--name-symbol tool-name))))
 
 (defun ogent-tool--name-symbol (tool-name)
   "Return canonical TOOL-NAME, or nil when it is not usable.
@@ -73,16 +70,14 @@ Never resolve a typo to a different tool automatically."
 (defun ogent-tool--pattern-match-p (pattern tool-name args)
   "Return non-nil if TOOL-NAME with ARGS matches PATTERN.
 PATTERN format: \"tool-name\" or \"tool-name(arg:glob)\"."
-  (let ((tool-name (ogent-tool--name-string tool-name)))
-    (if (and tool-name
-             (string-match "^\\([^(]+\\)\\(?:(\\(.*\\))\\)?$" pattern))
-        (let ((pat-name (match-string 1 pattern))
-              (pat-args (match-string 2 pattern)))
-          (and (equal (ogent-tool--name-string pat-name) tool-name)
-               (or (null pat-args)
-                   (string= pat-args "*")
-                   (ogent-tool--args-match-p pat-args args))))
-      nil)))
+  (when-let* ((name (ogent-tool--name-string tool-name))
+              ((string-match "^\\([^(]+\\)\\(?:(\\(.*\\))\\)?$" pattern)))
+    (let ((pat-name (match-string 1 pattern))
+          (pat-args (match-string 2 pattern)))
+      (and (equal (ogent-tool--name-string pat-name) name)
+           (or (null pat-args)
+               (string= pat-args "*")
+               (ogent-tool--args-match-p pat-args args))))))
 
 (defun ogent-tool--args-match-p (arg-pattern args)
   "Return non-nil if ARG-PATTERN matches ARGS plist.
@@ -153,12 +148,10 @@ Return `approve', `deny', `always', or `never'."
 
 (defun ogent-tool--allow-pattern (tool-name args)
   "Return the existing allow-list pattern for TOOL-NAME and ARGS."
-  (when-let ((name (ogent-tool--name-string tool-name)))
-    (if (and args (plist-get args :command))
-        (let ((cmd (plist-get args :command)))
-          (if (string-match "^\\([^ ]+\\)" cmd)
-              (format "%s(command:%s *)" name (match-string 1 cmd))
-            name))
+  (when-let* ((name (ogent-tool--name-string tool-name)))
+    (if-let* ((cmd (plist-get args :command))
+              ((string-match "^\\([^ ]+\\)" cmd)))
+        (format "%s(command:%s *)" name (match-string 1 cmd))
       name)))
 
 (defun ogent-tool--add-to-allow-list (tool-name args)
@@ -178,13 +171,13 @@ Return `approve', `deny', `always', or `never'."
 
 (defun ogent-tool--add-to-deny-list (tool-name)
   "Add TOOL-NAME to the session deny list."
-  (when-let ((name (ogent-tool--name-string tool-name)))
+  (when-let* ((name (ogent-tool--name-string tool-name)))
     (unless (member name ogent-tool--denied-tools)
       (push name ogent-tool--denied-tools))))
 
 (defun ogent-tool--denied-p (tool-name)
   "Return non-nil if TOOL-NAME is in the session deny list."
-  (when-let ((name (ogent-tool--name-string tool-name)))
+  (when-let* ((name (ogent-tool--name-string tool-name)))
     (cl-some (lambda (denied)
                (equal name (ogent-tool--name-string denied)))
              ogent-tool--denied-tools)))
