@@ -350,7 +350,15 @@ the process for asynchronous tools.  Other tools can complete immediately."
          (callback (and async (pop values))) delivered)
     (when (and async (not (functionp callback)))
       (user-error "Async tool %s requires a callback first" name))
-    (cl-labels ((serialize (result) (ogent-tool-execution-json result))
+    (cl-labels ((serialize (result)
+                  (let ((json (ogent-tool-execution-json result)))
+                    (if (or (member (plist-get result :status)
+                                    '("denied" "approval_required" "proposed"))
+                            (and (equal (plist-get result :status) "error")
+                                 (member (plist-get (plist-get result :error) :code)
+                                         '("unknown_tool" "invalid_arguments" "unavailable"))))
+                        (propertize json 'ogent-replay-safe t)
+                      json)))
                 (deliver (result)
                   (unless delivered
                     (setq delivered t)
@@ -406,18 +414,20 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
                                                        value)))
                       (cond
 		       ((not (ogent-tool-execution-snapshot-equal-p snapshot (ogent-tool-spec-get name)))
-			"Tool unavailable: its registry entry changed or was removed")
+			(propertize "Tool unavailable: its registry entry changed or was removed"
+                                            'ogent-replay-safe t))
 		       ((not (eq (ogent-tool-approval-check name args) 'approved))
-			"Tool execution denied by user")
+			(propertize "Tool execution denied by user" 'ogent-replay-safe t))
 		       ((not (ogent-tool-execution-snapshot-equal-p snapshot (ogent-tool-spec-get name)))
-			"Tool unavailable: its registry entry changed during approval")
+			(propertize "Tool unavailable: its registry entry changed during approval"
+                                            'ogent-replay-safe t))
 		       (t
                         (require 'ogent-ui-toolcalls)
                         (ogent-ui-approval-check-active)
                         (cond
 			 ((ogent-ui--is-edit-tool-p (symbol-name name))
 			  (ogent-ui--show-diff-for-tool (symbol-name name) args)
-			  "Edit proposed for user review")
+			  (propertize "Edit proposed for user review" 'ogent-replay-safe t))
 			 (async
 			  (ogent-tool-execution--async snapshot args values callback)
 			  :async)

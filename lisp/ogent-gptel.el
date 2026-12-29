@@ -10,6 +10,12 @@
 (require 'seq)
 (require 'subr-x)
 
+(define-error 'ogent-selection-error "Invalid model or backend selection" 'user-error)
+
+(defun ogent-gptel-selection-error (format-string &rest args)
+  "Signal a selection error using FORMAT-STRING and ARGS."
+  (signal 'ogent-selection-error (list (apply #'format format-string args))))
+
 (declare-function gptel--model-name "ext:gptel-request")
 (declare-function gptel-backend-models "ext:gptel-request" t t)
 
@@ -204,7 +210,7 @@ outside ogent never inherits a silently downgraded reasoning effort."
                    (and tools (plist-get model :tools-endpoints)
                         (not (memq endpoint
                                    (plist-get model :tools-endpoints))))))
-      (user-error
+      (ogent-gptel-selection-error
        "Model %s%s requires %s; configure a matching gptel backend (update gptel for Responses API)"
        (plist-get model :id) (if tools " with tools" "")
        (or (and tools (plist-get model :tools-endpoints))
@@ -384,7 +390,7 @@ late result into the request or advance its state after cancellation."
                      provider)))
     (unless (and backend (fboundp 'gptel-backend-p) (gptel-backend-p backend)
                  (fboundp 'gptel-backend-models))
-      (user-error "Selected backend for %s is unavailable" id))
+      (ogent-gptel-selection-error "Selected backend for %s is unavailable" id))
     (unless (or (ogent-gptel-backend-lists-model-p backend id)
                 (and (not (equal canonical id))
                      (ogent-gptel-backend-lists-model-p backend canonical)))
@@ -397,7 +403,7 @@ late result into the request or advance its state after cancellation."
                           (eq (type-of (symbol-value provider)) (type-of backend)))))
         (ogent-gptel-ensure-model-on-backend entry backend))
       (unless (ogent-gptel-backend-lists-model-p backend canonical)
-        (user-error "Selected backend does not support model %s" id)))
+        (ogent-gptel-selection-error "Selected backend does not support model %s" id)))
     backend))
 
 (defun ogent-gptel-resolve-backend (model)

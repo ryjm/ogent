@@ -13,6 +13,9 @@
 (require 'ogent-models)
 
 (defvar ogent-zen-mode)
+(defvar gptel-model)
+(declare-function ogent-gptel-model-display-name "ogent-gptel" (model))
+(declare-function ogent-ui--source-model "ogent-ui-send" (source-buffer org-point))
 
 ;; Zen context transform (decoupled: declare + fboundp, never required).
 (declare-function ogent-zen--heading-point "ogent-zen" () t)
@@ -64,13 +67,13 @@
   (or ogent--transient-prompt
       "(prompt will be supplied at dispatch)"))
 
-(defun ogent-ui--preview-token-header (payload)
-  "Return the token-budget header line for PAYLOAD.
+(defun ogent-ui--preview-token-header (payload &optional org-point)
+  "Return the token-budget header for PAYLOAD at ORG-POINT.
 When the dispatcher holds a multi-model fan-out selection,
 the line shows the member-count multiplication; the warn threshold
 comes from the effective model's :context-window (see
 `ogent-ui-token-budget-line')."
-  (let ((model (ignore-errors (ogent-models-effective-model)))
+  (let ((model (ignore-errors (ogent-ui--source-model (current-buffer) org-point)))
         (members (length ogent-ui--selected-models)))
     (ogent-ui-token-budget-line payload model (and (> members 1) members))))
 
@@ -219,7 +222,7 @@ When invoked from a non-Org buffer, includes source buffer context."
                        org-point))
              (payload (ogent-ui--render-prompt (ogent-ui--preview-prompt) context))
              (budget-header (with-current-buffer source-buffer
-                              (ogent-ui--preview-token-header payload)))
+                              (ogent-ui--preview-token-header payload org-point)))
              (buffer (ogent-ui--context-buffer)))
         (with-current-buffer buffer
           (let ((previous ogent-ui--previous-context))
@@ -276,7 +279,7 @@ If visible, close it.  Otherwise, show it in a popup without switching focus."
                          org-point))
                (payload (ogent-ui--render-prompt (ogent-ui--preview-prompt) context))
                (budget-header (with-current-buffer source-buffer
-                                (ogent-ui--preview-token-header payload)))
+                                (ogent-ui--preview-token-header payload org-point)))
                (buffer (ogent-ui--context-buffer)))
           (with-current-buffer buffer
             (insert payload)
@@ -297,7 +300,9 @@ If visible, close it.  Otherwise, show it in a popup without switching focus."
   (if (ogent-ui--context-preview-visible-p)
       (ogent-ui--close-context-preview)
     (let* ((payload (ogent-ask--prompt (ogent-ui--preview-prompt)))
-           (budget-header (ogent-ui--preview-token-header payload))
+           (model (when (bound-and-true-p gptel-model)
+                    (ogent-models-get (ogent-gptel-model-display-name gptel-model))))
+           (budget-header (ogent-ui-token-budget-line payload model))
            (buffer (ogent-ui--context-buffer)))
       (with-current-buffer buffer
         (insert payload)

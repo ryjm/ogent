@@ -163,8 +163,10 @@ Return `approve', `deny', `always', or `never'."
 
 (defun ogent-tool--add-to-allow-list (tool-name args)
   "Save the allow-list pattern for TOOL-NAME and ARGS."
-  (when-let ((pattern (ogent-tool--allow-pattern tool-name args)))
-    (with-current-buffer (or ogent-tool-approval-buffer (current-buffer))
+  (when-let* ((source (or ogent-tool-approval-buffer (current-buffer)))
+              ((buffer-live-p source))
+              (pattern (ogent-tool--allow-pattern tool-name args)))
+    (with-current-buffer source
       (unless (member pattern ogent-tool-allow-list)
         (if (local-variable-p 'ogent-tool-allow-list)
             (push pattern ogent-tool-allow-list)

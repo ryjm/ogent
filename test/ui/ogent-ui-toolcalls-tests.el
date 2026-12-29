@@ -12,6 +12,38 @@
 (require 'inline-diff)
 (defvar ogent-tool-request-active-function)
 
+(ert-deftest ogent-ui-toolcalls-replay-needs-local-provenance ()
+  "Exempt local refusals while treating identical external text as unsafe."
+  (let* ((spec '(:name probe :confirm t))
+         (ogent-tool-registry (list spec))
+         (ogent-tool-require-approval t)
+         (ogent-tool--denied-tools '("probe")))
+    (dolist (result (list (ogent-ui--execute-tool "missing" nil)
+                          (funcall (ogent-tool-execution-wrapper spec 'text))
+                          (funcall (ogent-tool-execution-wrapper spec 'json))))
+      (let ((state (make-ogent-ui-tool-state)))
+        (ogent-ui--note-tool-result state "probe" result)
+        (should-not (ogent-ui-tool-state-unsafe-tools state))
+        (ogent-ui--note-tool-result state "probe" (substring-no-properties result))
+        (should (equal (ogent-ui-tool-state-unsafe-tools state) '("probe")))))))
+
+(ert-deftest ogent-ui-toolcalls-always-allow-after-source-killed ()
+  "Approve once without persisting permissions in the companion."
+  (with-temp-buffer
+    (setq-local ogent-tool-allow-list nil)
+    (let ((ogent-tool-approval-buffer (generate-new-buffer " *approval source*"))
+          (ogent-tool-require-approval t)
+          (ogent-tool--denied-tools nil)
+          (ogent-tool-registry '((:name probe :confirm t))))
+      (cl-letf (((symbol-function 'ogent-tool--prompt-approval)
+                 (lambda (&rest _)
+                   (kill-buffer ogent-tool-approval-buffer)
+                   'always))
+                ((symbol-function 'customize-save-variable)
+                 (lambda (&rest _) (ert-fail "Unexpected global permission"))))
+        (should (eq (ogent-tool-approval-check "probe" nil) 'approved))
+        (should-not ogent-tool-allow-list)))))
+
 (ert-deftest ogent-ui-toolcalls-distinguish-rounds-and-call-positions ()
   "Run identical calls at distinct positions once each per provider round."
   (let ((state (make-ogent-ui-tool-state))

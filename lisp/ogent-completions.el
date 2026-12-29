@@ -180,16 +180,14 @@ Returns a string describing the model, or \"unknown\"."
             completions))
     (nreverse completions)))
 
-(defun ogent-completions--cached (question-marker &optional destructive)
-  "Read cached entries for QUESTION-MARKER, refusing stale DESTRUCTIVE use."
+(defun ogent-completions--cached (question-marker)
+  "Return local entries for QUESTION-MARKER or evict stale entries."
   (when (and ogent-completions--registry
              (ogent-completions--local-marker-p question-marker))
     (let ((entries (gethash (marker-position question-marker)
                             ogent-completions--registry)))
-      (cond
-       ((cl-every #'ogent-completions--local-p entries) entries)
-       (destructive (user-error "Stale completion markers for this question"))
-       (t
+      (if (cl-every #'ogent-completions--local-p entries)
+          entries
         ;; Indirect buffers can inherit the parent's hash tables.  Detach
         ;; before eviction so rebuilding here cannot move its selection.
         (setq-local ogent-completions--registry
@@ -198,7 +196,7 @@ Returns a string describing the model, or \"unknown\"."
                     (and ogent-completions--current-index
                          (copy-hash-table ogent-completions--current-index)))
         (ogent-completions--invalidate-registry question-marker)
-        nil)))))
+        nil))))
 
 (defun ogent-completions--set-current-index (question-marker index)
   "Set the current completion INDEX for QUESTION-MARKER."
@@ -207,13 +205,13 @@ Returns a string describing the model, or \"unknown\"."
       (setq-local ogent-completions--current-index (make-hash-table :test 'equal)))
     (puthash (marker-position question-marker) index ogent-completions--current-index)))
 
-(defun ogent-completions--ensure-registry (question-marker &optional destructive)
-  "Return live entries for QUESTION-MARKER and guard DESTRUCTIVE actions.
+(defun ogent-completions--ensure-registry (question-marker)
+  "Return live entries for QUESTION-MARKER.
 Verify the response markers against the current question on every use.
 Refresh the ends even when only the following headline has changed."
   (when (ogent-completions--local-marker-p question-marker)
     (let* ((key (marker-position question-marker))
-           (entries (ogent-completions--cached question-marker destructive)))
+           (entries (ogent-completions--cached question-marker)))
       (if (and entries
                (equal (mapcar #'ogent-completion-marker entries)
                       (ogent-completions--find-responses question-marker)))
@@ -398,7 +396,7 @@ for this Question are deleted."
   (unless (derived-mode-p 'org-mode)
     (user-error "Ogent-completion-accept only works in Org buffers"))
   (let* ((question-marker (ogent-completions--find-question-marker))
-         (completions (ogent-completions--ensure-registry question-marker t)))
+         (completions (ogent-completions--ensure-registry question-marker)))
     (unless question-marker
       (user-error "Not in a Question/Response context"))
     (unless completions
@@ -456,7 +454,7 @@ and removes transient metadata."
           (ogent-zen-accept-response)
         (ogent-zen-mark-accepted))
     (let* ((question-marker (ogent-completions--find-question-marker))
-           (completions (ogent-completions--ensure-registry question-marker t)))
+           (completions (ogent-completions--ensure-registry question-marker)))
       (unless question-marker
         (user-error "Not in a Question/Response context"))
       (unless completions
@@ -488,7 +486,7 @@ If this is the last completion, leaves point at the Question headline."
   (unless (derived-mode-p 'org-mode)
     (user-error "Ogent-completion-reject only works in Org buffers"))
   (let* ((question-marker (ogent-completions--find-question-marker))
-         (completions (ogent-completions--ensure-registry question-marker t)))
+         (completions (ogent-completions--ensure-registry question-marker)))
     (unless question-marker
       (user-error "Not in a Question/Response context"))
     (unless completions

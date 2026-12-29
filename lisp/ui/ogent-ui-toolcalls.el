@@ -225,16 +225,8 @@ With RESULTS, consume result deliveries independently of pending tools."
   ;; Some tools run outside the ogent executor.  A missing effects
   ;; declaration is insufficient evidence that replay would be safe.
   (unless (and (stringp result)
-               (or (member result '("Tool execution denied by user"
-                                    "Edit proposed for user review"))
-                   (string-prefix-p "Tool unavailable:" result)
-                   (string-prefix-p "Unknown tool:" result)
-                   (and (string-prefix-p "{" result)
-                        (let ((data (ignore-errors
-                                      (json-parse-string result :object-type 'plist))))
-                          (and (plist-get data :contract_version)
-                               (member (plist-get data :status)
-                                       '("denied" "approval_required" "proposed")))))))
+               (> (length result) 0)
+               (get-text-property 0 'ogent-replay-safe result))
     (ogent-ui--note-tool-effect state name (ogent-ui--tool-ledger-effects name))))
 
 (defun ogent-ui--complete-pending-tools (pending &optional state info)
@@ -505,8 +497,10 @@ the inspectable tool-call history that powers `ogent-debug-replay-tool'."
             (if structured (signal (car execution-error) (cdr execution-error))
               (concat "Tool error: " failure)))
            (t result))))
-    (ogent-tool-contract-name-hint
-     name (mapcar (lambda (spec) (plist-get spec :name)) ogent-tool-registry))))
+    (propertize
+     (ogent-tool-contract-name-hint
+      name (mapcar (lambda (spec) (plist-get spec :name)) ogent-tool-registry))
+     'ogent-replay-safe t)))
 
 (defun ogent-ui--extract-tool-args (spec args)
   "Return validated argument values from ARGS in SPEC order."

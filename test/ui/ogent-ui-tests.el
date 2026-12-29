@@ -14,6 +14,7 @@
 (defvar gptel-testbackend nil
   "Dummy gptel backend binding for ogent-ui tests.")
 
+(defvar ogent-zen-mode)
 (defvar gptel-backend)
 (defvar gptel-model)
 (defvar gptel-cache)
@@ -383,7 +384,7 @@
     (cl-letf (((symbol-function 'gptel-backend-p) #'ogent-ui-test-provider-p)
               ((symbol-function 'gptel-backend-models) (lambda (_) '(shared)))
               ((symbol-function 'ogent-gptel-endpoint) (lambda (_) 'chat)))
-      (should-error (ogent-gptel-validate-endpoint model backend) :type 'user-error))))
+      (should-error (ogent-gptel-validate-endpoint model backend) :type 'ogent-selection-error))))
 
 (ert-deftest ogent-ui-dispatch-extends-compatible-backend-before-send ()
   "Add the canonical registry model to a matching backend before dispatch."
@@ -1427,6 +1428,57 @@
           (delete-window ogent-ui--context-preview-window))
         (when (buffer-live-p preview-buffer)
           (kill-buffer preview-buffer))))))
+
+(ert-deftest ogent-ui-preview-uses-dispatch-heading ()
+  "Resolve both previews at the Zen heading even when point is elsewhere."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Target\n:PROPERTIES:\n:OGENT_MODEL: small\n:END:\nBody\n"
+            "* Elsewhere\n:PROPERTIES:\n:OGENT_MODEL: large\n:END:\nOther\n")
+    (let ((ogent-model-registry '((:id "small" :context-window 1)
+                                  (:id "large" :context-window 100000)))
+          (ogent-ui--context-preview-window nil)
+          (ogent-context-preview-buffer-name (generate-new-buffer-name "*Preview*")))
+      (setq-local ogent-zen-mode t)
+      (unwind-protect
+          (cl-letf (((symbol-function 'ogent-zen--heading-point) #'point-min)
+                    ((symbol-function 'ogent-zen--context-transform)
+                     (lambda (context _) context))
+                    ((symbol-function 'display-buffer) #'ignore))
+            (dolist (preview '(ogent-context-preview ogent-context-preview-toggle))
+              (goto-char (point-max))
+              (funcall preview)
+              (with-current-buffer ogent-context-preview-buffer-name
+                (should (string-match-p "small" header-line-format)))))
+        (when-let* ((buffer (get-buffer ogent-context-preview-buffer-name)))
+          (kill-buffer buffer))))))
+
+(ert-deftest ogent-ui-ask-preview-uses-sent-model ()
+  "Show the single Ask model even under an Org override and fan-out selection."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Target\n:PROPERTIES:\n:OGENT_MODEL: large\n:END:\nBody\n")
+    (let ((ogent-model-registry '((:id "small" :context-window 1)
+                                  (:id "large" :context-window 100000)))
+          (ogent-ui--selected-models '("large" "small"))
+          (ogent-ui--context-preview-window nil)
+          (ogent-ask--streaming-response "")
+          (ogent-ask--is-streaming nil)
+          (ogent-context-preview-buffer-name (generate-new-buffer-name "*Ask*"))
+          sent)
+      (setq-local gptel-model 'small)
+      (unwind-protect
+          (cl-letf (((symbol-function 'display-buffer) #'ignore)
+                    ((symbol-function 'gptel-request)
+                     (lambda (&rest _)
+                       (setq sent (ogent-gptel-model-display-name gptel-model)))))
+            (ogent-ask-context-preview-toggle)
+            (ogent-ask "Explain")
+            (with-current-buffer ogent-context-preview-buffer-name
+              (should (equal header-line-format
+                             (ogent-ui-token-budget-line (buffer-string) (ogent-models-get sent))))))
+        (when-let* ((buffer (get-buffer ogent-context-preview-buffer-name)))
+          (kill-buffer buffer))))))
 
 (ert-deftest ogent-ui-ask-preview-matches-popup-payload ()
   "Preview and send only the selection, or just the question when disabled."
@@ -2924,7 +2976,10 @@ payload, so the anchored match also proves no spurious warning."
                         '(:tool-use ((:id "write" :name "probe"))))
                (should (= effects 1)))
               ('denied
-               (funcall callback '(tool-result (probe nil "Tool execution denied by user")) nil))
+               (let* ((ogent-tool-require-approval t)
+                      (ogent-tool--denied-tools '("probe"))
+                      (tool (ogent-tool-execution-wrapper (car ogent-tool-registry) 'text)))
+                 (funcall callback `(tool-result (probe nil ,(funcall tool))) nil)))
               ((or 'network 'read)
                (funcall callback '(tool-result (:id "call" :name "probe" :result "done")) nil)))
             (funcall callback nil '(:error "503 Service unavailable"))
@@ -3085,6 +3140,32 @@ successful retry's own block clears to the normal done status format."
                                                     " :status done"
                                                     " :latency [0-9.]+s$")
                                             nil t))))))))
+
+(ert-deftest ogent-ui-provider-user-error-allows-failover ()
+  "Try the next provider when gptel signals a credential error."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Project\n")
+    (let ((ogent-model-registry '((:id "first" :backend gptel-openai)
+                                  (:id "other" :backend gptel-anthropic)))
+          (ogent-ui--request-table (make-hash-table :test #'equal))
+          (ogent-ui--request-history nil)
+          (ogent-ui--error-history nil)
+          (ogent-tools-enabled nil)
+          sent)
+      (cl-letf (((symbol-function 'gptel-request)
+                 (lambda (_prompt &rest args)
+                   (push gptel-model sent)
+                   (if (equal gptel-model "first")
+                       (user-error "Invalid API key provided")
+                     (funcall (plist-get args :callback) t nil))))
+                ((symbol-function 'run-at-time)
+                 (lambda (_delay _repeat function &rest args)
+                   (when (eq function 'ogent-provider--dispatch)
+                     (apply function args))
+                   (timer-create))))
+        (ogent-request "Explain" '("first"))
+        (should (equal sent '("other" "first")))))))
 
 (ert-deftest ogent-ui-failover-marks-old-block-terminal ()
   "Failover leaves the old block terminally naming the substitute model.
