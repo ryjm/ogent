@@ -42,15 +42,6 @@
 (autoload 'ogent-armory-data "ogent-armory-data" nil t)
 (autoload 'ogent-armory-settings "ogent-armory-settings" nil t)
 
-(declare-function magit-current-section "ext:magit-section")
-(declare-function magit-insert-heading "ext:magit-section")
-(declare-function magit-insert-section--create "ext:magit-section")
-(declare-function magit-insert-section--finish "ext:magit-section")
-(declare-function magit-section-backward-sibling "ext:magit-section")
-(declare-function magit-section-cycle-global "ext:magit-section")
-(declare-function magit-section-forward-sibling "ext:magit-section")
-(declare-function magit-section-toggle "ext:magit-section")
-(declare-function magit-section-up "ext:magit-section")
 (defvar magit-section-mode-map)
 (defvar magit-section-visibility-indicator)
 (defvar magit-section-visibility-indicators)
@@ -564,17 +555,6 @@ TURNS is the turn list; return content for turns matching ROLE."
   "Return the current time as a UTC timestamp."
   (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t))
 
-(defun ogent-armory-ui--conversation-append-event
-    (root path type &optional payload)
-  "Append TYPE event with PAYLOAD for canonical conversation PATH under ROOT."
-  (when (ogent-armory-ui--canonical-conversation-path-p path)
-    (ogent-armory-conversation-append-event
-     root
-     (ogent-armory-ui--canonical-conversation-id path)
-     type
-     :ts (ogent-armory-ui--iso-now)
-     :payload payload)))
-
 (defun ogent-armory-ui--conversation-update-properties
     (root path properties &optional event payload)
   "Update conversation PATH under ROOT with Org PROPERTIES.
@@ -684,17 +664,13 @@ CURRENT is offered as the default value."
   (or (plist-get (ogent-armory-settings-read root) :default-provider)
       ogent-armory-default-agent-provider))
 
-(defun ogent-armory-ui--default-model (root)
-  "Return the default model configured for ROOT."
-  (plist-get (ogent-armory-settings-read root) :default-model))
-
 (defun ogent-armory-ui--read-provider (prompt current)
-  "Read a Armory provider with PROMPT and CURRENT."
+  "Read an Armory provider with PROMPT and CURRENT."
   (ogent-armory-settings--read-provider prompt current))
 
 (defun ogent-armory-ui--read-model
     (provider prompt current &optional prefer-first)
-  "Read a Armory model for PROVIDER with PROMPT and CURRENT.
+  "Read an Armory model for PROVIDER with PROMPT and CURRENT.
 When PREFER-FIRST is non-nil, default to the first provider model."
   (ogent-armory-settings--read-model provider current prompt prefer-first))
 
@@ -778,49 +754,39 @@ When PREFER-FIRST is non-nil, default to the first provider model."
    (apply
     #'append
     (mapcar (lambda (session)
-              (copy-sequence (or (plist-get session :tags) nil)))
+              (copy-sequence (plist-get session :tags)))
             (ogent-armory-ui--all-sessions root)))))
 
 (defun ogent-armory-ui--refresh-home-buffer (root)
   "Refresh the Armory Home buffer for ROOT when it is already open."
-  (when-let ((buffer (get-buffer
-                      (ogent-armory-ui--buffer-name
-                       ogent-armory-home-buffer-name-format root))))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (when (derived-mode-p 'ogent-armory-home-mode)
-          (setq ogent-armory-home--root root)
-          (ogent-armory-home-refresh))))))
+  (when-let* ((buffer (get-buffer
+                       (ogent-armory-ui--buffer-name
+                        ogent-armory-home-buffer-name-format root)))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'ogent-armory-home-mode)
+        (setq ogent-armory-home--root root)
+        (ogent-armory-home-refresh)))))
 
 (defun ogent-armory-ui--heading-text (label)
   "Return Armory section heading LABEL."
   (propertize label 'face 'ogent-armory-ui-heading))
 
-(defun ogent-armory-ui--insert-heading (label)
-  "Insert Armory section heading LABEL."
-  (insert (ogent-armory-ui--heading-text label) "\n"))
-
-(defalias 'ogent-armory-ui--refresh-magit-section-availability
-  #'ogent-section-available-p)
-
 (defalias 'ogent-armory-ui--magit-section-usable-p
   #'ogent-section-usable-p)
 
 (defmacro ogent-armory-ui--with-section (section heading &rest body)
-  "Compatibility wrapper for `ogent-section-with'.
-Insert collapsible SECTION with HEADING around BODY."
+  "Insert collapsible SECTION with HEADING around BODY."
   (declare (indent 2) (debug t))
   `(ogent-section-with ,section ,heading ,@body))
 
 (defmacro ogent-armory-ui--with-root-section (section &rest body)
-  "Compatibility wrapper for `ogent-section-with-root'.
-Insert root SECTION around BODY."
+  "Insert root SECTION around BODY."
   (declare (indent 1) (debug t))
   `(ogent-section-with-root ,section ,@body))
 
 (defmacro ogent-armory-ui--define-section-mode (mode name docstring &rest body)
-  "Compatibility wrapper for `ogent-section-define-mode'.
-Define section-capable Armory MODE with NAME, DOCSTRING, and BODY."
+  "Define section-capable Armory MODE with NAME, DOCSTRING, and BODY."
   (declare (indent 3) (debug t))
   `(ogent-section-define-mode ,mode ,name ,docstring
      :group 'ogent-ui-armory
@@ -882,7 +848,6 @@ DIRECTION is `next' or `previous'."
             (setq found (line-beginning-position))))
         found))))
 
-
 (defun ogent-armory-ui--insert-item-line (item text)
   "Insert TEXT with Armory ITEM metadata."
   (ogent-section-insert-item-line text 'ogent-armory-item item
@@ -891,17 +856,17 @@ DIRECTION is `next' or `previous'."
 (defun ogent-armory-ui-next-item ()
   "Move point to the next actionable Armory item line."
   (interactive)
-  (when-let ((next (or (ogent-section-visible-item-position
-                        'ogent-armory-item 'next)
-                       (ogent-armory-ui--tabulated-item-position 'next))))
+  (when-let* ((next (or (ogent-section-visible-item-position
+                         'ogent-armory-item 'next)
+                        (ogent-armory-ui--tabulated-item-position 'next))))
     (goto-char next)))
 
 (defun ogent-armory-ui-previous-item ()
   "Move point to the previous actionable Armory item line."
   (interactive)
-  (when-let ((previous (or (ogent-section-visible-item-position
-                            'ogent-armory-item 'previous)
-                           (ogent-armory-ui--tabulated-item-position 'previous))))
+  (when-let* ((previous (or (ogent-section-visible-item-position
+                             'ogent-armory-item 'previous)
+                            (ogent-armory-ui--tabulated-item-position 'previous))))
     (goto-char previous)))
 
 (provide 'ogent-ui-armory-core)

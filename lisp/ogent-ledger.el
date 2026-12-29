@@ -37,7 +37,7 @@ Relative paths are resolved from the current project root."
 (defun ogent-ledger--project-root ()
   "Return the project root used for relative ledger paths."
   (or (and (fboundp 'project-current)
-           (when-let ((project (project-current nil)))
+           (when-let* ((project (project-current nil)))
              (project-root project)))
       default-directory))
 
@@ -61,7 +61,7 @@ Relative paths are resolved from the current project root."
    ((bufferp value) (list :buffer (buffer-name value)))
    ((markerp value)
     (list :marker (marker-position value)
-          :buffer (when-let ((buffer (marker-buffer value)))
+          :buffer (when-let* ((buffer (marker-buffer value)))
                     (buffer-name buffer))))
    ((hash-table-p value)
     (let (pairs)
@@ -80,9 +80,7 @@ Relative paths are resolved from the current project root."
       (nconc (nreverse items) (and value (ogent-ledger-sanitize value)))))
    ;; Faces and overlays must not affect hashes or leave unreadable objects.
    ((stringp value) (substring-no-properties value))
-   ((or (symbolp value)
-        (numberp value))
-    value)
+   ((or (symbolp value) (numberp value)) value)
    (t (format "%S" value))))
 
 (defun ogent-ledger-hash (value)
@@ -134,8 +132,7 @@ Return the event plist, or nil when the ledger is disabled."
 (defun ogent-ledger--model-id (model)
   "Return MODEL's identifier."
   (cond
-   ((and (listp model) (plist-get model :id))
-    (plist-get model :id))
+   ((and (listp model) (plist-get model :id)))
    ((symbolp model) (symbol-name model))
    ((stringp model) model)
    (t (format "%S" model))))
@@ -171,7 +168,7 @@ Return the event plist, or nil when the ledger is disabled."
   "Record TOOL-CALL start with optional EFFECTS in the ledger."
   (ogent-ledger-record
    'tool-start
-   (append (copy-sequence tool-call)
+   (append tool-call
            (when effects
              (list :effects effects)))))
 
@@ -180,7 +177,7 @@ Return the event plist, or nil when the ledger is disabled."
   "Record TOOL-CALL completion with RESULT, ERROR-MESSAGE, DURATION, and EFFECTS."
   (ogent-ledger-record
    'tool-finish
-   (append (copy-sequence tool-call)
+   (append tool-call
            (list :result-hash (and result (ogent-ledger-hash result))
                  :error error-message
                  :duration duration)

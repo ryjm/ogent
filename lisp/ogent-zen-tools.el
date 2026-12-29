@@ -79,7 +79,7 @@ a short target label.  Append a new `ogent-zen-tool-record' to the
 buffer-local store and refresh the request headline.  Return the record,
 or nil when point is not inside a Zen request so callers can fall back to
 an inline drawer."
-  (when-let ((heading (ogent-zen--transcript-request-heading)))
+  (when-let* ((heading (ogent-zen--transcript-request-heading)))
     (let* ((entry (ogent-zen--tool-run-entry heading t))
            (status (or status 'done))
            (record (make-ogent-zen-tool-record
@@ -239,8 +239,8 @@ Each plist holds :name, :context, :status, :args, and :result."
 (defun ogent-zen--request-tool-call-records (heading-pos)
   "Return full tool-call record plists for the request at HEADING-POS.
 Prefer the out-of-band store; fall back to inline `:TOOL:' drawers."
-  (or (when-let ((entry (and ogent-zen--tool-runs
-                             (ogent-zen--tool-run-entry heading-pos))))
+  (or (when-let* ((entry (and ogent-zen--tool-runs
+                              (ogent-zen--tool-run-entry heading-pos))))
         (mapcar (lambda (rec)
                   (list :name (ogent-zen-tool-record-name rec)
                         :context (or (ogent-zen-tool-record-context rec) "")
@@ -261,16 +261,13 @@ requests without recorded tool calls are skipped."
     (org-back-to-heading t)
     (let ((end (ogent-zen--subtree-end))
           groups)
-      (save-excursion
-        (while (re-search-forward "^\\*+[ \t]+Request:" end t)
-          (save-excursion
-            (beginning-of-line)
-            (when (ogent-zen--request-heading-p)
-              (let ((records (ogent-zen--request-tool-call-records (point))))
-                (when records
-                  (push (list :title (org-get-heading t t t t)
-                              :records records)
-                        groups)))))))
+      (while (re-search-forward "^\\*+[ \t]+Request:" end t)
+        (save-excursion
+          (beginning-of-line)
+          (when-let* (((ogent-zen--request-heading-p))
+                      (records (ogent-zen--request-tool-call-records (point))))
+            (push (list :title (org-get-heading t t t t) :records records)
+                  groups))))
       (nreverse groups))))
 
 (defun ogent-zen--insert-tool-call-record (record)

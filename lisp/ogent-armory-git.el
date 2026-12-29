@@ -41,9 +41,9 @@
 
 (defun ogent-armory-git-root (directory)
   "Return the git root for DIRECTORY or nil."
-  (when-let ((root (locate-dominating-file
-                    (ogent-armory-git--base-directory directory)
-                    ".git")))
+  (when-let* ((root (locate-dominating-file
+                     (ogent-armory-git--base-directory directory)
+                     ".git")))
     (directory-file-name (file-truename root))))
 
 (defun ogent-armory-git--require-root (directory)
@@ -88,7 +88,7 @@
          (output (ogent-armory-git--call root "status" "--porcelain=v1"))
          records)
     (dolist (line (split-string output "\n" t))
-      (when-let ((record (ogent-armory-git--porcelain-record root line)))
+      (when-let* ((record (ogent-armory-git--porcelain-record root line)))
         (push record records)))
     (nreverse records)))
 
@@ -119,12 +119,7 @@
     (let* ((root (ogent-armory-git--require-root file))
            (relative (file-relative-name (expand-file-name file) root))
            (output (ogent-armory-git--call
-                    root
-                    "log"
-                    "--oneline"
-                    "--decorate"
-                    "--"
-                    relative)))
+                    root "log" "--oneline" "--decorate" "--" relative)))
       (ogent-armory-git--show-buffer
        (format "*ogent-armory-git-log:%s*" relative)
        root
@@ -244,10 +239,9 @@ When FILES is nil, all dirty paths are staged."
 
 (defun ogent-armory-git--entries ()
   "Return git status entries for the current buffer."
-  (let ((records (ogent-armory-git-status-data ogent-armory-git--root)))
-    (if records
-        (mapcar #'ogent-armory-git--entry records)
-      (list (list nil (vector "" "Working tree clean"))))))
+  (or (mapcar #'ogent-armory-git--entry
+              (ogent-armory-git-status-data ogent-armory-git--root))
+      (list (list nil (vector "" "Working tree clean")))))
 
 ;;;###autoload
 (defun ogent-armory-git-status (&optional directory)

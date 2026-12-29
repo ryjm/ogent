@@ -37,7 +37,6 @@
 ;; gptel integration (soft dependency).
 (declare-function ogent-gptel-request "ogent-gptel")
 (declare-function gptel-backend-p "ext:gptel-request" t t)
-(declare-function gptel--model-name "ext:gptel-request")
 (declare-function gptel-with-preset "ext:gptel" t t)
 (declare-function ogent-gptel-ensure-model-on-backend "ogent-gptel" (model backend))
 (declare-function ogent-anthropic-oauth-using-bearer-p "ogent-anthropic-oauth")
@@ -134,10 +133,6 @@ The original window remains selected - companion is shown but not focused."
        :warning)))
   t)
 
-(defun ogent-ui--backend-matches-provider-p (backend-object provider)
-  "Return non-nil when BACKEND-OBJECT has PROVIDER type."
-  (ogent-gptel-backend-matches-provider-p backend-object provider))
-
 (defun ogent-ui--resolve-backend (model)
   "Return the backend object for MODEL plist."
   (ogent-gptel-resolve-backend model))
@@ -146,15 +141,13 @@ The original window remains selected - companion is shown but not focused."
   "Extract @preset tokens from PROMPT.
 Returns a cons (CLEANED-PROMPT . PRESETS) where PRESETS is a list of
 preset name strings found in the prompt."
-  (let ((presets nil)
-        (available (ogent-presets-available))
-        (cleaned prompt))
-    (when available
-      (dolist (name available)
-        (let ((pattern (concat "\\s-*@" (regexp-quote name) "\\b\\s-*")))
-          (when (string-match (concat "@" (regexp-quote name) "\\b") cleaned)
-            (push name presets)
-            (setq cleaned (replace-regexp-in-string pattern " " cleaned))))))
+  (let ((cleaned prompt) presets)
+    (dolist (name (ogent-presets-available))
+      (let ((cookie (concat "@" (regexp-quote name) "\\b")))
+        (when (string-match cookie cleaned)
+          (push name presets)
+          (setq cleaned (replace-regexp-in-string
+                         (concat "\\s-*" cookie "\\s-*") " " cleaned)))))
     (cons (string-trim cleaned) (nreverse presets))))
 
 (defun ogent-ui--tool-settings ()
@@ -515,12 +508,10 @@ exists."
            (ignore-errors (org-entry-get nil "OGENT_FANOUT_GROUP" t)))
       (let (groups)
         (dolist (request (ogent-ui-active-requests))
-          (when-let ((group (and (eq (ogent-ui-request-buffer request)
-                                     (current-buffer))
-                                 (plist-get (ogent-ui-request-context request)
-                                            :fanout-group))))
-            (unless (member group groups)
-              (push group groups))))
+          (when-let* (((eq (ogent-ui-request-buffer request) (current-buffer)))
+                      (group (plist-get (ogent-ui-request-context request)
+                                        :fanout-group)))
+            (cl-pushnew group groups :test #'equal)))
         (and groups (null (cdr groups)) (car groups)))))
 
 ;;;###autoload
@@ -572,7 +563,7 @@ and survives sibling edits; BODY is the member's rendered plain-text
 response: the trimmed text between the headline's meta data and the
 next heading.  Return nil when GROUP has no subtree in the current
 buffer."
-  (when-let ((start (ogent-fanout--group-heading-marker group)))
+  (when-let* ((start (ogent-fanout--group-heading-marker group)))
     (org-with-wide-buffer
      (goto-char start)
      (let ((bound (save-excursion (org-end-of-subtree t t) (point)))
@@ -611,7 +602,7 @@ when MODEL has no response in MEMBERS."
 
 ;;;###autoload
 (defun ogent-fanout-compare (&optional group model-a model-b)
-  "Pairwise ediff two member responses of the fan-out GROUP at point.
+  "Compare two member responses of the fan-out GROUP at point with Ediff.
 GROUP defaults to the group at point (see
 `ogent-fanout--group-at-point').  A two-member group implies the
 pair; a larger group reads MODEL-A and MODEL-B with completion over

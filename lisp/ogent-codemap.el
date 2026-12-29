@@ -54,16 +54,15 @@ Alist of (FILE . MTIME) used to detect changes.")
 
 (defun ogent-codemap--format-mtime (file)
   "Return formatted modification time string for FILE."
-  (when-let ((mtime (ogent-codemap--get-file-mtime file)))
+  (when-let* ((mtime (ogent-codemap--get-file-mtime file)))
     (format-time-string "%Y-%m-%d %H:%M:%S" mtime)))
 
 (defun ogent-codemap--cache-stale-p (file)
   "Return non-nil if cache for FILE is stale or missing."
   (let ((entry (gethash file ogent-codemap--file-cache)))
     (or (null entry)
-        (let ((cached-mtime (plist-get entry :mtime))
-              (current-mtime (file-attribute-modification-time (file-attributes file))))
-          (not (equal cached-mtime current-mtime))))))
+        (not (equal (plist-get entry :mtime)
+                    (file-attribute-modification-time (file-attributes file)))))))
 
 (defun ogent-codemap--get-cached (file)
   "Return cached data for FILE, or nil if stale/missing."
@@ -100,17 +99,15 @@ FILE-TYPE is one of `elisp', `elisp-test', `org', `markdown'."
 (defun ogent-codemap--snapshot-files ()
   "Create a snapshot of current files and their mtimes.
 Return an alist of (FILE . MTIME)."
-  (let ((files (ogent-codemap--source-files)))
-    (mapcar (lambda (f)
-              (cons f (ogent-codemap--get-file-mtime f)))
-            files)))
+  (mapcar (lambda (file) (cons file (ogent-codemap--get-file-mtime file)))
+          (ogent-codemap--source-files)))
 
 (defun ogent-codemap--detect-changes ()
   "Detect file differences since last refresh.
 Return a plist with :added :modified :removed :unchanged file lists.
 Each list contains absolute file paths."
   (let* ((current-files (ogent-codemap--source-files))
-         (old-snapshot (or ogent-codemap--last-file-snapshot '()))
+         (old-snapshot ogent-codemap--last-file-snapshot)
          (old-files (mapcar #'car old-snapshot))
          (added nil)
          (modified nil)
@@ -140,15 +137,11 @@ Each list contains absolute file paths."
 (defun ogent-codemap--project-root ()
   "Return the project root, using project.el when available.
 Falls back to locating README.md or the current directory."
-  (or
-   ;; Try project.el (built-in since Emacs 28)
-   (when (fboundp 'project-current)
-     (when-let ((proj (project-current)))
-       (project-root proj)))
-   ;; Fallback: locate README.md
-   (locate-dominating-file default-directory "README.md")
-   ;; Last resort: current directory
-   default-directory))
+  (or (when-let* (((fboundp 'project-current))
+                  (proj (project-current)))
+        (project-root proj))
+      (locate-dominating-file default-directory "README.md")
+      default-directory))
 
 (defconst ogent-codemap--definition-rx
   (rx "(def" (or "un" "custom" "macro" "var")
@@ -357,7 +350,7 @@ Returns (START . END) positions, or nil if not found."
 (defun ogent-codemap--remove-section (buffer relative-path)
   "Remove the section for RELATIVE-PATH from BUFFER.
 Returns t if section was found and removed, nil otherwise."
-  (when-let ((bounds (ogent-codemap--section-bounds buffer relative-path)))
+  (when-let* ((bounds (ogent-codemap--section-bounds buffer relative-path)))
     (with-current-buffer buffer
       (let ((inhibit-read-only t))
         (delete-region (car bounds) (cdr bounds))))
@@ -374,9 +367,7 @@ Preserve any manual annotations.  FILE is an absolute path."
     (when bounds
       (with-current-buffer buffer
         (let ((old-text (buffer-substring-no-properties (car bounds) (cdr bounds))))
-          (setq old-annotations (ogent-codemap--extract-annotations old-text)))))
-    ;; Remove old section
-    (when bounds
+          (setq old-annotations (ogent-codemap--extract-annotations old-text))))
       (ogent-codemap--remove-section buffer relative))
     ;; Generate new content
     (let ((new-content
@@ -397,8 +388,7 @@ Preserve any manual annotations.  FILE is an absolute path."
                   (setq insert-point (line-beginning-position)))))
             ;; If no insertion point found, append at end
             (unless insert-point
-              (goto-char (point-max))
-              (setq insert-point (point))))
+              (setq insert-point (point-max))))
           ;; Insert new content
           (goto-char insert-point)
           (insert new-content)

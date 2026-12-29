@@ -173,11 +173,9 @@
 (defun ogent-issues--kanban-max-rows (grouped)
   "Return max number of issues in any column from GROUPED."
   (let ((max-count 0))
-    (dolist (col-def ogent-issues-kanban-columns)
-      (let ((count (length (cdr (assoc (car col-def) grouped)))))
-        (when (> count max-count)
-          (setq max-count count))))
-    max-count))
+    (dolist (col-def ogent-issues-kanban-columns max-count)
+      (let ((issues (cdr (assoc (car col-def) grouped))))
+        (setq max-count (max max-count (length issues)))))))
 
 (defun ogent-issues-kanban-move-left ()
   "Move issue at point to previous status column."
@@ -227,7 +225,7 @@ This guards against `load-path' modifications after initial load."
   (interactive)
   (ogent-issues--ensure-sibling-loadpath)
   (require 'ogent-issues-graph)
-  (if-let ((id (ogent-issues--current-issue-id)))
+  (if-let* ((id (ogent-issues--current-issue-id)))
       (ogent-issues-graph-view id)
     (ogent-issues-graph-view)))
 
@@ -236,7 +234,7 @@ This guards against `load-path' modifications after initial load."
   (interactive)
   (ogent-issues--ensure-sibling-loadpath)
   (require 'ogent-issues-graph)
-  (if-let ((id (ogent-issues--current-issue-id)))
+  (if-let* ((id (ogent-issues--current-issue-id)))
       (ogent-issues-graph-view id)
     (user-error "No issue at point")))
 

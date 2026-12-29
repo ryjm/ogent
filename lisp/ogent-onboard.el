@@ -119,12 +119,9 @@ Each provider can have :auth-type of `oauth' or `api-key'."
 
 (defun ogent-onboard--get-api-key (host)
   "Retrieve API key for HOST from auth-source."
-  (let ((found (car (auth-source-search :host host :max 1))))
-    (when found
-      (let ((secret (plist-get found :secret)))
-        (if (functionp secret)
-            (funcall secret)
-          secret)))))
+  (when-let* ((found (car (auth-source-search :host host :max 1)))
+              (secret (plist-get found :secret)))
+    (if (functionp secret) (funcall secret) secret)))
 
 (defun ogent-onboard--authinfo-file ()
   "Return the preferred authinfo path, retaining any encryption suffix."
@@ -168,9 +165,9 @@ Each provider can have :auth-type of `oauth' or `api-key'."
 
 (defun ogent-onboard--canonicalize-provider (provider)
   "Return PROVIDER with current built-in fields for known provider IDs."
-  (if-let ((built-in (ogent-onboard--provider-with-id
-                      (plist-get provider :id)
-                      ogent-onboard--built-in-providers)))
+  (if-let* ((built-in (ogent-onboard--provider-with-id
+                       (plist-get provider :id)
+                       ogent-onboard--built-in-providers)))
       (ogent-onboard--plist-add-missing built-in provider)
     provider))
 
@@ -287,10 +284,9 @@ Return the key, nil, or (KEY . FILE) when persistence was requested."
          (name (plist-get provider :name))
          (existing-key (or (ogent-onboard--get-api-key host)
                            (when env-var (getenv env-var)))))
-    (if existing-key
-        (if (y-or-n-p (format "Found existing API key for %s. Use it? " name))
-            existing-key
-          (ogent-onboard--prompt-for-key provider))
+    (if (and existing-key
+             (y-or-n-p (format "Found existing API key for %s. Use it? " name)))
+        existing-key
       (ogent-onboard--prompt-for-key provider))))
 
 (defun ogent-onboard--prompt-for-key (provider)
@@ -308,9 +304,9 @@ Return the key, nil, or (KEY . FILE) when persistence was requested."
 
 (defun ogent-onboard--oauth-api-key (provider)
   "Return PROVIDER's OAuth-derived API key, when one is exposed."
-  (when-let ((key-fn (plist-get provider :oauth-key)))
-    (when (fboundp key-fn)
-      (funcall key-fn))))
+  (when-let* ((key-fn (plist-get provider :oauth-key))
+              ((fboundp key-fn)))
+    (funcall key-fn)))
 
 (defun ogent-onboard--configure-oauth (provider)
   "Configure OAuth for PROVIDER.  Return non-nil on success."
@@ -610,7 +606,7 @@ source file.  Symlinks are resolved before the root is inferred."
   "Return the first ogent project root found from PATHS."
   (catch 'root
     (dolist (path paths)
-      (when-let ((root (ogent-onboard--source-root-from-path path)))
+      (when-let* ((root (ogent-onboard--source-root-from-path path)))
         (throw 'root root)))))
 
 (defun ogent-onboard--find-source-root ()

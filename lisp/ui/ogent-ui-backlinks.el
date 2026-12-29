@@ -11,13 +11,6 @@
 (require 'org-element)
 (require 'ogent-context)
 
-;; Forward declarations for org-roam integration (optional).
-;; `org-roam-node-file' is a cl-defstruct accessor, which check-declare
-;; cannot resolve, hence the FILEONLY flag.
-(declare-function org-roam-node-list "ext:org-roam-node")
-(declare-function org-roam-node-file "ext:org-roam-node" (node) t)
-
-;; Forward declaration for org-fold.
 (declare-function org-fold-show-context "org-fold")
 
 (defcustom ogent-backlinks-buffer-name "*ogent-backlinks*"
@@ -42,14 +35,13 @@ Respects `ogent-backlinks-max-buffers' limit for performance.
 Only scans already-open buffers; does not load org-roam files."
   (let ((buffers nil)
         (count 0))
-    ;; Collect open Org buffers
     (dolist (buf (buffer-list))
       (when (and (buffer-live-p buf)
                  (or (null ogent-backlinks-max-buffers)
-                     (< count ogent-backlinks-max-buffers)))
-        (when (eq (buffer-local-value 'major-mode buf) 'org-mode)
-          (push buf buffers)
-          (cl-incf count))))
+                     (< count ogent-backlinks-max-buffers))
+                 (eq (buffer-local-value 'major-mode buf) 'org-mode))
+        (push buf buffers)
+        (cl-incf count)))
     (nreverse buffers)))
 
 (defun ogent-backlinks--extract-context (pos buffer)
@@ -60,10 +52,9 @@ Returns a string of text surrounding the reference."
       (goto-char pos)
       (let* ((line-start (line-beginning-position))
              (line-end (line-end-position))
-             (start (max line-start
-                         (- pos (/ ogent-backlinks-context-chars 2))))
-             (end (min line-end
-                       (+ pos (/ ogent-backlinks-context-chars 2))))
+             (radius (/ ogent-backlinks-context-chars 2))
+             (start (max line-start (- pos radius)))
+             (end (min line-end (+ pos radius)))
              (text (buffer-substring-no-properties start end)))
         ;; Trim and add ellipsis if truncated
         (concat (if (> start line-start) "..." "")
@@ -103,7 +94,7 @@ of plists with :line, :pos, and :context."
   (cl-check-type handle string)
   (let ((results nil))
     (dolist (buffer (ogent-backlinks--org-buffers))
-      (when-let ((refs (ogent-backlinks--find-in-buffer handle buffer)))
+      (when-let* ((refs (ogent-backlinks--find-in-buffer handle buffer)))
         (push (cons buffer refs) results)))
     (nreverse results)))
 
@@ -120,7 +111,7 @@ data-returning helper for programmatic use; the user-facing command
 is `ogent-show-backlinks' (registry `b') - 9cm triage removed the
 autoload cookie and interactive form accordingly."
   (ogent-context--ensure-org)
-  (if-let ((handle (ogent-backlinks--handle-at-point)))
+  (if-let* ((handle (ogent-backlinks--handle-at-point)))
       (ogent-backlinks-for-handle handle)
     (user-error "No handle found for current heading")))
 
@@ -140,7 +131,7 @@ Handles the case where buffer is killed or position is invalid."
                                 (if (not (buffer-live-p buffer))
                                     (message "Buffer %s no longer exists" buffer-name-str)
                                   (pop-to-buffer buffer)
-                                  (if (and (>= pos (point-min)) (<= pos (point-max)))
+                                  (if (<= (point-min) pos (point-max))
                                       (progn
                                         (goto-char pos)
                                         (if (fboundp 'org-fold-show-context)
