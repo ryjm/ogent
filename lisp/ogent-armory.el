@@ -727,17 +727,17 @@ INCLUDE-VISIBLE controls whether hidden agents are included."
       (push "OGENT_AGENT is required" errors))
     (unless (ogent-armory--blank-to-nil (plist-get job :name))
       (push "Job heading is required" errors))
-    (when-let ((cron (ogent-armory--blank-to-nil (plist-get job :cron))))
+    (when-let* ((cron (ogent-armory--blank-to-nil (plist-get job :cron))))
       (unless (ogent-armory--cron-expression-p cron)
         (push (format "OGENT_CRON must have five fields: %s" cron) errors)))
-    (when-let ((heartbeat (ogent-armory--blank-to-nil
-                           (plist-get job :heartbeat))))
+    (when-let* ((heartbeat (ogent-armory--blank-to-nil
+                            (plist-get job :heartbeat))))
       (unless (ogent-armory--heartbeat-expression-p heartbeat)
         (push (format "OGENT_HEARTBEAT must be a number, interval, or five-field cron: %s"
                       heartbeat)
               errors)))
-    (when-let ((run-after (ogent-armory--blank-to-nil
-                           (plist-get job :run-after))))
+    (when-let* ((run-after (ogent-armory--blank-to-nil
+                            (plist-get job :run-after))))
       (unless (ogent-armory--time-expression-p run-after)
         (push (format "OGENT_RUN_AFTER must be a parseable time: %s"
                       run-after)
@@ -803,10 +803,9 @@ INCLUDE-VISIBLE controls whether hidden agents are included."
 
 (defun ogent-armory--status-symbol (status exit-status)
   "Return normalized session status from STATUS and EXIT-STATUS."
-  (cond
-   ((and exit-status (not (zerop exit-status))) "FAILED")
-   ((and status (not (string-blank-p status))) status)
-   (t "DONE")))
+  (if (and exit-status (not (zerop exit-status)))
+      "FAILED"
+    (or (ogent-armory--blank-to-nil status) "DONE")))
 
 (defun ogent-armory-read-session-file (file &optional agent-slug)
   "Read Armory session transcript FILE and return a plist.
@@ -1184,7 +1183,7 @@ failures silently so graph builds never fail on br state.  Only the
 JSONL export and `br show --json' carry dependency records; `br
 list --json' emits just a dependency count and cannot supply
 parents (see `ogent-issues-br--issue-parent')."
-  (when-let ((file (ogent-armory-cache-issues-jsonl root)))
+  (when-let* ((file (ogent-armory-cache-issues-jsonl root)))
     (condition-case nil
         (let ((lines (split-string
                       (with-temp-buffer
@@ -1378,12 +1377,11 @@ With FORCE non-nil, force nested session listing rebuilds."
               nodes)
         (push (ogent-armory--graph-edge armory-id node-id 'contains)
               edges)
-        (when-let ((session-id (plist-get app :session-id)))
-          (let ((session-node (format "session:%s/%s"
-                                      (plist-get app :agent)
-                                      session-id)))
-            (push (ogent-armory--graph-edge session-node node-id 'produced)
-                  edges)))))
+        (when-let* ((session-id (plist-get app :session-id))
+                    (session-node (format "session:%s/%s"
+                                          (plist-get app :agent) session-id)))
+          (push (ogent-armory--graph-edge session-node node-id 'produced)
+                edges))))
     (let ((jsonl-parents (ogent-armory--issues-jsonl-parents root)))
       (dolist (issue (ogent-armory--issue-links root))
         (let* ((issue-id (plist-get issue :issue-id))
@@ -1398,8 +1396,8 @@ With FORCE non-nil, force nested session listing rebuilds."
                 nodes)
           (push (ogent-armory--graph-edge armory-id node-id 'linked-issue)
                 edges)
-          (when-let ((parent (or (plist-get issue :issue-parent)
-                                 (cdr (assoc issue-id jsonl-parents)))))
+          (when-let* ((parent (or (plist-get issue :issue-parent)
+                                  (cdr (assoc issue-id jsonl-parents)))))
             (push (ogent-armory--graph-edge
                    (format "issue:%s" parent) node-id 'parent)
                   edges))

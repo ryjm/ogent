@@ -14,7 +14,6 @@
 (require 'ogent-ui)
 
 (declare-function ogent-task-comment "ogent-task")
-(declare-function ogent-workbench-comments "ogent-ui-workbench")
 (declare-function evil-visual-state-p "ext:evil-states")
 (declare-function evil-visual-range "ext:evil-states")
 
@@ -86,7 +85,7 @@
   "Persist RECORD as a readable Org heading unless its revision changed."
   (with-current-buffer (ogent-workbench--store)
     (org-with-wide-buffer
-     (if-let ((found (ogent-workbench--check-current record)))
+     (if-let* ((found (ogent-workbench--check-current record)))
          (progn
            (goto-char found)
            (delete-region found (save-excursion (org-end-of-subtree t t) (point))))
@@ -174,7 +173,7 @@
           (ogent-workbench--decorate record))
         (remhash (plist-get record :id) cached)))
     (maphash (lambda (_id old)
-               (when-let ((overlay (plist-get old :overlay)))
+               (when-let* ((overlay (plist-get old :overlay)))
                  (delete-overlay overlay)))
              cached)
     (setq-local ogent-workbench--records (nreverse records))))
@@ -202,7 +201,7 @@
 
 (defun ogent-workbench--decorate (record)
   "Show a local, theme-aware marker for RECORD."
-  (when-let ((old (plist-get record :overlay))) (delete-overlay old))
+  (when-let* ((old (plist-get record :overlay))) (delete-overlay old))
   (when (member (plist-get record :status) '("open" "kept" "proposed"))
     (condition-case nil
         (let* ((bounds (ogent-workbench--anchor record))
@@ -349,7 +348,7 @@ In a delegated task patch, attach the comment to the current diff hunk."
             (cl-mapc
              (lambda (edit record)
                (puthash (ogent-edit-id edit) record ogent-workbench--edits)
-               (when-let ((old (plist-get record :proposal)))
+               (when-let* ((old (plist-get record :proposal)))
                  (setf (ogent-edit-status old) 'superseded)
                  (remhash (ogent-edit-id old) ogent-workbench--edits)
                  (ogent-edit--resolve (list old) 'superseded))
@@ -369,7 +368,7 @@ In a delegated task patch, attach the comment to the current diff hunk."
 
 (defun ogent-workbench--resolved (edit)
   "Protect an accepted EDIT or reopen its rejected comment."
-  (when-let ((record (gethash (ogent-edit-id edit) ogent-workbench--edits)))
+  (when-let* ((record (gethash (ogent-edit-id edit) ogent-workbench--edits)))
     (remhash (ogent-edit-id edit) ogent-workbench--edits)
     (with-current-buffer (ogent-edit-source-buffer edit)
       (if (memq (ogent-edit-status edit) '(accepted applied resolved))
@@ -416,10 +415,13 @@ INSTRUCTION adds a shared direction for the complete revision."
                                               :draft (or (plist-get r :draft) (plist-get r :text))
                                               :comment (plist-get r :note))) records))))))
       (puthash id (list :id id :buffer source :records records
-			:snapshot (mapcar (lambda (r)
-                                            (cons (plist-get r :id)
-                                                  (list (plist-get r :text) (plist-get r :note)
-							(plist-get r :draft)))) records))
+                        :snapshot
+                        (mapcar (lambda (r)
+                                  (list (plist-get r :id)
+                                        (plist-get r :text)
+                                        (plist-get r :note)
+                                        (plist-get r :draft)))
+                                records))
                ogent-workbench--runs)
       (condition-case err
           (let ((request
@@ -444,7 +446,7 @@ INSTRUCTION adds a shared direction to the batch."
 
 (defun ogent-workbench--abandon (context)
   "Release the revision in CONTEXT when recovery cannot dispatch."
-  (when-let ((id (plist-get context :workbench-run)))
+  (when-let* ((id (plist-get context :workbench-run)))
     (remhash id ogent-workbench--runs)))
 
 (add-hook 'ogent-ui-fallback-abandoned-hook #'ogent-workbench--abandon)
