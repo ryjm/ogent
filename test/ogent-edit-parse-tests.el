@@ -208,6 +208,14 @@ d
           (should (string= (ogent-edit-id (nth 1 edits)) "ogent-edit-002")))
       (kill-buffer source-buffer))))
 
+(ert-deftest ogent-edit-parse/distinct-response-ids ()
+  "Assign distinct IDs even when two responses contain identical edits."
+  (with-temp-buffer
+    (let* ((text "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE")
+           (first (car (ogent-edit-parse-response text (current-buffer))))
+           (second (car (ogent-edit-parse-response text (current-buffer)))))
+      (should-not (equal (ogent-edit-id first) (ogent-edit-id second))))))
+
 ;;; Text Normalization Tests
 
 (ert-deftest ogent-edit-parse/normalize-trailing-newline ()
@@ -570,7 +578,7 @@ The >>>>>>> symbol appears in docs sometimes.")
       (kill-buffer source-buffer))))
 
 (ert-deftest ogent-edit-parse/structured-matches-text-parser ()
-  "Structured payload yields structs identical to text-parser output."
+  "Match text-parser edit contents while assigning fresh IDs."
   (let ((source-buffer (get-buffer-create "*structured-parity*")))
     (unwind-protect
         (let* ((text-response "<<<<<<< SEARCH
@@ -601,8 +609,8 @@ The >>>>>>> symbol appears in docs sometimes.")
           (cl-loop for text-edit in text-edits
                    for structured-edit in structured-edits
                    do (progn
-                        (should (string= (ogent-edit-id text-edit)
-                                         (ogent-edit-id structured-edit)))
+                        (should-not (equal (ogent-edit-id text-edit)
+                                           (ogent-edit-id structured-edit)))
                         (should (string= (ogent-edit-old-text text-edit)
                                          (ogent-edit-old-text structured-edit)))
                         (should (string= (ogent-edit-new-text text-edit)
@@ -714,22 +722,16 @@ it in an object with an \"items\" field."
                         :type 'ogent-edit-structured-invalid))
       (kill-buffer source-buffer))))
 
-(ert-deftest ogent-edit-parse/structured-id-counter-resets ()
-  "Structured parsing restarts the edit ID sequence per response."
-  (let ((source-buffer (get-buffer-create "*structured-ids*")))
-    (unwind-protect
-        (let* ((response (concat
-                          "[{\"file\": \"a.el\", \"search\": \"one\", \"replace\": \"1\"},"
-                          " {\"file\": \"a.el\", \"search\": \"two\", \"replace\": \"2\"}]"))
-               (edits (ogent-edit-parse-structured-response response source-buffer)))
-          (should (equal (mapcar #'ogent-edit-id edits)
-                         '("ogent-edit-001" "ogent-edit-002")))
-          ;; A second parse restarts the sequence.
-          (should (equal (mapcar #'ogent-edit-id
-                                 (ogent-edit-parse-structured-response
-                                  response source-buffer))
-                         '("ogent-edit-001" "ogent-edit-002"))))
-      (kill-buffer source-buffer))))
+(ert-deftest ogent-edit-parse/structured-id-counter-increments ()
+  "Continue the edit ID sequence across structured responses."
+  (with-temp-buffer
+    (let ((ogent-edit--counter 0)
+          (response "[{\"file\":\"a.el\",\"search\":\"one\",\"replace\":\"1\"}]"))
+      (dolist (expected '("ogent-edit-001" "ogent-edit-002"))
+        (should (equal (mapcar #'ogent-edit-id
+                               (ogent-edit-parse-structured-response
+                                response (current-buffer)))
+                       (list expected)))))))
 
 (provide 'ogent-edit-parse-tests)
 ;;; ogent-edit-parse-tests.el ends here

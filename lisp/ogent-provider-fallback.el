@@ -295,6 +295,11 @@ interactive sessions; otherwise log the failure and stop.  Return
                (ogent-provider-error-message-string error-message))
       'give-up)))
 
+(defun ogent-provider--notify-scheduled (context timer)
+  "Pass TIMER to the scheduling callback in CONTEXT, if present."
+  (when-let* ((notify (plist-get context :on-scheduled)))
+    (funcall notify timer)))
+
 (defun ogent-provider-handle-error (context)
   "Recover headlessly from the failed model request in CONTEXT.
 CONTEXT is a plist with these keys:
@@ -306,6 +311,7 @@ CONTEXT is a plist with these keys:
               caller should call `ogent-provider-handle-error' again
               with that CONTEXT, storing the new failure under
               :error.
+  :on-scheduled - optional function to receive the retry or failover timer.
   :attempt  - retries already performed against :model, default 0.
   :tried    - list of model ids already attempted.
 Classify :error with `ogent-provider-classify-error', then retry
@@ -322,13 +328,15 @@ of `retry', `failover', `login-offer', or `give-up'."
     (cond
      ((and (eq class 'transient) dispatch model-id
            (< attempt (ogent-provider-model-max-retries model-id)))
-      (ogent-provider--schedule-retry model-id context attempt)
+      (ogent-provider--notify-scheduled
+       context (ogent-provider--schedule-retry model-id context attempt))
       'retry)
      ((and (memq class '(transient auth)) dispatch)
       (let ((candidate (ogent-provider-failover-candidate context)))
         (if candidate
             (progn
-              (ogent-provider--schedule-failover candidate context)
+              (ogent-provider--notify-scheduled
+               context (ogent-provider--schedule-failover candidate context))
               'failover)
           (ogent-provider--finish context class))))
      (t (ogent-provider--finish context class)))))
