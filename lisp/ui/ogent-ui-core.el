@@ -99,6 +99,17 @@ When non-nil, requests are dispatched to all listed models concurrently.")
 
 (defvar ogent-response-function)
 
+(cl-defstruct ogent-ui-tool-state
+  "Track tool deliveries for one request, including its continuation rounds."
+  (calls (make-hash-table :test #'equal))
+  (callbacks (make-hash-table :test #'eq))
+  (results (make-hash-table :test #'equal))
+  (round 0)
+  provider-round  ; Optional explicit round number
+  uses  ; Provider list identity, or a boolean announcement
+  result-batch  ; Last result list, also used to identify unannounced rounds
+  unsafe-tools)
+
 (cl-defstruct ogent-ui-request
   id model context prompt buffer marker closed preset
   status start-time end-time gptel-handle source-buffer
@@ -106,6 +117,8 @@ When non-nil, requests are dispatched to all listed models concurrently.")
   request-heading-pos  ; Marker at the request's headline
   response-heading-level  ; Org level of the response headline
   paused-response  ; Stores partial response when paused for resume
+  tool-settings  ; Source tool selection and approval policy
+  (tool-state (make-ogent-ui-tool-state))
   handled-tool-use  ; Identity of the :tool-use payload already dispatched
   wire-prompt  ; Immutable prompt and completed history captured at dispatch
   send-args  ; Immutable system and transport options captured at dispatch

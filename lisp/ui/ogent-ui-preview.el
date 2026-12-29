@@ -66,9 +66,7 @@
 
 (defun ogent-ui--preview-token-header (payload)
   "Return the token-budget header line for PAYLOAD.
-Call with the companion buffer current so the effective model (Org
-property, session, project, default) resolves exactly as dispatch
-would.  When the dispatcher holds a multi-model fan-out selection,
+When the dispatcher holds a multi-model fan-out selection,
 the line shows the member-count multiplication; the warn threshold
 comes from the effective model's :context-window (see
 `ogent-ui-token-budget-line')."
@@ -220,7 +218,8 @@ When invoked from a non-Org buffer, includes source buffer context."
                         source-buffer region-start region-end org-point)
                        org-point))
              (payload (ogent-ui--render-prompt (ogent-ui--preview-prompt) context))
-             (budget-header (ogent-ui--preview-token-header payload))
+             (budget-header (with-current-buffer source-buffer
+                              (ogent-ui--preview-token-header payload)))
              (buffer (ogent-ui--context-buffer)))
         (with-current-buffer buffer
           (let ((previous ogent-ui--previous-context))
@@ -276,7 +275,8 @@ If visible, close it.  Otherwise, show it in a popup without switching focus."
                           source-buffer region-start region-end org-point)
                          org-point))
                (payload (ogent-ui--render-prompt (ogent-ui--preview-prompt) context))
-               (budget-header (ogent-ui--preview-token-header payload))
+               (budget-header (with-current-buffer source-buffer
+                                (ogent-ui--preview-token-header payload)))
                (buffer (ogent-ui--context-buffer)))
           (with-current-buffer buffer
             (insert payload)
@@ -296,28 +296,20 @@ If visible, close it.  Otherwise, show it in a popup without switching focus."
   (interactive)
   (if (ogent-ui--context-preview-visible-p)
       (ogent-ui--close-context-preview)
-    (let* ((source-buffer (current-buffer))
-           (region-start (when (use-region-p) (region-beginning)))
-           (region-end (when (use-region-p) (region-end)))
-           (org-point (ogent-ask--org-scope-point))
-           (companion (ogent-ui--ensure-companion-context)))
-      (with-current-buffer companion
-        (let* ((context (ogent-context-build-with-source
-                         source-buffer region-start region-end org-point))
-               (payload (ogent-ui--render-prompt (ogent-ui--preview-prompt) context))
-               (budget-header (ogent-ui--preview-token-header payload))
-               (buffer (ogent-ui--context-buffer)))
-          (with-current-buffer buffer
-            (insert payload)
-            (setq header-line-format budget-header)
-            (goto-char (point-min)))
-          (setq ogent-ui--context-preview-window
-                (display-buffer buffer
-                                '((display-buffer-in-side-window)
-                                  (side . bottom)
-                                  (slot . -1)
-                                  (window-height . 10)
-                                  (preserve-size . (nil . t))))))))))
+    (let* ((payload (ogent-ask--prompt (ogent-ui--preview-prompt)))
+           (budget-header (ogent-ui--preview-token-header payload))
+           (buffer (ogent-ui--context-buffer)))
+      (with-current-buffer buffer
+        (insert payload)
+        (setq header-line-format budget-header)
+        (goto-char (point-min)))
+      (setq ogent-ui--context-preview-window
+            (display-buffer buffer
+                            '((display-buffer-in-side-window)
+                              (side . bottom)
+                              (slot . -1)
+                              (window-height . 10)
+                              (preserve-size . (nil . t))))))))
 
 (provide 'ogent-ui-preview)
 ;;; ogent-ui-preview.el ends here

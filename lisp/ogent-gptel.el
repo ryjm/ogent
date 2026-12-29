@@ -16,12 +16,16 @@
 (defvar gptel--known-backends)
 (defvar gptel-backend)
 (defvar gptel-tools)
+(defvar gptel-request--handlers)
+(declare-function gptel-make-fsm "ext:gptel-request" t t)
 (defvar gptel-use-tools)
 (defvar gptel-model)
 (defvar gptel--request-params)
 (defvar gptel-org-convert-response)
 (defvar ogent-tools-project-root)
 (defvar ogent-tool-request-active-function)
+(defvar ogent-gptel--tool-settings nil
+  "Tool settings captured for the pending request.")
 (declare-function gptel-tool-function "ext:gptel-request" t t)
 (declare-function gptel--fsm-transition "ext:gptel-request")
 (declare-function gptel-abort "ext:gptel-request")
@@ -105,6 +109,14 @@ the cache-write surcharge."
   "Set BACKEND's advertised model list to MODELS."
   (aset backend (cl-struct-slot-offset 'gptel-backend 'models) models))
 
+(defun ogent-gptel-backend-lists-model-p (backend id)
+  "Return non-nil when BACKEND advertises model ID."
+  (and backend id (fboundp 'gptel-backend-p) (gptel-backend-p backend)
+       (fboundp 'gptel-backend-models)
+       (cl-some (lambda (candidate)
+                  (equal id (ogent-gptel-model-display-name candidate)))
+                (gptel-backend-models backend))))
+
 (defun ogent-gptel-ensure-model-on-backend (model backend)
   "Ensure MODEL is listed in gptel BACKEND before `gptel-request'.
 
@@ -117,11 +129,11 @@ new model ids must be added to the live backend or transcripts can claim
     (ogent-gptel--copy-missing-model-props model-id symbol)
     (when-let ((description (plist-get model :description)))
       (put symbol :description description))
-    (when-let ((models (and (fboundp 'gptel-backend-models)
-                            (gptel-backend-models backend))))
-      (unless (memq symbol models)
-        (ogent-gptel--set-backend-models
-         backend (append models (list symbol)))))
+    (when (and backend (fboundp 'gptel-backend-models))
+      (let ((models (gptel-backend-models backend)))
+        (unless (or (memq symbol models) (member model-id models))
+          (ogent-gptel--set-backend-models
+           backend (append models (list symbol))))))
     symbol))
 
 (defun ogent-gptel-tool-request-params (model)
@@ -165,10 +177,18 @@ outside ogent never inherits a silently downgraded reasoning effort."
 
 (defun ogent-gptel-validate-endpoint (model backend)
   "Validate MODEL against BACKEND and the pending tool configuration."
-  (let ((endpoint (ogent-gptel-endpoint backend))
-        (tools (and gptel-use-tools gptel-tools)))
-    (when (and endpoint (plist-member model :endpoints)
-               (or (not (memq endpoint (plist-get model :endpoints)))
+  (let* ((endpoint (ogent-gptel-endpoint backend))
+         (endpoints (plist-get model :endpoints))
+         (tools (and gptel-use-tools gptel-tools))
+         ;; A listed model on a gateway can cross API families.  Keep
+         ;; native Chat versus Responses restrictions within that family.
+         (gateway (and (eq backend (plist-get model :selected-backend))
+                       (if (eq endpoint 'messages)
+                           (not (memq 'messages endpoints))
+                         (equal endpoints '(messages)))
+                       (ogent-gptel-backend-lists-model-p backend (plist-get model :id)))))
+    (when (and endpoint (plist-member model :endpoints) (not gateway)
+               (or (not (memq endpoint endpoints))
                    (and tools (plist-get model :tools-endpoints)
                         (not (memq endpoint
                                    (plist-get model :tools-endpoints))))))
@@ -197,14 +217,51 @@ outside ogent never inherits a silently downgraded reasoning effort."
       (aset copy (cl-struct-slot-offset 'gptel-backend 'header) header)
       copy)))
 
+(defun ogent-gptel--call-with-tool-settings (settings function &rest args)
+  "Apply FUNCTION to ARGS with the request's tool SETTINGS."
+  (let ((source (alist-get 'ogent-tool-approval-buffer settings)))
+    ;; Read the current list for every invocation.  Never bind the source
+    ;; list itself, including the default shared by two non-local buffers.
+    (when (and source (not (eq source (current-buffer))))
+      (cond
+       ((not (buffer-live-p source))
+        ;; Never inherit the companion's permissions after source teardown.
+        (push '(ogent-tool-allow-list) settings))
+       ((or (local-variable-p 'ogent-tool-allow-list source)
+            (local-variable-p 'ogent-tool-allow-list))
+        (push (cons 'ogent-tool-allow-list
+                    (buffer-local-value 'ogent-tool-allow-list source))
+              settings))))
+    (cl-progv (mapcar #'car settings) (mapcar #'cdr settings)
+      (apply function args))))
+
+(defun ogent-gptel--tool-fsm (buffer settings)
+  "Build a request FSM checking tool SETTINGS inside BUFFER."
+  (let* ((handlers (copy-alist gptel-request--handlers))
+         (tools (alist-get 'TOOL handlers)))
+    ;; gptel decides whether to ask for confirmation in TOOL, after send
+    ;; has returned and before any wrapped tool function can run.
+    (setf (alist-get 'TOOL handlers)
+          (list (lambda (fsm)
+                  (with-current-buffer buffer
+                    (ogent-gptel--call-with-tool-settings
+                     settings (lambda ()
+                                (dolist (handler tools)
+                                  (funcall handler fsm))))))))
+    (gptel-make-fsm :handlers handlers)))
+
 (defun ogent-gptel-request (prompt &rest args)
   "Send PROMPT with ARGS after validating the effective gptel configuration.
-Validate after presets have bound their backend, model and tools.  Evaluate
-headers before gptel can spawn a transport child."
-  (let ((model (and (fboundp 'ogent-models-get)
-                    (ogent-models-get
-                     (ogent-gptel-model-display-name
-                      (and (boundp 'gptel-model) gptel-model))))))
+Use :ogent-model to retain a verified backend and wire alias across presets.
+Evaluate headers before gptel can spawn a transport child."
+  (let* ((id (ogent-gptel-model-display-name (bound-and-true-p gptel-model)))
+         (selection (plist-get args :ogent-model))
+         (model (or (and (equal id (plist-get selection :id))
+                         (eq (bound-and-true-p gptel-backend)
+                             (plist-get selection :selected-backend))
+                         selection)
+                    (and (fboundp 'ogent-models-get) (ogent-models-get id)))))
+    (cl-remf args :ogent-model)
     (when model
       (ogent-gptel-validate-endpoint model (and (boundp 'gptel-backend) gptel-backend))
       (when (and (fboundp 'gptel-backend-p) (gptel-backend-p gptel-backend))
@@ -232,6 +289,13 @@ headers before gptel can spawn a transport child."
                    gptel-backend (cons copy (gptel-backend-models gptel-backend)))
                   copy)
               (and (boundp 'gptel-model) gptel-model))))
+      (when (and gptel-tools ogent-gptel--tool-settings
+                 (boundp 'gptel-request--handlers) (fboundp 'gptel-make-fsm)
+                 (not (plist-member args :fsm)))
+        (setq args (plist-put args :fsm
+                              (ogent-gptel--tool-fsm
+                               (or (plist-get args :buffer) (current-buffer))
+                               ogent-gptel--tool-settings))))
       (apply #'gptel-request prompt args))))
 
 (defun ogent-gptel--merge-params (params overrides)
@@ -267,6 +331,7 @@ late result into the request or advance its state after cancellation."
   "Copy TOOLS with their execution bound to the request's workspace."
   (let ((root (or (and (boundp 'ogent-tools-project-root) ogent-tools-project-root)
                   default-directory))
+        (settings ogent-gptel--tool-settings)
         (active (bound-and-true-p ogent-tool-request-active-function)))
     (mapcar
      (lambda (tool)
@@ -285,11 +350,45 @@ late result into the request or advance its state after cancellation."
                          (ogent-tool-request-active-function
                           (or active (bound-and-true-p ogent-tool-request-active-function)))
                          (default-directory root))
-                     (apply function values))))
+                     (apply #'ogent-gptel--call-with-tool-settings
+                            settings function values))))
            copy)))
      tools)))
 
+(defun ogent-gptel--validate-selection (model backend)
+  "Return BACKEND if it can serve the explicitly selected MODEL."
+  (let* ((id (plist-get model :id))
+         (entry (and (fboundp 'ogent-models-get) (ogent-models-get id)))
+         (canonical (plist-get entry :id))
+         (provider (plist-get entry :backend))
+         (provider (if (stringp provider)
+                       (intern (concat "gptel-" provider))
+                     provider)))
+    (unless (and backend (fboundp 'gptel-backend-p) (gptel-backend-p backend)
+                 (fboundp 'gptel-backend-models))
+      (user-error "Selected backend for %s is unavailable" id))
+    (unless (or (ogent-gptel-backend-lists-model-p backend id)
+                (and (not (equal canonical id))
+                     (ogent-gptel-backend-lists-model-p backend canonical)))
+      ;; Only extend the registry provider.  A proxy's own list is authoritative.
+      (when (and entry
+                 (or (eq provider backend)
+                     (ogent-gptel-backend-matches-provider-p backend provider)
+                     (and (symbolp provider) (boundp provider)
+                          (gptel-backend-p (symbol-value provider))
+                          (eq (type-of (symbol-value provider)) (type-of backend)))))
+        (ogent-gptel-ensure-model-on-backend entry backend))
+      (unless (ogent-gptel-backend-lists-model-p backend canonical)
+        (user-error "Selected backend does not support model %s" id)))
+    backend))
+
 (defun ogent-gptel-resolve-backend (model)
+  "Resolve MODEL, honoring a concrete selection before registry defaults."
+  (if (plist-member model :selected-backend)
+      (ogent-gptel--validate-selection model (plist-get model :selected-backend))
+    (ogent-gptel--registry-backend model)))
+
+(defun ogent-gptel--registry-backend (model)
   "Return the backend object for MODEL plist."
   (let ((backend (plist-get model :backend)))
     (setq backend

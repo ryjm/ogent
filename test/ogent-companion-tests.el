@@ -108,6 +108,86 @@ footprint."
         (kill-buffer companion)))
     (setq buffer-file-name nil)))
 
+(ert-deftest ogent-companion-separates-same-named-sources ()
+  "Keep distinct histories and reverse links for files sharing a basename."
+  (let ((ogent-companion-persist-links nil)
+        first second)
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local buffer-file-name (expand-file-name "dir-a/main.el"))
+          (setq first (ogent-companion-get-or-create))
+          (let ((source (current-buffer)))
+            (with-current-buffer first (insert "First history\n"))
+            (with-temp-buffer
+              (setq-local buffer-file-name (expand-file-name "dir-b/main.el"))
+              (setq second (ogent-companion-get-or-create))
+              (should-not (eq first second))
+              (should (eq (ogent-companion-source-buffer second) (current-buffer)))
+              (should (eq (ogent-companion-source-buffer first) source))
+              (with-current-buffer second
+                (should-not (string-match-p "First history" (buffer-string)))
+                (insert "Second history\n")
+                (setq-local ogent-companion--source-id nil))
+              ;; Reciprocal links repair lost metadata, one-way links do not.
+              (should (eq second (ogent-companion--get-linked-buffer)))
+              (setq-local ogent-companion--linked-buffer first)
+              (should-not (ogent-companion--get-linked-buffer))
+              (should-not (ogent-companion--get-linked-buffer second)))
+            (should (eq first (ogent-companion-get-or-create)))
+            (with-current-buffer first
+              (should-not (string-match-p "Second history" (buffer-string))))))
+      (when (buffer-live-p first) (kill-buffer first))
+      (when (buffer-live-p second) (kill-buffer second)))))
+
+(ert-deftest ogent-companion-preserves-transcript-through-save-and-rename ()
+  "Keep the same transcript through mode changes, first save and rename."
+  (let* ((dir (ogent-test--provision-store-directory 'companion))
+         (first (expand-file-name "first.txt" dir))
+         (second (expand-file-name "second.txt" dir))
+         (ogent-companion-persist-links nil)
+         companion)
+    (unwind-protect
+        (progn
+          (with-temp-buffer
+            (setq companion (ogent-companion-get-or-create))
+            (with-current-buffer companion (insert "Saved history\n"))
+            (text-mode)
+            (should (eq companion (ogent-companion-get-or-create)))
+            (write-file first)
+            (should (eq companion (ogent-companion-get-or-create)))
+            (should (equal (file-truename first)
+                           (buffer-local-value 'ogent-companion--source-id companion)))
+            (rename-file first second)
+            (set-visited-file-name second t t)
+            (should (eq (current-buffer) (ogent-companion-source-buffer companion)))
+            (should (eq companion (ogent-companion-get-or-create)))
+            (should (equal (file-truename second)
+                           (buffer-local-value 'ogent-companion--source-id companion))))
+          ;; Reopening the same file can also repair a dead reverse link.
+          (with-temp-buffer
+            (setq-local buffer-file-name second)
+            (should (eq companion (ogent-companion-get-or-create)))
+            (should (eq (current-buffer) (ogent-companion-source-buffer companion)))
+            (with-current-buffer companion
+              (should (string-match-p "Saved history" (buffer-string))))))
+      (when (buffer-live-p companion) (kill-buffer companion)))))
+
+(ert-deftest ogent-companion-migrates-symlink-registry-key ()
+  "Move a saved link from its old symlink spelling to the canonical path."
+  (let* ((dir (ogent-test--provision-store-directory 'companion))
+         (target (expand-file-name "target.txt" dir))
+         (alias (expand-file-name "alias.txt" dir))
+         (ogent-companion-link-registry-file (expand-file-name "links.el" dir)))
+    (make-empty-file target)
+    (make-symbolic-link target alias)
+    (ogent-companion--write-link-registry (list (cons alias "*ogent:old*")))
+    (with-temp-buffer
+      (setq-local buffer-file-name alias)
+      (should (equal "*ogent:old*"
+                     (ogent-companion--lookup-persistent-link (current-buffer))))
+      (should (equal (ogent-companion--read-link-registry)
+                     (list (cons (file-truename target) "*ogent:old*")))))))
+
 (ert-deftest ogent-companion-saves-link-to-file-local ()
   "Companion link is saved to buffer-local variable.
 Fake file-backed buffer (bound `buffer-file-name'); registry writes
@@ -245,6 +325,13 @@ footprint."
             ;; Should have no link
             (should-not (ogent-companion--get-linked-buffer text-buffer))
             (should-not (ogent-companion--get-linked-buffer companion))
+            (let ((next (ogent-companion-get-or-create)))
+              (unwind-protect
+                  (progn
+                    (should-not (eq next companion))
+                    (ogent-companion-unlink next)
+                    (should-not (ogent-companion--find-live text-buffer)))
+                (kill-buffer next)))
             (kill-buffer companion)))
       (kill-buffer text-buffer))))
 

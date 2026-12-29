@@ -11,6 +11,68 @@
 (require 'inline-diff)
 (defvar ogent-tool-request-active-function)
 
+(ert-deftest ogent-ui-toolcalls-distinguish-rounds-and-call-positions ()
+  "Run identical calls at distinct positions once each per provider round."
+  (let ((state (make-ogent-ui-tool-state))
+        (starts 0) results)
+    (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+              ((symbol-function 'gptel-tool-async) #'ignore)
+              ((symbol-function 'gptel-tool-function)
+               (lambda (_) (lambda () (cl-incf starts)))))
+      (dolist (round '(1 1 2 2))
+        (let ((pending (cl-loop repeat 2
+                                collect (list 'probe nil
+                                              (lambda (value) (push value results))))))
+          (ogent-ui--complete-pending-tools pending state (list :tool-round round))))
+      (should (equal (nreverse results) '(1 2 3 4)))
+      (should (= starts 4)))))
+
+(ert-deftest ogent-ui-toolcalls-blank-ids-preserve-parallel-continuations ()
+  "Run every parallel tool with a blank ID and finish each continuation."
+  (let* ((state (make-ogent-ui-tool-state))
+         (starts 0) results
+         (info '(:tool-use ((:id "") (:id "") (:id " \t"))))
+         (pending (cl-loop for tag in '(a b c)
+                           collect (list 'probe nil (apply-partially
+                                                     (lambda (key value)
+                                                       (push (cons key value) results))
+                                                     tag)))))
+    (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+              ((symbol-function 'gptel-tool-async) #'ignore)
+              ((symbol-function 'gptel-tool-function)
+               (lambda (_) (lambda () (cl-incf starts)))))
+      (ogent-ui--complete-pending-tools pending state info)
+      (ogent-ui--complete-pending-tools pending state info)
+      (should (equal (nreverse results) '((a . 1) (b . 2) (c . 3)))))))
+
+(ert-deftest ogent-ui-toolcalls-reuse-id-in-new-provider-list ()
+  "Honor the same provider ID in two different rounds."
+  (let ((state (make-ogent-ui-tool-state))
+        (starts 0) results)
+    (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+              ((symbol-function 'gptel-tool-async) #'ignore)
+              ((symbol-function 'gptel-tool-function)
+               (lambda (_) (lambda () (cl-incf starts)))))
+      (dotimes (_ 2)
+        (let* ((info (list :tool-use (list (list :id "call_0" :name "probe"))))
+               (pending (list (list 'probe nil (lambda (value) (push value results)))))
+               (batch '((probe nil "ok"))))
+          (ogent-ui--complete-pending-tools pending state info)
+          (ogent-ui--complete-pending-tools pending state info)
+          (should (ogent-ui--new-tool-entries state batch info t))
+          (should-not (ogent-ui--new-tool-entries state batch info t))))
+      (should (equal results '(2 1)))
+      (should (= 2 (ogent-ui-tool-state-round state))))))
+
+(ert-deftest ogent-ui-toolcalls-bare-id-with-new-continuation ()
+  "Keep a fresh continuation when no provider list establishes identity."
+  (let ((state (make-ogent-ui-tool-state))
+        (info '(:call-id "call_0")))
+    (dolist (continuation '(ignore identity))
+      (let ((pending (list (list 'probe nil continuation))))
+        (should (ogent-ui--new-tool-entries state pending info))
+        (should-not (ogent-ui--new-tool-entries state pending info))))))
+
 (defun ogent-ui-toolcalls-tests--break-ledger-file (file)
   "Make original ledger FILE unwritable and return its retained start copy."
   (let ((started (concat file ".started")))
@@ -277,11 +339,16 @@
   "Apply the reviewed replacement when disk and visiting buffers are clean."
   (ogent-ui-toolcalls-tests--with-target
     (with-temp-file file (insert "old old"))
-    (let ((id (ogent-ui--show-diff-for-tool
-               "edit-file" (list :file_path file :old_string "old"
-                                 :new_string "new" :replace_all t))))
+    (let* ((state (make-ogent-ui-tool-state))
+           (id (let ((ogent-tool-execution-start-function
+                      (apply-partially #'ogent-ui--note-tool-effect state)))
+                 (ogent-ui--show-diff-for-tool
+                  "edit-file" (list :file_path file :old_string "old"
+                                    :new_string "new" :replace_all t)))))
+      (should-not (ogent-ui-tool-state-unsafe-tools state))
       (goto-char (point-min))
       (should (ogent-diff-accept))
+      (should (member "edit-file" (ogent-ui-tool-state-unsafe-tools state)))
       (should (eq (plist-get (gethash id ogent-ui--pending-diffs) :status) 'applied))
       (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
                      "new new")))))

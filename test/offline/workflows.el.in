@@ -235,6 +235,46 @@
   (cl-incf ogent-offline--executions)
   (concat "Read " text))
 
+(ert-deftest ogent-offline-companion-confirmation-and-always-allow ()
+  "Confirm in a permissive companion and save approval in the source."
+  (with-temp-buffer
+    (setq-local gptel-confirm-tool-calls t
+                ogent-tool-require-approval t
+                ogent-tool-allow-list nil)
+    (let ((settings (ogent-ui--tool-settings))
+          (ogent-tool--denied-tools nil)
+          (gptel--known-tools nil)
+          (prompts 0) pending fsm)
+      (with-temp-buffer
+        (org-mode)
+        (setq-local gptel-confirm-tool-calls nil
+                    ogent-tool-require-approval nil
+                    ogent-tool-allow-list '("probe"))
+        (let* ((ogent-gptel--tool-settings settings)
+               (gptel-backend (ogent-offline--backend 'chat))
+               (gptel-model 'gpt-4o-mini)
+               (gptel-use-tools t)
+               (gptel-tools
+                (list (gptel-make-tool
+                       :name "probe" :description "Fixture" :args nil
+                       :async t :function (lambda (_done)
+                                            (ogent-tool-approval-check "probe" nil))))))
+          (setq fsm (ogent-gptel-request
+                     "Fixture" :dry-run t
+                     :callback (lambda (response _info) (setq pending response)))))
+        (cl-letf (((symbol-function 'ogent-tool--prompt-approval)
+                   (lambda (&rest _) (cl-incf prompts) 'always)))
+          (plist-put (gptel-fsm-info fsm) :tool-use (list (list :name "probe")))
+          (gptel--fsm-transition fsm 'TOOL)
+          (should (eq (car-safe pending) 'tool-call))
+          (should (zerop prompts))
+          (let ((run (gptel-tool-function (car (cadr pending)))))
+            (dotimes (_ 2) (should (eq (funcall run #'ignore) 'approved))))
+          (should (= prompts 1))
+          (should-not gptel-confirm-tool-calls)
+          (should-not ogent-tool-require-approval)))
+      (should (equal ogent-tool-allow-list '("probe"))))))
+
 (ert-deftest ogent-offline-ui-tool-cycle-finishes ()
   "Complete a real confirmed tool round and release the native UI request."
   (with-temp-buffer

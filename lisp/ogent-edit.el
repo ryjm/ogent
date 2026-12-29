@@ -31,6 +31,8 @@
 (declare-function gptel-backend-p "ext:gptel-request" t t)
 (defvar gptel-backend)
 (defvar gptel-model)
+(defvar gptel-use-tools)
+(defvar gptel-tools)
 (defvar gptel--request-params)
 
 ;; Analytics (optional; soft-required at response time, mirroring the
@@ -179,6 +181,11 @@ CONTEXT's :attempt and :tried counters into the new request via
                  (list :model-id model-id
                        :attempt (or (plist-get context :attempt) 0)
                        :tried (plist-get context :tried))))
+            (when (and (equal model-id (plist-get request :model))
+                       (plist-get request :selection))
+              (setq ogent-edit--fallback-state
+                    (plist-put ogent-edit--fallback-state
+                               :selection (plist-get request :selection))))
             (ogent-request-edit prompt
                                 (plist-get request :region-start)
                                 (plist-get request :region-end))))))))
@@ -697,9 +704,9 @@ when response arrives."
          (full-prompt (ogent-edit-wrap-prompt user-prompt filename mode content))
          (model (let ((fallback-id (plist-get ogent-edit--fallback-state
                                               :model-id)))
-                  (if fallback-id
-                      (ogent-models-ensure fallback-id)
-                    (ogent-edit--request-model))))
+                  (or (plist-get ogent-edit--fallback-state :selection)
+                      (and fallback-id (ogent-models-ensure fallback-id))
+                      (ogent-edit--request-model))))
          (model-id (plist-get model :id))
          (backend (ogent-gptel-resolve-backend model))
          (structured (and ogent-edit-use-structured-output
@@ -708,6 +715,7 @@ when response arrives."
                         :region-start region-start
                         :region-end region-end
                         :model model-id
+                        :selection model
                         :backend (or (plist-get model :backend) backend)
                         :prompt user-prompt
                         :structured structured
@@ -731,11 +739,13 @@ when response arrives."
     (condition-case err
         (let ((gptel-backend backend)
               (gptel-model model-id)
-              ;; gpt-5.6 rejects function tools unless
-              ;; reasoning_effort is "none".
+              ;; Inline edits consume replacement text and may retry automatically.
+              (gptel-use-tools nil)
+              (gptel-tools nil)
               (gptel--request-params
                (and (boundp 'gptel--request-params) gptel--request-params)))
           (apply #'ogent-gptel-request full-prompt
+                 :ogent-model model
                  :system (if structured
                              ogent-edit-structured-system-prompt
                            ogent-edit-system-prompt)

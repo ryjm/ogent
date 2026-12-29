@@ -674,6 +674,68 @@
 
 ;;; Ensure Registry Tests
 
+(ert-deftest ogent-completions-isolate-equal-question-positions ()
+  "Keep completion entries and selections local to each Org buffer."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n* Response A\nFirst\n* Response B\nSecond\n")
+    (goto-char (point-min))
+    (let ((entries (ogent-completions--for-subtree)))
+      (ogent-completions--set-current-index (point-marker) 1)
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Question\n* Response C\nThird\n")
+        (goto-char (point-min))
+        (should-not (ogent-completions--current))
+        (should-not ogent-completions--registry)
+        (let ((local (ogent-completions--for-subtree)))
+          (should (= (length local) 1))
+          (should (eq (car local) (ogent-completions--current))))
+        (ogent-completions--invalidate-registry (point-marker)))
+      (should (eq (cadr entries) (ogent-completions--current))))))
+
+(ert-deftest ogent-completions-rebuild-stale-indirect-buffer-cache ()
+  "Rebuild inherited and dead markers without changing the parent selection."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n* Response A\nFirst\n* Response B\nSecond\n")
+    (goto-char (point-min))
+    (let ((entries (ogent-completions--for-subtree)))
+      (ogent-completions--set-current-index (point-marker) 1)
+      (let ((clone (clone-indirect-buffer nil nil)))
+        (unwind-protect
+            (with-current-buffer clone
+              (goto-char (point-min))
+              (let ((current (ogent-completions--current)))
+                (should (ogent-completions--local-p current))
+                (should-not (eq current (car entries)))
+                (set-marker (ogent-completion-end-marker current) nil)
+                (should (cl-every #'ogent-completions--local-p
+                                  (ogent-completions--for-subtree)))
+                (should (ogent-completions--local-p (ogent-completions--current)))))
+          (kill-buffer clone)))
+      (should (eq (cadr entries) (ogent-completions--current))))))
+
+(ert-deftest ogent-completions-refuse-foreign-markers ()
+  "Refuse to review or delete a cached response from another buffer."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\n* Response A\nFirst\n")
+    (goto-char (point-min))
+    (let ((foreign (car (ogent-completions--for-subtree)))
+          (original (buffer-string)))
+      (with-temp-buffer
+        (org-mode)
+        (insert "* Question\n* Response B\nSecond\n")
+        (goto-char (point-min))
+        (let ((entries (ogent-completions--for-subtree)))
+          (setcar entries foreign)
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+            (should-error (ogent-completion-reject) :type 'user-error)
+            (should-error (ogent-review-accept) :type 'user-error))
+          (ogent-completions--delete-completion foreign)))
+      (should (equal original (buffer-string))))))
+
 (ert-deftest ogent-completions-ensure-registry-builds-on-first-call ()
   "ogent-completions--ensure-registry builds registry on first access."
   (with-temp-buffer

@@ -25,7 +25,6 @@
 
 (declare-function ogent-gptel-request "ogent-gptel")
 (declare-function gptel-backend-p "ext:gptel-request" t t)
-(declare-function gptel-tool-name "ext:gptel-request" t t)
 (declare-function gptel--fsm-transition "ext:gptel-request")
 
 ;; Analytics (optional; loaded lazily), mirroring the ogent-ui engine.
@@ -38,6 +37,7 @@
 (defvar gptel-use-tools)
 (defvar gptel--request-params)
 (defvar ogent-tool-request-active-function)
+(defvar ogent-tools-project-root)
 
 (defvar ogent-armory-native--runs (make-hash-table :test #'equal)
   "Live native run states keyed by canonical conversation file.")
@@ -52,7 +52,6 @@
                           (plist-get state :buffer))
       (ogent-armory-native--fail state "Request aborted by user")
       t)))
-(defvar ogent-tools-project-root)
 
 (defgroup ogent-armory-native nil
   "In-process gptel runner for Org Armory agents."
@@ -86,27 +85,6 @@ model when the designator is absent or unknown."
       (ogent-models-effective-model)))))
 
 ;;; Tool-call plumbing
-
-(defun ogent-armory-native--tool-name (call)
-  "Return the tool name string for CALL, or nil.
-CALL is either a plist with :name (gptel's parsed tool-use shape) or
-a gptel pending-call list whose head is a tool object or name."
-  (if (keywordp (car-safe call))
-      (ogent-tool--name-string (plist-get call :name))
-    (let ((tool (car-safe call)))
-      (cond
-       ((or (stringp tool) (symbolp tool))
-        (ogent-tool--name-string tool))
-       ((and tool (fboundp 'gptel-tool-name))
-        (ignore-errors (gptel-tool-name tool)))))))
-
-(defun ogent-armory-native--tool-args (call)
-  "Return the argument plist for CALL."
-  (if (keywordp (car-safe call))
-      (or (plist-get call :args)
-          (plist-get call :input)
-          (plist-get call :arguments))
-    (cadr call)))
 
 (defun ogent-armory-native--approval (name args)
   "Return `approved' or `denied' for tool NAME with ARGS.
@@ -386,6 +364,7 @@ Bind the resolved backend, model, and ogent's enabled tools around
       (plist-put state :handle
                  (ogent-gptel-request
                   (if (cdr messages) messages (car messages))
+                  :ogent-model model
                   :stream nil
                   :callback (ogent-armory-native--callback state))))))
 
@@ -396,34 +375,33 @@ Bind the resolved backend, model, and ogent's enabled tools around
     (error
      (ogent-armory-native--fail state (error-message-string err)))))
 
-(defun ogent-armory-native--handle-tool-calls (state tool-calls)
-  "Complete pending TOOL-CALLS for STATE within the original gptel FSM."
+(defun ogent-armory-native--tool-state (state)
+  "Return the tool delivery state for native run STATE."
+  (or (plist-get state :tool-state)
+      (let ((tools (make-ogent-ui-tool-state)))
+        (plist-put state :tool-state tools)
+        tools)))
+
+(defun ogent-armory-native--handle-tool-calls (state tool-calls &optional info)
+  "Complete pending TOOL-CALLS for STATE with provider INFO."
   (ogent-armory-native--record-pending-text state)
   (let ((ogent-tool-request-active-function (ogent-armory-native--tool-request-guard state)))
-    (ogent-ui--complete-pending-tools tool-calls)))
+    (ogent-ui--complete-pending-tools tool-calls (ogent-armory-native--tool-state state) info)))
 
-(defun ogent-armory-native--handle-tool-results (state results)
-  "Record RESULTS that gptel executed itself for STATE.
-This path only runs under a real gptel whose tool FSM auto-ran
-tools it registered without :confirm (the same set ogent
-auto-approves).  gptel continues the request on its own, so only
-count the round; past the cap, mark the run failed so any late
-callbacks are ignored."
-  (let ((iteration (plist-get state :iteration)))
+(defun ogent-armory-native--handle-tool-results (state results &optional info)
+  "Record new RESULTS for STATE using INFO and count the round once."
+  (when-let* ((tools (ogent-armory-native--tool-state state))
+              (fresh (ogent-ui--new-tool-entries tools results info t))
+              (iteration (ogent-ui-tool-state-round tools)))
     (ogent-armory-native--record-pending-text state)
-    (dolist (entry results)
-      (let ((result (if (keywordp (car-safe entry))
-                        (plist-get entry :result)
-                      (caddr entry))))
+    (dolist (entry fresh)
+      (let ((result (ogent-ui--tool-entry-result entry)))
         (ogent-armory-native--record
          state (list :type 'tool-call
                      :iteration iteration
-                     :name (or (ogent-armory-native--tool-name entry)
-                               "unknown")
-                     :args (ogent-armory-native--tool-args entry)
-                     :result (if (stringp result)
-                                 result
-                               (format "%S" result))))))
+                     :name (ogent-ui--tool-entry-name entry)
+                     :args (ogent-ui--tool-entry-args entry)
+                     :result (if (stringp result) result (format "%S" result))))))
     (if (>= iteration ogent-armory-native-max-iterations)
         (progn
           (ogent-armory-native--fail state (ogent-armory-native--iteration-cap-text))
@@ -439,6 +417,8 @@ callbacks are ignored."
        ;; Model text.  Final unless this round still has tool use in
        ;; flight (mirrors the ogent-ui engine's :tool-use check).
        ((stringp response)
+        (when (plist-get info :tool-use)
+          (ogent-ui--track-tool-round (ogent-armory-native--tool-state state) info))
         (ogent-armory-native--stream-text state response)
         (plist-put state :pending-text
                    (concat (or (plist-get state :pending-text) "")
@@ -446,12 +426,16 @@ callbacks are ignored."
         (unless (or (plist-get info :tool-use)
                     (plist-get info :tool-pending))
           (ogent-armory-native--complete state)))
+       ;; A streaming round can end with a sentinel carrying the call IDs.
+       ((and (memq response '(t nil)) (plist-get info :tool-use)
+             (not (plist-get info :error)))
+        (ogent-ui--track-tool-round (ogent-armory-native--tool-state state) info))
        ;; Model requested tools: run them and feed results back.
        ((eq (car-safe response) 'tool-call)
-        (ogent-armory-native--handle-tool-calls state (cdr response)))
+        (ogent-armory-native--handle-tool-calls state (cdr response) info))
        ;; Real gptel executed auto-approved tools itself.
        ((eq (car-safe response) 'tool-result)
-        (ogent-armory-native--handle-tool-results state (cdr response)))
+        (ogent-armory-native--handle-tool-results state (cdr response) info))
        ;; Abort or request error.
        ((eq response 'abort)
         (ogent-armory-native--fail state "Request aborted by user"))

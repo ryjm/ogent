@@ -45,10 +45,10 @@
 
 ;;; Completion Registry
 
-(defvar-local ogent-completions--registry (make-hash-table :test 'equal)
+(defvar-local ogent-completions--registry nil
   "Hash table mapping question marker to list of completion structs.")
 
-(defvar-local ogent-completions--current-index (make-hash-table :test 'equal)
+(defvar-local ogent-completions--current-index nil
   "Hash table mapping question marker to current completion index.")
 
 (cl-defstruct ogent-completion
@@ -59,6 +59,18 @@
   end-marker      ; Marker to the end of the Response subtree
   status          ; 'pending | 'current | 'accepted | 'rejected
   overlay)        ; Overlay for visual feedback
+
+(defun ogent-completions--local-marker-p (marker)
+  "Return non-nil if MARKER belongs to the current live buffer."
+  (and (markerp marker)
+       (buffer-live-p (marker-buffer marker))
+       (eq (marker-buffer marker) (current-buffer))))
+
+(defun ogent-completions--local-p (completion)
+  "Return non-nil if both markers of COMPLETION belong here."
+  (and (ogent-completion-p completion)
+       (ogent-completions--local-marker-p (ogent-completion-marker completion))
+       (ogent-completions--local-marker-p (ogent-completion-end-marker completion))))
 
 ;;; Question/Response Discovery
 
@@ -102,7 +114,7 @@ Returns nil if not in a Question/Response context."
 (defun ogent-completions--find-responses (question-marker)
   "Find all Response headlines that are siblings of QUESTION-MARKER.
 Returns a list of markers to Response headlines."
-  (when (and question-marker (marker-buffer question-marker))
+  (when (ogent-completions--local-marker-p question-marker)
     (with-current-buffer (marker-buffer question-marker)
       (save-excursion
         (goto-char question-marker)
@@ -127,7 +139,7 @@ Returns a list of markers to Response headlines."
 
 (defun ogent-completions--response-end-marker (response-marker)
   "Get a marker to the end of the Response subtree at RESPONSE-MARKER."
-  (when (and response-marker (marker-buffer response-marker))
+  (when (ogent-completions--local-marker-p response-marker)
     (with-current-buffer (marker-buffer response-marker)
       (save-excursion
         (goto-char response-marker)
@@ -137,7 +149,7 @@ Returns a list of markers to Response headlines."
 (defun ogent-completions--get-response-model (response-marker)
   "Extract model info from the Response at RESPONSE-MARKER.
 Returns a string describing the model, or \"unknown\"."
-  (when (and response-marker (marker-buffer response-marker))
+  (when (ogent-completions--local-marker-p response-marker)
     (with-current-buffer (marker-buffer response-marker)
       (save-excursion
         (goto-char response-marker)
@@ -155,7 +167,7 @@ Returns a string describing the model, or \"unknown\"."
 
 (defun ogent-completions--get-response-index (response-marker)
   "Get the RESPONSE-INDEX property from the Response at RESPONSE-MARKER."
-  (when (and response-marker (marker-buffer response-marker))
+  (when (ogent-completions--local-marker-p response-marker)
     (with-current-buffer (marker-buffer response-marker)
       (save-excursion
         (goto-char response-marker)
@@ -179,17 +191,41 @@ Returns a string describing the model, or \"unknown\"."
             completions))
     (nreverse completions)))
 
-(defun ogent-completions--ensure-registry (question-marker)
-  "Ensure completions are registered for QUESTION-MARKER.
-Builds the registry if not already present or if stale."
-  (let ((key (marker-position question-marker)))
-    (unless (gethash key ogent-completions--registry)
-      (let ((completions (ogent-completions--build-registry question-marker)))
-        (puthash key completions ogent-completions--registry)
-        ;; Set initial current index to 0 (first completion)
-        (when completions
-          (puthash key 0 ogent-completions--current-index))))
-    (gethash key ogent-completions--registry)))
+(defun ogent-completions--cached (question-marker &optional destructive)
+  "Read cached entries for QUESTION-MARKER, refusing stale DESTRUCTIVE use."
+  (when (and ogent-completions--registry
+             (ogent-completions--local-marker-p question-marker))
+    (let ((entries (gethash (marker-position question-marker)
+                            ogent-completions--registry)))
+      (cond
+       ((cl-every #'ogent-completions--local-p entries) entries)
+       (destructive (user-error "Stale completion markers for this question"))
+       (t
+        ;; Indirect buffers can inherit the parent's hash tables.  Detach
+        ;; before eviction so rebuilding here cannot move its selection.
+        (setq-local ogent-completions--registry
+                    (copy-hash-table ogent-completions--registry)
+                    ogent-completions--current-index
+                    (and ogent-completions--current-index
+                         (copy-hash-table ogent-completions--current-index)))
+        (ogent-completions--invalidate-registry question-marker)
+        nil)))))
+
+(defun ogent-completions--set-current-index (question-marker index)
+  "Set the current completion INDEX for QUESTION-MARKER."
+  (when (ogent-completions--local-marker-p question-marker)
+    (unless ogent-completions--current-index
+      (setq-local ogent-completions--current-index (make-hash-table :test 'equal)))
+    (puthash (marker-position question-marker) index ogent-completions--current-index)))
+
+(defun ogent-completions--ensure-registry (question-marker &optional destructive)
+  "Get entries for QUESTION-MARKER and guard DESTRUCTIVE actions."
+  (or (ogent-completions--cached question-marker destructive)
+      (when-let* ((entries (ogent-completions--build-registry question-marker)))
+        (unless ogent-completions--registry
+          (setq-local ogent-completions--registry (make-hash-table :test 'equal)))
+        (ogent-completions--set-current-index question-marker 0)
+        (puthash (marker-position question-marker) entries ogent-completions--registry))))
 
 (defun ogent-completions--for-subtree ()
   "Get all completions for the current Question subtree.
@@ -200,17 +236,11 @@ Returns nil if not in a valid Question/Response context."
 
 (defun ogent-completions--current ()
   "Get the currently selected completion for this subtree."
-  (let* ((question-marker (ogent-completions--find-question-marker))
-         (key (and question-marker (marker-position question-marker)))
-         (completions (and key (gethash key ogent-completions--registry)))
-         (index (and key (gethash key ogent-completions--current-index 0))))
-    (when (and completions (< index (length completions)))
-      (nth index completions))))
-
-(defun ogent-completions--set-current-index (question-marker index)
-  "Set the current completion INDEX for QUESTION-MARKER."
-  (let ((key (marker-position question-marker)))
-    (puthash key index ogent-completions--current-index)))
+  (when-let* ((marker (ogent-completions--find-question-marker))
+              (entries (and ogent-completions--registry
+                            (ogent-completions--ensure-registry marker)))
+              (index ogent-completions--current-index))
+    (nth (gethash (marker-position marker) index 0) entries)))
 
 ;;; Visual Feedback
 
@@ -218,18 +248,9 @@ Returns nil if not in a valid Question/Response context."
   "Create or update overlay for COMPLETION."
   (let ((start (ogent-completion-marker completion))
         (end (ogent-completion-end-marker completion)))
-    (when (and start end
-               (marker-buffer start)
-               (marker-buffer end)
-               (eq (marker-buffer start) (marker-buffer end)))
-      (with-current-buffer (marker-buffer start)
-        ;; Remove existing overlay if any
-        (when (ogent-completion-overlay completion)
-          (delete-overlay (ogent-completion-overlay completion)))
-        ;; Create new overlay
-        (let ((ov (make-overlay start end)))
-          (setf (ogent-completion-overlay completion) ov)
-          ov)))))
+    (when (ogent-completions--local-p completion)
+      (ogent-completions--clear-overlays (list completion))
+      (setf (ogent-completion-overlay completion) (make-overlay start end)))))
 
 (defun ogent-completions--highlight (completion)
   "Highlight COMPLETION as the current one.
@@ -268,7 +289,9 @@ Removes dimming, expands the subtree."
 (defun ogent-completions--clear-overlays (completions)
   "Remove all overlays from COMPLETIONS."
   (dolist (completion completions)
-    (when (ogent-completion-overlay completion)
+    (when (and (ogent-completion-overlay completion)
+               (eq (overlay-buffer (ogent-completion-overlay completion))
+                   (current-buffer)))
       (delete-overlay (ogent-completion-overlay completion))
       (setf (ogent-completion-overlay completion) nil))))
 
@@ -338,25 +361,20 @@ Removes dimming, expands the subtree."
   "Delete the Response subtree for COMPLETION."
   (let ((start (ogent-completion-marker completion))
         (end (ogent-completion-end-marker completion)))
-    (when (and start end
-               (marker-buffer start)
-               (marker-buffer end))
-      (with-current-buffer (marker-buffer start)
-        ;; Clear overlay first
-        (when (ogent-completion-overlay completion)
-          (delete-overlay (ogent-completion-overlay completion)))
-        ;; Delete the subtree
-        (delete-region start end)
-        ;; Clean up markers
-        (set-marker start nil)
-        (set-marker end nil)))))
+    (when (ogent-completions--local-p completion)
+      (ogent-completions--clear-overlays (list completion))
+      (delete-region start end)
+      (set-marker start nil)
+      (set-marker end nil))))
 
 (defun ogent-completions--invalidate-registry (question-marker)
-  "Invalidate the registry for QUESTION-MARKER.
-Forces rebuild on next access."
-  (let ((key (marker-position question-marker)))
-    (remhash key ogent-completions--registry)
-    (remhash key ogent-completions--current-index)))
+  "Invalidate the local registry for QUESTION-MARKER."
+  (when (ogent-completions--local-marker-p question-marker)
+    (let ((key (marker-position question-marker)))
+      (when ogent-completions--registry
+        (remhash key ogent-completions--registry))
+      (when ogent-completions--current-index
+        (remhash key ogent-completions--current-index)))))
 
 ;;;###autoload
 (defun ogent-completion-accept ()
@@ -367,7 +385,7 @@ for this Question are deleted."
   (unless (derived-mode-p 'org-mode)
     (user-error "Ogent-completion-accept only works in Org buffers"))
   (let* ((question-marker (ogent-completions--find-question-marker))
-         (completions (ogent-completions--for-subtree)))
+         (completions (ogent-completions--ensure-registry question-marker t)))
     (unless question-marker
       (user-error "Not in a Question/Response context"))
     (unless completions
@@ -383,9 +401,7 @@ for this Question are deleted."
         (user-error "Cancelled"))
       ;; Clear overlay on accepted completion
       (ogent-completions--highlight current-completion)
-      (when (ogent-completion-overlay current-completion)
-        (delete-overlay (ogent-completion-overlay current-completion))
-        (setf (ogent-completion-overlay current-completion) nil))
+      (ogent-completions--clear-overlays (list current-completion))
       ;; Delete all other completions (in reverse order to preserve positions)
       (let ((to-delete (cl-remove current-completion completions)))
         (dolist (completion (reverse to-delete))
@@ -402,7 +418,7 @@ Removes RESPONSE-INDEX and CREATED properties from the Response headline's
 drawer, leaving other properties intact.  If no other properties remain,
 the entire PROPERTIES drawer is removed."
   (let ((marker (ogent-completion-marker completion)))
-    (when (and marker (marker-buffer marker))
+    (when (ogent-completions--local-marker-p marker)
       (with-current-buffer (marker-buffer marker)
         (save-excursion
           (goto-char marker)
@@ -427,7 +443,7 @@ and removes transient metadata."
           (ogent-zen-accept-response)
         (ogent-zen-mark-accepted))
     (let* ((question-marker (ogent-completions--find-question-marker))
-           (completions (ogent-completions--for-subtree)))
+           (completions (ogent-completions--ensure-registry question-marker t)))
       (unless question-marker
         (user-error "Not in a Question/Response context"))
       (unless completions
@@ -442,9 +458,7 @@ and removes transient metadata."
                                  model (1- (length completions))))))
           (user-error "Cancelled"))
         (ogent-completions--highlight current-completion)
-        (when (ogent-completion-overlay current-completion)
-          (delete-overlay (ogent-completion-overlay current-completion))
-          (setf (ogent-completion-overlay current-completion) nil))
+        (ogent-completions--clear-overlays (list current-completion))
         (let ((to-delete (cl-remove current-completion completions)))
           (dolist (completion (reverse to-delete))
             (ogent-completions--delete-completion completion)))
@@ -461,7 +475,7 @@ If this is the last completion, leaves point at the Question headline."
   (unless (derived-mode-p 'org-mode)
     (user-error "Ogent-completion-reject only works in Org buffers"))
   (let* ((question-marker (ogent-completions--find-question-marker))
-         (completions (ogent-completions--for-subtree)))
+         (completions (ogent-completions--ensure-registry question-marker t)))
     (unless question-marker
       (user-error "Not in a Question/Response context"))
     (unless completions
@@ -505,7 +519,7 @@ REQUEST is the `ogent-ui-request' struct."
     (let ((marker (and request
                        (fboundp 'ogent-ui-request-marker)
                        (ogent-ui-request-marker request))))
-      (when (and marker (marker-buffer marker))
+      (when (ogent-completions--local-marker-p marker)
         (with-current-buffer (marker-buffer marker)
           (save-excursion
             (goto-char marker)
