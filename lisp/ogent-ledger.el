@@ -73,17 +73,22 @@ Relative paths are resolved from the current project root."
       (nreverse pairs)))
    ((vectorp value) (vconcat (mapcar #'ogent-ledger-sanitize value)))
    ((consp value)
-    (mapcar #'ogent-ledger-sanitize value))
-   ((or (stringp value)
-        (symbolp value)
-        (numberp value)
-        (null value))
+    ;; VALUE may be an improper list, such as an alist entry.
+    (let (items)
+      (while (consp value)
+        (push (ogent-ledger-sanitize (pop value)) items))
+      (nconc (nreverse items) (and value (ogent-ledger-sanitize value)))))
+   ;; Faces and overlays must not affect hashes or leave unreadable objects.
+   ((stringp value) (substring-no-properties value))
+   ((or (symbolp value)
+        (numberp value))
     value)
    (t (format "%S" value))))
 
 (defun ogent-ledger-hash (value)
   "Return a stable hash for sanitized VALUE."
-  (secure-hash 'sha256 (prin1-to-string (ogent-ledger-sanitize value))))
+  (let ((print-length nil) (print-level nil) (print-escape-newlines nil))
+    (secure-hash 'sha256 (prin1-to-string (ogent-ledger-sanitize value)))))
 
 (defun ogent-ledger--append-event (file event)
   "Append EVENT to FILE."
@@ -103,7 +108,10 @@ Relative paths are resolved from the current project root."
       (insert (format ":OGENT_LEDGER_HASH: %s\n" hash))
       (insert ":END:\n")
       (insert "#+begin_src emacs-lisp\n")
-      (prin1 event (current-buffer))
+      ;; Print EVENT whole and on one line: a line break inside a string
+      ;; could start a heading or end the block.
+      (let ((print-length nil) (print-level nil) (print-escape-newlines t))
+        (prin1 event (current-buffer)))
       (insert "\n#+end_src\n\n")
       (append-to-file (point-min) (point-max) file))))
 

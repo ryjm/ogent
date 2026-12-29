@@ -99,10 +99,11 @@ Returns a list of handle strings."
     ;; Roots are handles that are never referenced
     (cl-remove-if (lambda (h) (gethash h referenced)) all-handles)))
 
-(defun ogent-graph--insert-tree-node (handle adjacency-list cycles depth max-depth visited-this-path source-buffer)
+(cl-defun ogent-graph--insert-tree-node (handle adjacency-list expanded depth max-depth visited-this-path source-buffer)
   "Insert tree node for HANDLE at DEPTH.
 ADJACENCY-LIST is the dependency map.
-CYCLES is the list of cycle pairs.
+EXPANDED maps handles to the depth at which their references were listed.
+A handle is expanded again only at a smaller depth, which shows more.
 MAX-DEPTH prevents infinite recursion.
 VISITED-THIS-PATH tracks handles in current path to detect cycles.
 SOURCE-BUFFER is the buffer to link back to."
@@ -113,11 +114,16 @@ SOURCE-BUFFER is the buffer to link back to."
   (let* ((prefix (make-string (1+ depth) ?*))
          (references (cdr (assoc handle adjacency-list)))
          (is-cycle (member handle visited-this-path))
-         (cycle-marker (if is-cycle " [cycle]" ""))
+         (is-repeat (and references
+                         (<= (gethash handle expanded most-positive-fixnum)
+                             depth)))
+         (marker (cond (is-cycle " [cycle]")
+                       (is-repeat " (see above)")
+                       (t "")))
          (start (point)))
     
     ;; Insert heading
-    (insert (format "%s @%s%s\n" prefix handle cycle-marker))
+    (insert (format "%s @%s%s\n" prefix handle marker))
     
     ;; Make handle clickable
     (make-text-button (+ start (length prefix) 1)
@@ -128,9 +134,10 @@ SOURCE-BUFFER is the buffer to link back to."
                       'help-echo (format "Jump to @%s definition" handle))
     
     ;; Don't recurse if we've hit a cycle
-    (unless is-cycle
+    (unless (or is-cycle is-repeat)
+      (puthash handle depth expanded)
       (dolist (ref references)
-        (ogent-graph--insert-tree-node ref adjacency-list cycles
+        (ogent-graph--insert-tree-node ref adjacency-list expanded
                                        (1+ depth) max-depth
                                        (cons handle visited-this-path)
                                        source-buffer)))))
@@ -169,12 +176,13 @@ Returns the formatted string."
       (insert "#+end_quote\n\n"))
     
     ;; Find roots (handles not referenced by others)
-    (let ((roots (ogent-graph--find-roots adjacency-list)))
+    (let ((roots (ogent-graph--find-roots adjacency-list))
+          (expanded (make-hash-table :test #'equal)))
       (if roots
           (progn
             (insert "** Roots (not referenced by others)\n")
             (dolist (root roots)
-              (ogent-graph--insert-tree-node root adjacency-list cycles
+              (ogent-graph--insert-tree-node root adjacency-list expanded
                                              2 ogent-graph-max-depth
                                              nil source-buffer))
             (insert "\n"))

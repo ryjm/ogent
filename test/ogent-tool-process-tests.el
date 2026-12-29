@@ -28,10 +28,14 @@
 
 (defun ogent-tool-process-tests--wait (predicate &optional timeout)
   "Pump events until PREDICATE succeeds within TIMEOUT, default five seconds."
-  (let ((deadline (+ (float-time) (or timeout 5))))
-    (while (and (not (funcall predicate)) (< (float-time) deadline))
+  (let ((deadline (+ (float-time) (or timeout 5)))
+        result)
+    ;; Ask only until PREDICATE succeeds.  A dying process can look alive to
+    ;; it once more while the system removes it.
+    (while (and (not (setq result (funcall predicate)))
+                (< (float-time) deadline))
       (accept-process-output nil 0.02))
-    (funcall predicate)))
+    result))
 
 (defmacro ogent-tool-process-tests--with-engine (engine &rest body)
   "Run BODY using the real search executable selected by ENGINE."

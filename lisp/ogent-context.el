@@ -8,6 +8,7 @@
 (require 'cl-lib)
 (require 'org)
 (require 'org-element)
+(require 'seq)
 (require 'subr-x)
 (require 'thunk)
 
@@ -38,12 +39,12 @@
 
 (defcustom ogent-context-handle-regexp
   (rx "@" (group
-           (+ (any alnum "_-"))
-           ;; Optional colon-suffix for task handles like @codemap-task:desc
-           (optional ":" (+ (not (any "\n" "@"))))))
+           (or (seq "codemap-task:" (+ (not (any "\n" "@"))))
+               (+ (any alnum "_-")))))
   "Regexp that captures handle references inside Org text.
 Matches @handle-name with alphanumeric, underscore, and hyphen.
-Also supports colon-suffix syntax like @codemap-task:question."
+Only @codemap-task:question takes the rest of its line as a question;
+elsewhere a colon ends the handle, as in \"@parser: needs work\"."
   :type 'string
   :group 'ogent)
 
@@ -94,10 +95,12 @@ list when building context payloads.")
   (pcase type
     ('file (file-name-nondirectory path))
     ('buffer (buffer-name buffer))
-    ('region (format "%s:%d-%d"
-                     (buffer-name buffer)
-                     (line-number-at-pos start)
-                     (line-number-at-pos end)))))
+    ('region (with-current-buffer buffer
+               (org-with-wide-buffer
+                (format "%s:%d-%d"
+                        (buffer-name)
+                        (line-number-at-pos start)
+                        (line-number-at-pos end)))))))
 
 ;;;###autoload
 (defun ogent-pin-file (path)
@@ -247,18 +250,20 @@ Otherwise, pin the buffer."
   "Return the number of valid pinned items."
   (length (ogent-pinned-items-valid)))
 
-(defun ogent-context--truncate-content (content label &optional total-length)
-  "Return CONTENT capped for LABEL and TOTAL-LENGTH.
-Use `ogent-context-max-item-chars' as the limit."
-  (let ((limit ogent-context-max-item-chars)
-        (size (or total-length (length content))))
+(defun ogent-context--truncate-content (content label &optional original-size)
+  "Return CONTENT capped for LABEL.
+Use `ogent-context-max-item-chars' as the limit.  ORIGINAL-SIZE describes
+the full size when CONTENT is only its beginning."
+  (let ((limit ogent-context-max-item-chars))
     (if (and (integerp limit)
              (> limit 0)
              (> (length content) limit))
         (concat
          (substring content 0 limit)
-         (format "\n\n[ogent: truncated %s; original %d chars, showing first %d]"
-                 label size limit))
+         (format "\n\n[ogent: truncated %s; original %s, showing first %d]"
+                 label
+                 (or original-size (format "%d chars" (length content)))
+                 limit))
       content)))
 
 (defun ogent-context--binary-file-p (path)
@@ -274,17 +279,19 @@ Use `ogent-context-max-item-chars' as the limit."
    ((ogent-context--binary-file-p path)
     (format "[ogent: binary file omitted: %s]" path))
    (t
-    (let* ((attrs (file-attributes path))
-           (size (file-attribute-size attrs))
-           (limit (and (integerp ogent-context-max-item-chars)
-                       (> ogent-context-max-item-chars 0)
-                       (1+ ogent-context-max-item-chars))))
+    (let ((size (file-attribute-size (file-attributes path)))
+          ;; The limit counts characters, which take up to four bytes each.
+          ;; Read one character more than it, so that truncation is noticed
+          ;; and also drops a character cut in half at the end of the read.
+          (bytes (and (integerp ogent-context-max-item-chars)
+                      (> ogent-context-max-item-chars 0)
+                      (* 4 (1+ ogent-context-max-item-chars)))))
       (with-temp-buffer
-        (insert-file-contents path nil 0 limit)
+        (insert-file-contents path nil 0 bytes)
         (ogent-context--truncate-content
          (buffer-string)
          (format "file %s" path)
-         size))))))
+         (and bytes (> size bytes) (format "%d bytes" size))))))))
 
 (defun ogent-pinned-item-content (item)
   "Get the content string for pinned ITEM."
@@ -309,7 +316,7 @@ Use `ogent-context-max-item-chars' as the limit."
                   (marker-position start) (marker-position end))
          (with-current-buffer buf
            (ogent-context--truncate-content
-            (buffer-substring-no-properties start end)
+            (org-with-wide-buffer (buffer-substring-no-properties start end))
             (format "region %s" (buffer-name buf)))))))))
 
 (defun ogent-pinned-items-valid ()
@@ -375,8 +382,10 @@ If REGION-START and REGION-END are provided, include the selected region."
   "Return the line number for POSITION in SOURCE-CTX's buffer."
   (let ((buffer (ogent-source-context-buffer source-ctx)))
     (if (buffer-live-p buffer)
+        ;; Widen instead of passing ABSOLUTE to `line-number-at-pos', which
+        ;; never returns for a position outside the narrowed region.
         (with-current-buffer buffer
-          (line-number-at-pos position t))
+          (org-with-wide-buffer (line-number-at-pos position)))
       0)))
 
 (defun ogent-context--format-source-context (source-ctx)
@@ -737,18 +746,19 @@ If REGION-START and REGION-END are provided, include the selected region."
      "\n\n")))
 
 (defun ogent-context--slug (string)
-  "Return a kebab-case slug for STRING."
+  "Return a kebab-case slug for STRING.
+Keep letters and digits of every script, as handles may contain them."
   (let* ((lower (downcase string))
          (slug (replace-regexp-in-string
-                "[^a-z0-9]+" "-" lower)))
+                "[^[:alnum:]]+" "-" lower)))
     (string-trim slug "-" "-")))
 
 (defun ogent-context--element-properties (element buffer)
   "Return an alist of properties for ELEMENT inside BUFFER."
   (with-current-buffer buffer
-    (save-excursion
-      (goto-char (org-element-property :begin element))
-      (org-entry-properties nil 'standard))))
+    (org-with-wide-buffer
+     (goto-char (org-element-property :begin element))
+     (org-entry-properties nil 'standard))))
 
 (defun ogent-context--node-from-element (element buffer)
   "Build an `ogent-context-node' from ELEMENT within BUFFER."
@@ -760,8 +770,9 @@ If REGION-START and REGION-END are provided, include the selected region."
          (contents-end (org-element-property :contents-end element))
          (content (when (and contents-start contents-end)
                     (with-current-buffer buffer
-                      (buffer-substring-no-properties
-                       contents-start contents-end))))
+                      (org-with-wide-buffer
+                       (buffer-substring-no-properties
+                        contents-start contents-end)))))
          (properties (ogent-context--element-properties element buffer))
          (id (or (cdr (assoc "OGENT_ID" properties))
                  (cdr (assoc "ID" properties))
@@ -792,7 +803,14 @@ If REGION-START and REGION-END are provided, include the selected region."
         (insert text)
         (goto-char (point-min))
         (while (re-search-forward ogent-context-handle-regexp nil t)
-          (push (match-string-no-properties 1) handles))))
+          (let ((start (match-beginning 0))
+                (handle (string-trim-right (match-string-no-properties 1))))
+            (when (and (not (string-empty-p handle))
+                       (or (= start (point-min))
+                           (not (string-match-p
+                                 (rx (any alnum "._%+-"))
+                                 (buffer-substring-no-properties (1- start) start)))))
+              (push handle handles))))))
     (cl-remove-duplicates (nreverse handles)
                           :test #'string= :from-end t)))
 
@@ -809,14 +827,19 @@ If REGION-START and REGION-END are provided, include the selected region."
      :test #'eq)))
 
 (defun ogent-context--match-handle (element buffer handle)
-  "Return non-nil when ELEMENT in BUFFER represents HANDLE."
-  (let* ((props (ogent-context--element-properties element buffer))
-         (stored (cdr (assoc "OGENT_ID" props)))
-         (title (org-element-property :raw-value element)))
-    (or (and stored (string= (downcase stored)
-                             (downcase handle)))
-        (and title (string= (ogent-context--slug title)
-                            (ogent-context--slug handle))))))
+  "Return non-nil when ELEMENT in BUFFER represents HANDLE.
+Match its OGENT_ID or ID property, or the slug of its title."
+  (let ((props (ogent-context--element-properties element buffer))
+        (slug (ogent-context--slug handle))
+        (title (org-element-property :raw-value element)))
+    (or (seq-some (lambda (key)
+                    (when-let ((id (cdr (assoc key props))))
+                      (string= (downcase id) (downcase handle))))
+                  '("OGENT_ID" "ID"))
+        (and title
+             ;; Punctuation alone has an empty slug, which names nothing.
+             (not (string-empty-p slug))
+             (string= (ogent-context--slug title) slug)))))
 
 (defun ogent-context--find-in-buffer (handle buffer)
   "Find HANDLE inside BUFFER, returning an element or nil."
@@ -922,13 +945,14 @@ All handles will be included in future context builds."
 ;;;###autoload
 (defun ogent-context-build (&optional point)
   "Build a structured context payload for the subtree at POINT.
-Returns a plist containing :root, :ancestors, :handles, and :dependencies."
+Returns a plist containing :root, :ancestors, :handles, and :dependencies.
+Ancestors are included even when the buffer is narrowed to the subtree."
   (ogent-context--ensure-org)
   (let* ((origin (or point (point)))
-         (element (save-excursion
-                    (goto-char origin)
-                    (org-back-to-heading t)
-                    (org-element-at-point)))
+         (element (org-with-wide-buffer
+                   (goto-char origin)
+                   (org-back-to-heading t)
+                   (org-element-at-point)))
          (node (ogent-context--node-from-element element (current-buffer)))
          (ancestors (mapcar (lambda (el)
                               (ogent-context--node-from-element el (current-buffer)))
@@ -1233,11 +1257,7 @@ nil otherwise.  Collection includes handles from current buffer,
                       (gethash handle annotation-table ""))
                     :company-docsig
                     (lambda (handle)
-                      (gethash handle annotation-table ""))
-                    :exit-function
-                    (lambda (_string _status)
-                      (when (looking-at " ")
-                        (delete-char 1)))))))))))
+                      (gethash handle annotation-table ""))))))))))
 
 (provide 'ogent-context)
 

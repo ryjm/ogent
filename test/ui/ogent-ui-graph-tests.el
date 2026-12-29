@@ -218,6 +218,46 @@
         (insert (ogent-graph--format-tree adj-list cycles (current-buffer)))
         (should (> (buffer-size) 0))))))
 
+(ert-deftest ogent-graph-marks-chains-beyond-max-depth ()
+  "A chain of references longer than the depth limit ends in an ellipsis."
+  (with-temp-buffer
+    (org-mode)
+    (dotimes (i 15)
+      (insert (format "* Node %d\nSee @node-%d.\n" i (1+ i))))
+    (let ((ogent-graph-max-depth 10))
+      (should (string-match-p
+               "^\\*+ @node-8\n +\\.\\.\\.\n"
+               (ogent-graph--format-tree
+                (ogent-graph--build-adjacency-list (current-buffer))
+                nil (current-buffer)))))))
+
+(ert-deftest ogent-graph-expands-shared-handles-once ()
+  "A handle reached twice refers back to its first expansion."
+  (let ((tree (ogent-graph--format-tree
+               '(("root" "left" "right") ("left" "shared") ("right" "shared")
+                 ("shared" "leaf") ("leaf"))
+               nil (current-buffer))))
+    (should (string-match-p
+             (concat "^\\*+ @root\n\\*+ @left\n\\*+ @shared\n\\*+ @leaf\n"
+                     "\\*+ @right\n\\*+ @shared (see above)\n\n")
+             tree))))
+
+(ert-deftest ogent-graph-expands-again-where-more-is-visible ()
+  "A handle cut off by the depth limit is expanded when it recurs higher up."
+  (let* ((ogent-graph-max-depth 4)
+         (tree (ogent-graph--format-tree
+                '(("root" "a" "c") ("a" "b") ("b" "c") ("c" "leaf") ("leaf"))
+                nil (current-buffer))))
+    (should (string-match-p "@b\n +\\.\\.\\.\n\\*+ @c\n\\*+ @leaf\n\n" tree))))
+
+(ert-deftest ogent-graph-stays-small-for-dense-references ()
+  "The tree does not repeat every path through interlinked headings."
+  (let* ((adjacency (cl-loop for i below 20 collect
+                             (cl-loop for k from 0 to 5 collect
+                                      (format "node-%d" (+ i k)))))
+         (tree (ogent-graph--format-tree adjacency nil (current-buffer))))
+    (should (< (length (split-string tree "\n")) 1500))))
+
 (ert-deftest ogent-graph-no-roots ()
   "Test formatting when all handles are referenced."
   (with-temp-buffer

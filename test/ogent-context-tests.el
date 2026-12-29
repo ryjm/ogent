@@ -1067,5 +1067,93 @@
       (should (stringp annotation))
       (should (string= annotation "")))))
 
+(ert-deftest ogent-context-build-ignores-narrowing ()
+  "Narrowing to the subtree or its body does not change the context."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Parent\nabove\n** Child\nbody @other\n* Other\nelsewhere\n")
+    (search-backward "body")
+    (let* ((prompt (lambda ()
+                     (ogent-context-render-prompt
+                      "ask" (ogent-context-build-with-source (current-buffer)))))
+           (whole (funcall prompt)))
+      (should (string-search "Org Ancestors" whole))
+      (org-narrow-to-subtree)
+      (should (equal (funcall prompt) whole))
+      (narrow-to-region (point) (line-end-position))
+      (should (equal (funcall prompt) whole)))))
+
+(ert-deftest ogent-context-pinned-region-survives-narrowing ()
+  "A pinned region stays readable, and labeled by its own buffer's lines."
+  (with-temp-buffer
+    (insert "one\ntwo\nthree\n")
+    (let ((ogent-pinned-context nil)
+          (source (current-buffer)))
+      (narrow-to-region (point-min) (+ 3 (point-min)))
+      (with-temp-buffer
+        (ogent-pin-region 5 8 source))
+      (let ((item (car ogent-pinned-context)))
+        (should (equal (ogent-pinned-item-content item) "two"))
+        (should (string-suffix-p ":2-2" (ogent-pinned-item-label item)))))))
+
+(ert-deftest ogent-context-source-lines-outside-narrowing ()
+  "Rendering a stored source region returns after the source is narrowed."
+  (with-temp-buffer
+    (insert "one\ntwo\nthree\n")
+    (let ((source (ogent-context--build-source-context (current-buffer) 5 8)))
+      (narrow-to-region (point-min) (+ 3 (point-min)))
+      (should (string-search "(lines 2-2)"
+                             (ogent-context--format-source-context source))))))
+
+(ert-deftest ogent-context-pinned-file-limit-counts-characters ()
+  "Multibyte files are cut at whole characters, and the cut is announced."
+  (let ((file (make-temp-file "ogent-pin"))
+        (ogent-context-max-item-chars 100))
+    (unwind-protect
+        (cl-flet ((content (count)
+                    (let ((coding-system-for-write 'utf-8-unix))
+                      (with-temp-file file (insert (make-string count ?語))))
+                    (ogent-context--file-content file)))
+          (should (equal (content 100) (make-string 100 ?語)))
+          (dolist (count '(101 134 1000))
+            (let ((text (content count)))
+              (should (string-prefix-p (concat (make-string 100 ?語) "\n\n[ogent: truncated")
+                                       text))
+              (should (json-serialize text)))))
+      (delete-file file))))
+
+(ert-deftest ogent-context-collect-handles-from-prose ()
+  "Handles end at punctuation, and email addresses are not handles."
+  (dolist (case '(("- @parser: needs work" "parser")
+                  ("(@a, @b) @c." "a" "b" "c")
+                  ("mail me@example.com" . nil)
+                  ("@codemap-task:how does it work?\n@d"
+                   "codemap-task:how does it work?" "d")
+                  ("@codemap-task:review @parser"
+                   "codemap-task:review" "parser")))
+    (should (equal (ogent-context--collect-handles (car case)) (cdr case)))))
+
+(ert-deftest ogent-context-handles-resolve-to-their-own-heading ()
+  "Offered handles resolve to the heading they were offered for."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* 中文\n* 日本語\n* Über Größe\n* !!!\n"
+            "* Tracked\n:PROPERTIES:\n:ID: 0F5C-abc\n:END:\n")
+    (dolist (case '(("日本語" . "日本語") ("über-größe" . "Über Größe")
+                    ("0f5c-abc" . "Tracked")))
+      (should (equal (ogent-context-node-title
+                      (ogent-resolve-handle (car case)))
+                     (cdr case))))
+    (should-not (ogent-resolve-handle "---"))))
+
+(ert-deftest ogent-context-completion-leaves-following-text ()
+  "Completing inside a sentence keeps the space after the handle."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Details\nsee @det and more")
+    (search-backward " and")
+    (should-not (plist-get (nthcdr 3 (ogent-context-completion-at-point))
+                           :exit-function))))
+
 (provide 'ogent-context-tests)
 ;;; ogent-context-tests.el ends here

@@ -305,27 +305,33 @@ Retain partial output on a nonzero exit, timeout or cancellation."
 
 (defun ogent-tool-process--rg-selected-script (rg pattern context files)
   "Return a script using RG to search PATTERN with CONTEXT in ordered FILES.
-Bound each consecutive group to 128 filenames and check each for NUL bytes
+Bound each consecutive group to 128 filenames and check it for NUL bytes
 before matching; a late NUL must not leave earlier lines counted as text.
+Check files one by one only in groups that contain a NUL somewhere.
 Use explicit file argv after classification, preserving file symlink paths
 without traversing any directory symlinks."
-  (let (group commands)
+  (let ((classify (mapconcat #'shell-quote-argument
+                             (list rg "--no-config" "--encoding" "none"
+                                   "-aq" "--" "\\x00") " "))
+        group commands)
     (cl-labels
         ((flush ()
            (when group
              (push
               (concat
-               "set --\n"
+               "set -- " (mapconcat #'shell-quote-argument (reverse group) " ")
+               "\n" classify " \"$@\"\n"
+               "ogent_binary_status=$?\ncase \"$ogent_binary_status\" in\n"
+               "1) ;;\n0) set --\n"
                (mapconcat
                 (lambda (file)
                   (concat
-                   (mapconcat #'shell-quote-argument
-                              (list rg "--no-config" "--encoding" "none"
-                                    "-aq" "--" "\\x00" file) " ")
+                   classify " " (shell-quote-argument file)
                    "\nogent_binary_status=$?\ncase \"$ogent_binary_status\" in\n"
                    "0) ;;\n1) set -- \"$@\" " (shell-quote-argument file)
                    ";;\n*) exit \"$ogent_binary_status\" ;;\nesac\n"))
                 (nreverse group) "")
+               ";;\n*) exit \"$ogent_binary_status\" ;;\nesac\n"
                "if test \"$#\" -eq 0; then set -- "
                (shell-quote-argument null-device) "; fi\n"
                (mapconcat
@@ -345,22 +351,27 @@ without traversing any directory symlinks."
 
 (defun ogent-tool-process--gnu-text-search-command (grep pattern context)
   "Return a GREP script to match PATTERN with CONTEXT in text-only argv files.
-Check each selected file for NUL bytes before counting any matching lines."
-  (concat
-   "ogent_first=1\nfor ogent_file do\n"
-   "if test \"$ogent_first\" -eq 1; then set --; ogent_first=0; fi\n"
-   "printf '\\000\\n' | "
-   (mapconcat #'shell-quote-argument (list grep "-aFq" "-f" "-" "--") " ")
-   " \"$ogent_file\"\nogent_binary_status=$?\n"
-   "case \"$ogent_binary_status\" in\n"
-   "0) ;;\n1) set -- \"$@\" \"$ogent_file\" ;;\n"
-   "*) exit \"$ogent_binary_status\" ;;\nesac\ndone\n"
-   "if test \"$#\" -eq 0; then set -- " (shell-quote-argument null-device) "; fi\n"
-   (mapconcat #'shell-quote-argument
-              (list grep "-HnZE" "--color=never" "--binary-files=without-match"
-                    "--no-group-separator" "-C" (number-to-string context)
-                    "--" pattern) " ")
-   " \"$@\"; code=$?; test \"$code\" -le 1"))
+Check the files for NUL bytes before counting any matching lines, one by
+one only when any of them contains a NUL."
+  (let ((classify (concat "printf '\\000\\n' | "
+                          (mapconcat #'shell-quote-argument
+                                     (list grep "-aFq" "-f" "-" "--") " "))))
+    (concat
+     classify " \"$@\"\nogent_binary_status=$?\n"
+     "case \"$ogent_binary_status\" in\n1) ;;\n0)\n"
+     "ogent_first=1\nfor ogent_file do\n"
+     "if test \"$ogent_first\" -eq 1; then set --; ogent_first=0; fi\n"
+     classify " \"$ogent_file\"\nogent_binary_status=$?\n"
+     "case \"$ogent_binary_status\" in\n"
+     "0) ;;\n1) set -- \"$@\" \"$ogent_file\" ;;\n"
+     "*) exit \"$ogent_binary_status\" ;;\nesac\ndone\n"
+     ";;\n*) exit \"$ogent_binary_status\" ;;\nesac\n"
+     "if test \"$#\" -eq 0; then set -- " (shell-quote-argument null-device) "; fi\n"
+     (mapconcat #'shell-quote-argument
+                (list grep "-HnZE" "--color=never" "--binary-files=without-match"
+                      "--no-group-separator" "-C" (number-to-string context)
+                      "--" pattern) " ")
+     " \"$@\"; code=$?; test \"$code\" -le 1")))
 
 (defun ogent-tool-process-grep-async (pattern &optional path glob-filter context-lines
                                               offset limit callback)

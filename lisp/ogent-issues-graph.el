@@ -310,7 +310,7 @@ MEMO caches results to avoid recomputation."
                  ogent-issues-graph--box-chars-ascii)))
     (cdr (assq key chars))))
 
-(defun ogent-issues-graph--insert-tree (graph id depth prefix visited is-last critical-path cycles)
+(cl-defun ogent-issues-graph--insert-tree (graph id depth prefix visited is-last critical-path cycles)
   "Insert tree node for ID at DEPTH with PREFIX in GRAPH.
 VISITED tracks already-rendered nodes to handle DAGs.
 IS-LAST is non-nil if this is the last child.
