@@ -7,17 +7,6 @@
 
 (require 'ogent-ui-armory-core)
 
-(declare-function magit-current-section "ext:magit-section")
-(declare-function magit-insert-heading "ext:magit-section")
-(declare-function magit-insert-section--create "ext:magit-section")
-(declare-function magit-insert-section--finish "ext:magit-section")
-(declare-function magit-section-backward-sibling "ext:magit-section")
-(declare-function magit-section-cycle-global "ext:magit-section")
-(declare-function magit-section-forward-sibling "ext:magit-section")
-(declare-function magit-section-toggle "ext:magit-section")
-(declare-function magit-section-up "ext:magit-section")
-(defvar magit-section-mode-map)
-(defvar magit-section-visibility-indicator)
 (defvar magit-insert-section--current)
 (defvar magit-insert-section--oldroot)
 (defvar magit-insert-section--parent)
@@ -352,7 +341,7 @@ With FORCE non-nil, invalidate cached Armory data first."
   (let ((inhibit-read-only t))
     (ogent-section-preserve-point
         ((lambda ()
-           (when-let ((item (ogent-section-item-at-point 'ogent-armory-item)))
+           (when-let* ((item (ogent-section-item-at-point 'ogent-armory-item)))
              (plist-get item :path))))
       (erase-buffer)
       (ogent-armory-conversation--insert-buffer))))
@@ -417,7 +406,7 @@ TURNS is the list of turn plists to insert."
                     (upcase (or (plist-get turn :role) "turn"))
                     (or (plist-get turn :ts) ""))
             'face 'ogent-armory-ui-dim))
-          (when-let ((tokens (plist-get turn :tokens)))
+          (when-let* ((tokens (plist-get turn :tokens)))
             (insert
              (format "  tokens input=%s output=%s cache=%s\n"
                      (or (plist-get tokens :input) "")
@@ -452,8 +441,8 @@ TURNS is the list of turn plists to insert."
                    (or (plist-get event :seq) 0)
                    (or (plist-get event :type) "")
                    (or (plist-get event :ts) "")))
-          (when-let ((payload (ogent-armory--blank-to-nil
-                               (plist-get event :payload))))
+          (when-let* ((payload (ogent-armory--blank-to-nil
+                                (plist-get event :payload))))
             (insert "  " (string-trim payload) "\n")))
       (insert (propertize "  No events recorded\n"
                           'face 'ogent-armory-ui-dim)))))
@@ -531,9 +520,9 @@ TURNS is the list of turn plists to insert."
               (plist-get detail :context-summary))
       (ogent-armory-ui--with-section (ogent-armory-conversation-summary)
           (ogent-armory-ui--heading-text "Summary")
-        (when-let ((summary (plist-get detail :summary)))
+        (when-let* ((summary (plist-get detail :summary)))
           (insert summary "\n"))
-        (when-let ((context (plist-get detail :context-summary)))
+        (when-let* ((context (plist-get detail :context-summary)))
           (insert "\nContext\n" context "\n")))
       (insert "\n"))
     (when (plist-get detail :turns)
@@ -740,7 +729,7 @@ With FORCE, skip confirmation."
               (yes-or-no-p
                (format "Delete Armory conversation %s? "
                        (abbreviate-file-name path))))
-      (if-let ((id (ogent-armory-conversation--canonical-id)))
+      (if-let* ((id (ogent-armory-conversation--canonical-id)))
           (progn
             (when (ogent-armory-runner-conversation-live-p
                    ogent-armory-conversation--root id)
@@ -753,8 +742,8 @@ With FORCE, skip confirmation."
 (defun ogent-armory-conversation-copy-link ()
   "Copy a stable link to this conversation."
   (interactive)
-  (let ((link (if-let ((conversation-id
-                        (ogent-armory-conversation--canonical-id)))
+  (let ((link (if-let* ((conversation-id
+                         (ogent-armory-conversation--canonical-id)))
                   (format "ogent-armory:%s" conversation-id)
                 ogent-armory-conversation--file)))
     (kill-new link)
@@ -781,7 +770,7 @@ With FORCE, skip confirmation."
 (defun ogent-armory-conversation-open-logs ()
   "Open the event log for this conversation."
   (interactive)
-  (if-let ((conversation-id (ogent-armory-conversation--canonical-id)))
+  (if-let* ((conversation-id (ogent-armory-conversation--canonical-id)))
       (find-file
        (ogent-armory-conversation-events-file
         ogent-armory-conversation--root conversation-id))

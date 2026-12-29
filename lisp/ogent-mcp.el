@@ -202,9 +202,8 @@ servers you fully trust."
 
 (defun ogent-mcp--handle-message (conn json-str)
   "Handle a JSON-RPC message JSON-STR for connection CONN."
-  (let ((msg (ogent-mcp--parse-message json-str)))
-    (when msg
-      (ogent-mcp--dispatch-message conn msg))))
+  (when-let* ((msg (ogent-mcp--parse-message json-str)))
+    (ogent-mcp--dispatch-message conn msg)))
 
 (defun ogent-mcp--dispatch-message (conn msg)
   "Dispatch a parsed JSON-RPC message MSG for connection CONN."
@@ -215,12 +214,11 @@ servers you fully trust."
     (cond
      ;; Response to a request we made
      (id
-      (let ((callback (gethash id ogent-mcp--pending-requests)))
-        (when callback
-          (remhash id ogent-mcp--pending-requests)
-          (if error-obj
-              (funcall callback nil error-obj)
-            (funcall callback result nil)))))
+      (when-let* ((callback (gethash id ogent-mcp--pending-requests)))
+        (remhash id ogent-mcp--pending-requests)
+        (if error-obj
+            (funcall callback nil error-obj)
+          (funcall callback result nil))))
      ;; Notification from server
      (method
       (ogent-mcp--handle-notification conn method (alist-get 'params msg))))))
@@ -270,7 +268,7 @@ handled, fully buffered, by `ogent-mcp--http-handle-response'."
          (url-request-extra-headers
           (append '(("Content-Type" . "application/json")
                     ("Accept" . "application/json, text/event-stream"))
-                  (when-let ((session (ogent-mcp-connection-session-id conn)))
+                  (when-let* ((session (ogent-mcp-connection-session-id conn)))
                     (list (cons "Mcp-Session-Id" session)))))
          (url-request-data
           (encode-coding-string (json-encode msg) 'utf-8)))
@@ -312,9 +310,8 @@ by `ogent-mcp--http-curl-callbacks' instead."
       (let ((messages nil))
         (dolist (line (split-string body "\n" t "[ \t\r]+"))
           (when (string-match "\\`data:[ \t]*\\(.+\\)\\'" line)
-            (let ((msg (ogent-mcp--parse-message (match-string 1 line))))
-              (when msg
-                (push msg messages)))))
+            (when-let* ((msg (ogent-mcp--parse-message (match-string 1 line))))
+              (push msg messages))))
         (nreverse messages)))
      (t
       (let ((parsed (ogent-mcp--parse-message body)))
@@ -329,28 +326,27 @@ Mcp-Session-Id header on CONN, dispatch every JSON-RPC message found
 in the response body, then kill the response buffer."
   (let ((buffer (current-buffer)))
     (unwind-protect
-        (let ((err (plist-get status :error)))
-          (if err
-              (progn
-                (when (eq (ogent-mcp-connection-status conn) 'connecting)
-                  (setf (ogent-mcp-connection-status conn) 'error)
-                  (setf (ogent-mcp-connection-error conn) (format "%s" err)))
-                (message "ogent-mcp: HTTP error from '%s': %s"
-                         (ogent-mcp-connection-name conn) err))
-            (when-let ((session (ogent-mcp--http-header "Mcp-Session-Id")))
-              (setf (ogent-mcp-connection-session-id conn) session))
-            (let* ((content-type (ogent-mcp--http-header "Content-Type"))
-                   (body-start
-                    (or (bound-and-true-p url-http-end-of-headers)
-                        (save-excursion
-                          (goto-char (point-min))
-                          (when (re-search-forward "^\r?\n" nil t)
-                            (point)))
-                        (point-min)))
-                   (body (buffer-substring-no-properties
-                          body-start (point-max))))
-              (dolist (msg (ogent-mcp--http-body-messages body content-type))
-                (ogent-mcp--dispatch-message conn msg)))))
+        (if-let* ((err (plist-get status :error)))
+            (progn
+              (when (eq (ogent-mcp-connection-status conn) 'connecting)
+                (setf (ogent-mcp-connection-status conn) 'error)
+                (setf (ogent-mcp-connection-error conn) (format "%s" err)))
+              (message "ogent-mcp: HTTP error from '%s': %s"
+                       (ogent-mcp-connection-name conn) err))
+          (when-let* ((session (ogent-mcp--http-header "Mcp-Session-Id")))
+            (setf (ogent-mcp-connection-session-id conn) session))
+          (let* ((content-type (ogent-mcp--http-header "Content-Type"))
+                 (body-start
+                  (or (bound-and-true-p url-http-end-of-headers)
+                      (save-excursion
+                        (goto-char (point-min))
+                        (when (re-search-forward "^\r?\n" nil t)
+                          (point)))
+                      (point-min)))
+                 (body (buffer-substring-no-properties
+                        body-start (point-max))))
+            (dolist (msg (ogent-mcp--http-body-messages body content-type))
+              (ogent-mcp--dispatch-message conn msg))))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
@@ -383,8 +379,8 @@ DATA-LINES is the reversed list of \"data:\" payloads of one frame;
 join them with newlines per the SSE spec and dispatch the resulting
 JSON-RPC message.  Ignore frames without data (heartbeats)."
   (when data-lines
-    (when-let ((msg (ogent-mcp--parse-message
-                     (string-join (nreverse data-lines) "\n"))))
+    (when-let* ((msg (ogent-mcp--parse-message
+                      (string-join (nreverse data-lines) "\n"))))
       (ogent-mcp--dispatch-message conn msg))))
 
 (defun ogent-mcp--http-curl-report-failure (conn method detail)
@@ -430,8 +426,8 @@ a cons cell (FILTER . SENTINEL); the closures share parser state."
              (setq status (string-to-number (match-string 1 headers))))
            (unless (and status (<= 100 status 199))
              (setq headers-done t)
-             (when-let ((session (ogent-mcp--http-header-value
-                                  headers "Mcp-Session-Id")))
+             (when-let* ((session (ogent-mcp--http-header-value
+                                   headers "Mcp-Session-Id")))
                (setf (ogent-mcp-connection-session-id conn) session))
              (setq content-type (ogent-mcp--http-header-value
                                  headers "Content-Type"))
@@ -485,7 +481,7 @@ Register the process on CONN so disconnect can kill it; return it."
             "-H" ,(if (equal method "GET")
                       "Accept: text/event-stream"
                     "Accept: application/json, text/event-stream")
-            ,@(when-let ((session (ogent-mcp-connection-session-id conn)))
+            ,@(when-let* ((session (ogent-mcp-connection-session-id conn)))
                 (list "-H" (concat "Mcp-Session-Id: " session)))
             ,@(when data '("--data-binary" "@-"))
             ,(ogent-mcp-connection-url conn)))
@@ -517,7 +513,7 @@ since `url-retrieve' cannot stream."
   "Send a fire-and-forget DELETE ending the HTTP session of CONN.
 Do nothing when CONN has no session id.  Ignore failures: the server
 may not support explicit session termination."
-  (when-let ((session (ogent-mcp-connection-session-id conn)))
+  (when-let* ((session (ogent-mcp-connection-session-id conn)))
     (let ((url (ogent-mcp-connection-url conn)))
       (if (executable-find "curl")
           (make-process
@@ -766,34 +762,32 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
 
 (defun ogent-mcp--refresh-resources (conn)
   "Refresh the resource list from CONN."
-  (let ((caps (ogent-mcp-connection-capabilities conn)))
-    (when (alist-get 'resources caps)
-      (ogent-mcp--request conn "resources/list" nil
-                          (lambda (result error-obj)
-                            (if error-obj
-                                (message "ogent-mcp: Failed to list resources from '%s': %s"
-                                         (ogent-mcp-connection-name conn)
-                                         (alist-get 'message error-obj))
-                              (setf (ogent-mcp-connection-resources conn)
-                                    (ogent-mcp--array-to-list
-                                     (alist-get 'resources result)))))))))
+  (when (alist-get 'resources (ogent-mcp-connection-capabilities conn))
+    (ogent-mcp--request conn "resources/list" nil
+                        (lambda (result error-obj)
+                          (if error-obj
+                              (message "ogent-mcp: Failed to list resources from '%s': %s"
+                                       (ogent-mcp-connection-name conn)
+                                       (alist-get 'message error-obj))
+                            (setf (ogent-mcp-connection-resources conn)
+                                  (ogent-mcp--array-to-list
+                                   (alist-get 'resources result))))))))
 
 ;;; Prompt Discovery
 
 (defun ogent-mcp--refresh-prompts (conn)
   "Refresh the prompt list from CONN.
 Only query the server when its capabilities include prompts."
-  (let ((caps (ogent-mcp-connection-capabilities conn)))
-    (when (alist-get 'prompts caps)
-      (ogent-mcp--request conn "prompts/list" nil
-                          (lambda (result error-obj)
-                            (if error-obj
-                                (message "ogent-mcp: Failed to list prompts from '%s': %s"
-                                         (ogent-mcp-connection-name conn)
-                                         (alist-get 'message error-obj))
-                              (setf (ogent-mcp-connection-prompts conn)
-                                    (ogent-mcp--array-to-list
-                                     (alist-get 'prompts result)))))))))
+  (when (alist-get 'prompts (ogent-mcp-connection-capabilities conn))
+    (ogent-mcp--request conn "prompts/list" nil
+                        (lambda (result error-obj)
+                          (if error-obj
+                              (message "ogent-mcp: Failed to list prompts from '%s': %s"
+                                       (ogent-mcp-connection-name conn)
+                                       (alist-get 'message error-obj))
+                            (setf (ogent-mcp-connection-prompts conn)
+                                  (ogent-mcp--array-to-list
+                                   (alist-get 'prompts result))))))))
 
 ;;; Public API
 
@@ -908,7 +902,7 @@ connection object; no request is sent until initialization."
    (list (completing-read "MCP Server: "
                           (hash-table-keys ogent-mcp--connections)
                           nil t)))
-  (when-let ((conn (gethash server-name ogent-mcp--connections)))
+  (when-let* ((conn (gethash server-name ogent-mcp--connections)))
     (let ((proc (ogent-mcp-connection-process conn)))
       (when (and proc (process-live-p proc))
         (delete-process proc)))
@@ -939,13 +933,13 @@ connection object; no request is sent until initialization."
          (princ (format "  Status: %s\n" (ogent-mcp-connection-status conn)))
          (when (eq (ogent-mcp-connection-status conn) 'error)
            (princ (format "  Error: %s\n" (ogent-mcp-connection-error conn))))
-         (when-let ((tools (ogent-mcp-connection-tools conn)))
+         (when-let* ((tools (ogent-mcp-connection-tools conn)))
            (princ (format "  Tools: %d\n" (length tools)))
            (dolist (tool tools)
              (princ (format "    - %s\n" (alist-get 'name tool)))))
-         (when-let ((resources (ogent-mcp-connection-resources conn)))
+         (when-let* ((resources (ogent-mcp-connection-resources conn)))
            (princ (format "  Resources: %d\n" (length resources))))
-         (when-let ((prompts (ogent-mcp-connection-prompts conn)))
+         (when-let* ((prompts (ogent-mcp-connection-prompts conn)))
            (princ (format "  Prompts: %d\n" (length prompts))))
          (princ "\n"))
        ogent-mcp--connections))))
@@ -972,14 +966,11 @@ connection object; no request is sent until initialization."
            (response (ogent-mcp--request-sync conn "resources/read" params)))
       (if (cdr response)
           (error "MCP resource error: %s" (alist-get 'message (cdr response)))
-        (let* ((result (car response))
-               (contents (ogent-mcp--array-to-list
-                          (alist-get 'contents result))))
-          ;; Return first content item
-          (when contents
-            (let ((item (car contents)))
-              (or (alist-get 'text item)
-                  (alist-get 'blob item)))))))))
+        (when-let* ((contents (ogent-mcp--array-to-list
+                               (alist-get 'contents (car response)))))
+          (let ((item (car contents)))
+            (or (alist-get 'text item)
+                (alist-get 'blob item))))))))
 
 ;;; Prompt Retrieval
 

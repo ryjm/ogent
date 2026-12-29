@@ -14,8 +14,6 @@
 (require 'ogent-file)
 (require 'ogent-workbench)
 
-(declare-function ogent-task-review "ogent-ui-task")
-
 (defgroup ogent-task nil
   "Work delegated from Org TODOs."
   :group 'ogent)
@@ -104,31 +102,31 @@ Keep undecodable bytes in patches and check output unchanged."
         (dolist (key ogent-task--fields)
           (org-entry-put (point) (ogent-task--property key)
                          (or (plist-get record key) "")))
-        (when-let ((conversation (plist-get record :conversation)))
+        (when-let* ((conversation (plist-get record :conversation)))
           (org-entry-put (point) "OGENT_CONVERSATION_FILE"
                          (ogent-armory-conversation-file
                           (plist-get record :root) conversation))))
       (save-buffer)))
-  (when-let ((marker (plist-get record :source-marker)))
-    (when (marker-buffer marker)
-      (with-current-buffer (marker-buffer marker)
-        (save-excursion
-          (goto-char marker)
-          (when (org-at-heading-p)
-            (org-entry-put (point) "OGENT_TASK_FILE" (plist-get record :file))
-            (org-entry-put (point) "OGENT_TASK_STATUS" (plist-get record :status))
-            (let* ((end (line-end-position))
-                   (overlay (or (cl-find-if
-                                 (lambda (ov) (equal (overlay-get ov 'ogent-task)
-                                                     (plist-get record :id)))
-                                 (append (car (overlay-lists)) (cdr (overlay-lists))))
-                                (make-overlay end end))))
-              (move-overlay overlay end end)
-              (overlay-put overlay 'ogent-task (plist-get record :id))
-              (overlay-put overlay 'after-string
-                           (propertize (concat "  [" (plist-get record :status)
-                                               "; checks " (or (plist-get record :checks) "not run")
-                                               "]") 'face 'shadow))))))))
+  (when-let* ((marker (plist-get record :source-marker))
+              (source (marker-buffer marker)))
+    (with-current-buffer source
+      (save-excursion
+        (goto-char marker)
+        (when (org-at-heading-p)
+          (org-entry-put (point) "OGENT_TASK_FILE" (plist-get record :file))
+          (org-entry-put (point) "OGENT_TASK_STATUS" (plist-get record :status))
+          (let* ((end (line-end-position))
+                 (overlay (or (cl-find-if
+                               (lambda (ov) (equal (overlay-get ov 'ogent-task)
+                                                   (plist-get record :id)))
+                               (append (car (overlay-lists)) (cdr (overlay-lists))))
+                              (make-overlay end end))))
+            (move-overlay overlay end end)
+            (overlay-put overlay 'ogent-task (plist-get record :id))
+            (overlay-put overlay 'after-string
+                         (propertize (concat "  [" (plist-get record :status)
+                                             "; checks " (or (plist-get record :checks) "not run")
+                                             "]") 'face 'shadow)))))))
   record)
 
 (defun ogent-task--read (file)
@@ -148,11 +146,11 @@ Keep undecodable bytes in patches and check output unchanged."
 		     (lambda (element)
 		       (org-unescape-code-in-string (org-element-property :value element)))
 		     nil t))
-        (when-let ((source (and (plist-get record :source)
-                                (find-buffer-visiting (plist-get record :source)))))
+        (when-let* ((path (plist-get record :source))
+                    (source (find-buffer-visiting path)))
           (with-current-buffer source
             (save-excursion
-              (when-let ((heading (org-find-property "ID" (plist-get record :source-id))))
+              (when-let* ((heading (org-find-property "ID" (plist-get record :source-id))))
                 (plist-put record :source-marker (copy-marker heading))))))
         record))))
 
@@ -191,7 +189,7 @@ Include tracked disk edits; leave the original index and checkout untouched."
           "\nMake the changes on disk. Keep changes focused. "
           "Do not change the original checkout or remove this worktree.\n"
           "Explain the result and any remaining decisions.\n"
-          (when-let ((check (plist-get record :check)))
+          (when-let* ((check (plist-get record :check)))
             (unless (string-empty-p check)
               (concat "The requested verification command is: " check "\n")))
           feedback))
@@ -243,7 +241,7 @@ properties when present.  With no Armory, use the selected native model."
   (org-back-to-heading t)
   (unless (member (org-get-todo-state) org-not-done-keywords)
     (user-error "Mark this heading TODO before delegating"))
-  (when-let ((previous (org-entry-get nil "OGENT_TASK_FILE")))
+  (when-let* ((previous (org-entry-get nil "OGENT_TASK_FILE")))
     (when (member (plist-get (ogent-task--read previous) :status)
                   '("running" "checking" "ready" "check-failed"))
       (user-error "This task already has a run or patch; review or revise it")))
@@ -399,7 +397,7 @@ properties when present.  With no Armory, use the selected native model."
                         (ogent-task--complete record)))))))))))
       (error
        (plist-put record :status "failed")
-       (when-let ((buffer (plist-get record :check-buffer)))
+       (when-let* ((buffer (plist-get record :check-buffer)))
          (when (buffer-live-p buffer) (kill-buffer buffer)))
        (when (equal (plist-get record :checks) "running")
          (plist-put record :checks "not run")
@@ -535,7 +533,7 @@ properties when present.  With no Armory, use the selected native model."
     (dolist (row paths)
       (unless (string-match "\t[^\t]*\t" row) (user-error "Unsupported patch file record"))
       (let ((path (expand-file-name (substring row (match-end 0)) workspace)))
-        (when-let ((buffer (find-buffer-visiting path)))
+        (when-let* ((buffer (find-buffer-visiting path)))
           (when (buffer-modified-p buffer)
             (user-error "Save or undo changes in %s before applying this patch" (buffer-name buffer)))
           (push buffer buffers))))
@@ -571,7 +569,7 @@ properties when present.  With no Armory, use the selected native model."
     (unless (member (plist-get record :status) '("running" "checking"))
       (user-error "Task is not running; reject its patch to leave it unapplied"))
     (plist-put record :status "cancelled")
-    (if-let ((process (plist-get record :check-process)))
+    (if-let* ((process (plist-get record :check-process)))
         (progn
           (plist-put record :checks "cancelled")
           (when (process-live-p process) (delete-process process)))

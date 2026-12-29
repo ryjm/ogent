@@ -209,7 +209,7 @@
 
 (defun ogent-zen--response-summary (end)
   "Return a compact semantic summary from the preferred response before END."
-  (when-let ((response (ogent-zen--preferred-response-heading end)))
+  (when-let* ((response (ogent-zen--preferred-response-heading end)))
     (ogent-zen--response-summary-at response)))
 
 (defun ogent-zen--folded-result-title (end stats)
@@ -286,10 +286,6 @@
       (format "%d/%d done" done count))
      ((memq status '(wait tool type))
       (format "%d models writing" count)))))
-
-(defun ogent-zen--folded-result-label (end stats)
-  "Return the folded result summary for current request before END and STATS."
-  (ogent-zen--folded-result-title end stats))
 
 (defun ogent-zen--action-hints (status folded)
   "Return optional action hint labels for STATUS and FOLDED state."
@@ -396,7 +392,7 @@ prompt-first, result-first, or transient-work-first."
       (active-label
        (format "%s · %s" active-label prompt-title))
       ((and folded (eq status 'done))
-       (if-let ((result-title (ogent-zen--folded-result-title end stats)))
+       (if-let* ((result-title (ogent-zen--folded-result-title end stats)))
            (format "%s · from %s"
                    result-title
                    (ogent-zen--quote-title prompt-title))
@@ -409,7 +405,7 @@ prompt-first, result-first, or transient-work-first."
   (when (and ogent-zen-folded-result-preview
              folded
              (eq status 'done))
-    (when-let ((summary (ogent-zen--response-summary end)))
+    (when-let* ((summary (ogent-zen--response-summary end)))
       (concat "\n"
               (propertize (format "  %s" summary)
                           'face 'ogent-zen-muted-face)))))
@@ -587,10 +583,6 @@ PARTS, when non-nil, is the value from `ogent-zen--request-display-parts'."
   "Return the trimmed response body character count at point."
   (length (string-trim (ogent-zen--response-body-text (point)))))
 
-(defun ogent-zen--response-local-summary ()
-  "Return a folded summary for the response at point."
-  (ogent-zen--response-summary-at (point)))
-
 (defun ogent-zen--response-suffix (status latency)
   "Return the rich muted suffix for a Zen response STATUS and LATENCY."
   (let ((folded (ogent-zen--subtree-folded-p))
@@ -599,7 +591,7 @@ PARTS, when non-nil, is the value from `ogent-zen--request-display-parts'."
      (append
       (append (ogent-zen--review-badges)
               (list (when (and folded (eq status 'done))
-                      (ogent-zen--response-local-summary))
+                      (ogent-zen--response-summary-at (point)))
                     (if (eq status 'empty)
                         (ogent-zen--char-count-label
                          (ogent-zen--response-char-count))
@@ -852,10 +844,6 @@ Falls back to a full refresh when the transcript cannot be resolved."
           (forward-line 1))
         (nreverse positions)))))
 
-(defun ogent-zen--buffer-has-active-request-p ()
-  "Return non-nil when the current buffer has an active Zen request."
-  (consp (ogent-zen--active-request-positions)))
-
 (defun ogent-zen--animation-buffers ()
   "Return visible Zen buffers with active request headings."
   (cl-remove-if-not
@@ -864,23 +852,22 @@ Falls back to a full refresh when the transcript cannot be resolved."
           (buffer-local-value 'ogent-zen-mode buffer)
           (get-buffer-window-list buffer nil t)
           (with-current-buffer buffer
-            (ogent-zen--buffer-has-active-request-p))))
+            (consp (ogent-zen--active-request-positions)))))
    (buffer-list)))
 
 (defun ogent-zen--animation-tick ()
   "Advance active Zen overlay animation in visible buffers."
-  (let ((buffers (ogent-zen--animation-buffers)))
-    (if buffers
-        (dolist (buffer buffers)
-          (with-current-buffer buffer
-            (let ((positions (ogent-zen--active-request-positions)))
-              (setq ogent-zen--stream-frame
-                    (mod (1+ ogent-zen--stream-frame) 4))
-              (dolist (pos positions)
-                (ogent-zen-refresh-at pos)))))
-      (when (timerp ogent-zen--animation-timer)
-        (cancel-timer ogent-zen--animation-timer))
-      (setq ogent-zen--animation-timer nil))))
+  (if-let* ((buffers (ogent-zen--animation-buffers)))
+      (dolist (buffer buffers)
+        (with-current-buffer buffer
+          (let ((positions (ogent-zen--active-request-positions)))
+            (setq ogent-zen--stream-frame
+                  (mod (1+ ogent-zen--stream-frame) 4))
+            (dolist (pos positions)
+              (ogent-zen-refresh-at pos)))))
+    (when (timerp ogent-zen--animation-timer)
+      (cancel-timer ogent-zen--animation-timer))
+    (setq ogent-zen--animation-timer nil)))
 
 (defun ogent-zen--ensure-animation-timer ()
   "Start the Zen animation timer when needed."
@@ -1263,7 +1250,7 @@ untouched."
 
 (defun ogent-zen--thing-target-bounds (thing)
   "Return bounds for THING at point, constrained to the current heading."
-  (when-let ((bounds (bounds-of-thing-at-point thing)))
+  (when-let* ((bounds (bounds-of-thing-at-point thing)))
     (save-excursion
       (let ((beg (car bounds))
             (end (cdr bounds))
@@ -1786,17 +1773,16 @@ TARGET-KIND is one of nil, `run', or `response'."
 
 (defun ogent-zen--review-menu-apply-state (state)
   "Apply review STATE using the current review-menu target."
-  (let ((target-kind (ogent-zen--review-menu-target-kind)))
-    (if target-kind
-        (ogent-zen--set-review-state state target-kind)
-      (pcase state
-        ("accepted" (ogent-zen-mark-accepted))
-        ("rejected" (ogent-zen-mark-rejected))
-        ("useful" (ogent-zen-mark-useful))
-        ("needs-review" (ogent-zen-mark-needs-review))
-        ("stale" (ogent-zen-mark-stale))
-        ((or `nil "clear") (ogent-zen-clear-review))
-        (_ (ogent-zen--set-review-state state))))))
+  (if-let* ((target-kind (ogent-zen--review-menu-target-kind)))
+      (ogent-zen--set-review-state state target-kind)
+    (pcase state
+      ("accepted" (ogent-zen-mark-accepted))
+      ("rejected" (ogent-zen-mark-rejected))
+      ("useful" (ogent-zen-mark-useful))
+      ("needs-review" (ogent-zen-mark-needs-review))
+      ("stale" (ogent-zen-mark-stale))
+      ((or `nil "clear") (ogent-zen-clear-review))
+      (_ (ogent-zen--set-review-state state)))))
 
 (defun ogent-zen--review-menu-mark-accepted ()
   "Mark the selected Zen review target as accepted."
@@ -2144,7 +2130,7 @@ TARGET-KIND is one of nil, `run', or `response'."
 
 (defun ogent-review-dashboard--item-key-at-point ()
   "Return a stable key for the dashboard item at point."
-  (when-let ((marker (ogent-review-dashboard--marker-at-point)))
+  (when-let* ((marker (ogent-review-dashboard--marker-at-point)))
     (and (markerp marker)
          (marker-buffer marker)
          (list (marker-buffer marker) (marker-position marker)))))
@@ -2236,16 +2222,16 @@ TARGET-KIND is one of nil, `run', or `response'."
 (defun ogent-review-dashboard-next-item ()
   "Move point to the next visible review item."
   (interactive)
-  (if-let ((pos (ogent-section-visible-item-position
-                 'ogent-review-marker 'next)))
+  (if-let* ((pos (ogent-section-visible-item-position
+                  'ogent-review-marker 'next)))
       (goto-char pos)
     (user-error "No next review item")))
 
 (defun ogent-review-dashboard-previous-item ()
   "Move point to the previous visible review item."
   (interactive)
-  (if-let ((pos (ogent-section-visible-item-position
-                 'ogent-review-marker 'previous)))
+  (if-let* ((pos (ogent-section-visible-item-position
+                  'ogent-review-marker 'previous)))
       (goto-char pos)
     (user-error "No previous review item")))
 
@@ -2344,7 +2330,7 @@ TARGET-KIND is one of nil, `run', or `response'."
 (defun ogent-review-describe ()
   "Explain the current review target and stored metadata."
   (interactive)
-  (if-let ((request (ogent-zen--transcript-request-heading)))
+  (if-let* ((request (ogent-zen--transcript-request-heading)))
       (let* ((info (ogent-zen--resolve-review-target
                     (if (ogent-zen--current-response-heading)
                         'response
@@ -2362,7 +2348,7 @@ TARGET-KIND is one of nil, `run', or `response'."
                            (or (ogent-zen--effective-review-state) 'unreviewed)))
             (dolist (property (append ogent-zen--review-properties
                                       '("OGENT_REVIEW" "OGENT_SELECTED_MODEL")))
-              (when-let ((value (org-entry-get (point) property)))
+              (when-let* ((value (org-entry-get (point) property)))
                 (princ (format "%s: %s\n" property value)))))))
     (with-help-window "*ogent-review*"
       (princ "Completion review item.\n")
