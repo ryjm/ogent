@@ -534,8 +534,7 @@ its transcript leaves the running state."
                (format "Request timed out after %ss of inactivity"
                        (ogent-ui--request-timeout request)))
              'error)
-          ;; The buffer is gone; just drop the orphaned request.
-          (remhash request-id ogent-ui--request-table))))))
+          (ogent-ui--finalize-request request 'aborted "Transcript killed" 'killed))))))
 
 (defun ogent-ui--start-watchdog (request)
   "Arm (or re-arm) REQUEST's inactivity watchdog.
@@ -709,21 +708,11 @@ See `ogent-ui--fanout-maybe-finish-group'."
   (setq-local ogent-ui--pending-retries nil)
   (dolist (request (ogent-ui-active-requests))
     (when (eq (ogent-ui-request-buffer request) (current-buffer))
-      (remhash (ogent-ui-request-id request) ogent-ui--request-table)
-      (ogent-ui--cancel-watchdog request)
       (unless (eq (ogent-ui-request-status request) 'paused)
         (with-demoted-errors "ogent: transport cleanup failed: %S"
           (ogent-ui--cancel-transport request)))
-      (setf (ogent-ui-request-closed request) t
-            (ogent-ui-request-status request) 'aborted
-            (ogent-ui-request-end-time request) (current-time))
-      (ogent-ui--fanout-note-status request 'aborted)
-      (with-demoted-errors "ogent: indicator cleanup failed: %S"
-        (ogent-status-clear-request request))
-      (with-demoted-errors "ogent: ledger cleanup failed: %S"
-        (ogent-ledger-record-request-finish request "Transcript killed"))
       (with-demoted-errors "ogent: completion failed: %S"
-        (ogent-ui--notify-finished request)))))
+        (ogent-ui--finalize-request request 'aborted "Transcript killed" 'killed)))))
 
 (defun ogent-ui-register-request (request)
   "Register REQUEST in the active request table."
@@ -904,14 +893,27 @@ When CANCELLED is non-nil, record a deliberate stop without surfacing a failure.
   ;; Surface error prominently
   (unless cancelled (ogent-ui--surface-error request message)))
 
-(defun ogent-ui--update-status (request new-status)
-  "Update REQUEST status to NEW-STATUS and refresh block metadata."
+(defun ogent-ui--without-fallback-status (context)
+  "Return CONTEXT without the previous attempt's recovery label."
+  (if (plist-get context :fallback-status)
+      (plist-put (copy-sequence context) :fallback-status nil)
+    context))
+
+(defun ogent-ui--record-status (request new-status)
+  "Set REQUEST to NEW-STATUS without editing its transcript."
   (setf (ogent-ui-request-status request) new-status)
   (ogent-ui--fanout-note-status request new-status)
+  (when (eq new-status 'done)
+    (setf (ogent-ui-request-context request)
+          (ogent-ui--without-fallback-status (ogent-ui-request-context request))))
   (when (memq new-status '(done error aborted))
     (setf (ogent-ui-request-end-time request) (current-time)))
   (when (memq new-status '(done error aborted paused))
-    (ogent-ui--cancel-watchdog request))
+    (ogent-ui--cancel-watchdog request)))
+
+(defun ogent-ui--update-status (request new-status)
+  "Update REQUEST status to NEW-STATUS and refresh block metadata."
+  (ogent-ui--record-status request new-status)
   (ogent-ui--update-block-header request)
   ;; Update margin indicator
   (when (fboundp 'ogent-status-update-indicator)
@@ -1043,21 +1045,41 @@ CONTEXT's :attempt and :tried counters into the new request via
             (run-hook-with-args 'ogent-ui-fallback-abandoned-hook
                                 (ogent-ui-request-context request))))))))
 
+(defun ogent-ui--registered-p (request)
+  "Return non-nil if REQUEST still owns its active request ID."
+  (and (ogent-ui-request-p request)
+       (not (ogent-ui-request-closed request))
+       (eq request (gethash (ogent-ui-request-id request) ogent-ui--request-table))))
+
 (defun ogent-ui--send-snapshot (request prompt context model wire)
-  "Send PROMPT and CONTEXT to MODEL with REQUEST's options and WIRE payload."
-  (let ((next (funcall ogent-response-function prompt context model))
-        (args (copy-tree (ogent-ui-request-send-args request))))
-    (when (and args
-               (not (equal (plist-get model :id)
-                           (plist-get (ogent-ui-request-model request) :id))))
-      (setq args (plist-put args :stream (plist-get model :stream?))))
-    (setf (ogent-ui-request-source-buffer next) (ogent-ui-request-source-buffer request)
-          (ogent-ui-request-tool-settings next) (ogent-ui-request-tool-settings request)
-          (ogent-ui-request-preset next) (ogent-ui-request-preset request)
-          (ogent-ui-request-wire-prompt next) (copy-tree wire)
-          (ogent-ui-request-send-args next) args)
-    (ogent-ui--send-request next)
-    next))
+  "Send PROMPT and CONTEXT to MODEL with REQUEST's options and WIRE payload.
+Return the registered replacement, or nil if dispatch failed."
+  (setq context (ogent-ui--without-fallback-status context))
+  (when-let* ((next (funcall ogent-response-function prompt context model))
+              ((not (eq next request)))
+              ((ogent-ui--registered-p next)))
+    (let ((args (copy-tree (ogent-ui-request-send-args request))))
+      (when (and args
+                 (not (equal (plist-get model :id)
+                             (plist-get (ogent-ui-request-model request) :id))))
+        (setq args (plist-put args :stream (plist-get model :stream?))))
+      (setf (ogent-ui-request-source-buffer next)
+            (ogent-ui-request-source-buffer request)
+            (ogent-ui-request-tool-settings next)
+            (ogent-ui-request-tool-settings request)
+            (ogent-ui-request-preset next) (ogent-ui-request-preset request)
+            (ogent-ui-request-wire-prompt next) (copy-tree wire)
+            (ogent-ui-request-send-args next) args))
+    (condition-case err
+        (ogent-ui--send-request next)
+      ((error quit)
+       (ogent-ui--close-response next "Dispatch interrupted" 'aborted)
+       (signal (car err) (cdr err))))
+    ;; A synchronous callback may have completed or scheduled recovery.
+    (when (or (ogent-ui--registered-p next)
+              (eq (ogent-ui-request-status next) 'done)
+              (assq next ogent-ui--pending-retries))
+      next)))
 
 (defun ogent-ui--make-redispatch (request manual)
   "Return a function to retry REQUEST and return the new request.
@@ -1090,7 +1112,7 @@ Allow replay of tool effects only for a MANUAL retry."
                               (ogent-models-ensure model-id)))
                      (snapshot (copy-tree (ogent-ui-request-context request))))
                 (ogent-ui--send-snapshot
-                 request prompt (plist-put snapshot :fallback-status nil) model
+                 request prompt snapshot model
                  (ogent-ui-request-wire-prompt request))))))))))
 
 (defun ogent-ui--set-fallback-status (request status-text)
@@ -1253,12 +1275,10 @@ ids must not overwrite each other."
                  (goto-char (org-table-end)))
              (forward-line 1))))))))
 
-(defun ogent-ui--render-closed-response (request error-message final-status no-recovery)
-  "Render REQUEST with ERROR-MESSAGE and FINAL-STATUS.
+(defun ogent-ui--render-closed-response (request error-message no-recovery)
+  "Render the final response for REQUEST with ERROR-MESSAGE.
 Skip provider fallback when NO-RECOVERY is non-nil."
-  (let ((status (or final-status (if error-message 'error 'done))))
-    ;; Settle the fan-out member before any transcript edits can fail.
-    (ogent-ui--update-status request status)
+  (let ((status (ogent-ui-request-status request)))
     (when-let* ((message (and error-message
                               (ogent-ui--error-message-string error-message))))
       (if (eq status 'aborted)
@@ -1300,13 +1320,29 @@ Skip provider fallback when NO-RECOVERY is non-nil."
 FINAL-STATUS overrides the default terminal status.
 Skip provider fallback for local errors when NO-RECOVERY is non-nil.
 Update the status, fold the prompt and notify completion observers once."
+  (let ((status (or final-status (if error-message 'error 'done))))
+    (ogent-ui--finalize-request request status error-message 'response no-recovery)))
+
+(defun ogent-ui--finalize-request (request status error-message kind
+                                           &optional no-recovery)
+  "Settle REQUEST once with STATUS and ERROR-MESSAGE.
+KIND is \\='response, \\='resumed or \\='killed.  Skip provider fallback for
+local errors when NO-RECOVERY is non-nil."
   (ogent-ui--cancel-watchdog request)
-  (remhash (ogent-ui-request-id request) ogent-ui--request-table)
+  (let ((id (ogent-ui-request-id request)))
+    (when (eq request (gethash id ogent-ui--request-table))
+      (remhash id ogent-ui--request-table)))
   (unless (ogent-ui-request-closed request)
     ;; Transcript edits can synchronously invoke another close.
     (setf (ogent-ui-request-closed request) t)
     (condition-case err
-        (ogent-ui--render-closed-response request error-message final-status no-recovery)
+        (if (or (eq kind 'killed)
+                (not (buffer-live-p (ogent-ui-request-buffer request))))
+            (ogent-ui--record-status request status)
+          (ogent-ui--update-status request status)
+          (if (eq kind 'resumed)
+              (ogent-ui--remove-pause-indicator request)
+            (ogent-ui--render-closed-response request error-message no-recovery)))
       (error
        (display-warning 'ogent
                         (format "Response close rendering failed: %s"
@@ -1332,17 +1368,22 @@ Update the status, fold the prompt and notify completion observers once."
                          (ogent-ui-active-requests))
           (remove-hook 'post-command-hook
                        #'ogent-ui--auto-scroll-post-command t))))
-    ;; Clean up margin indicator after a short visible grace period.
-    (when (fboundp 'ogent-status-clear-request)
-      (run-with-timer 2.0 nil #'ogent-status-clear-request request))
-    (ogent-ui--notify-finished request)))
+    (when (and (buffer-live-p (ogent-ui-request-buffer request))
+               (fboundp 'ogent-status-clear-request))
+      (if (eq kind 'killed)
+          (with-demoted-errors "ogent: indicator cleanup failed: %S"
+            (ogent-status-clear-request request))
+        (run-with-timer 2.0 nil #'ogent-status-clear-request request)))
+    ;; The continuation owns answer processing and completion notifications.
+    (unless (eq kind 'resumed)
+      (ogent--run-request-observers 'ogent-after-request-hook
+                                    (ogent-ui-request-context request)))
+    (ogent-ui--fanout-maybe-finish request)
+    (unless (eq kind 'resumed)
+      (ogent-ui--notify-finished request))))
 
 (defun ogent-ui--notify-finished (request)
   "Notify completion listeners for REQUEST."
-  (ogent--run-request-observers 'ogent-after-request-hook
-                                (ogent-ui-request-context request))
-  ;; Settle the fan-out group before notifying completion listeners.
-  (ogent-ui--fanout-maybe-finish request)
   (let ((buffer (ogent-ui-request-buffer request)))
     (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
       (ogent-notify-completion
@@ -1507,6 +1548,7 @@ completes, in case the callback-based detection doesn't trigger."
                    (message "[ogent-debug] checking request %s: closed=%s buffer-match=%s handle=%s handle-pos=%s start=%s"
                             id closed (eq req-buffer (current-buffer)) handle handle-pos start))
                  (when (and (not closed)
+                            (not (eq (ogent-ui-request-status request) 'paused))
                             (eq req-buffer (current-buffer))
                             handle-pos
                             (= handle-pos start))
@@ -1606,6 +1648,10 @@ Records the error and displays it in the *ogent-errors* buffer."
     (ogent-ui--cancel-transport request)
     (ogent-ui--close-response request "Request aborted by user" 'aborted)))
 
+(defconst ogent-ui--pause-indicator
+  "⏸ [Paused - use ogent-resume-request to continue]\n"
+  "Line appended to a paused response until its continuation starts.")
+
 (defun ogent-ui--pause-request (request)
   "Pause REQUEST, storing its partial response for later resume.
 Stops the HTTP stream but keeps the request in a resumable state."
@@ -1624,12 +1670,25 @@ Stops the HTTP stream but keeps the request in a resumable state."
         (with-current-buffer (ogent-ui-request-buffer request)
           (org-with-wide-buffer
            (goto-char marker)
-           (insert "\n⏸ [Paused - use ogent-resume-request to continue]\n")
+           (insert "\n" ogent-ui--pause-indicator)
            (set-marker marker (point))))))))
 
+(defun ogent-ui--remove-pause-indicator (request)
+  "Remove the pause indicator at the end of REQUEST's response."
+  (when (ogent-ui--response-owned-p request)
+    (with-current-buffer (ogent-ui-request-buffer request)
+      (org-with-wide-buffer
+       (let ((end (ogent-ui-request-marker request)))
+         (goto-char end)
+         (forward-line -1)
+         (when (equal (buffer-substring-no-properties (point) end)
+                      ogent-ui--pause-indicator)
+           (delete-region (point) end)))))))
+
 (defun ogent-ui--resume-request (request)
-  "Resume paused REQUEST with its original task and partial answer."
-  (when (eq (ogent-ui-request-status request) 'paused)
+  "Resume paused REQUEST and return its replacement on successful dispatch."
+  (when (and (ogent-ui--registered-p request)
+             (eq (ogent-ui-request-status request) 'paused))
     (let* ((partial (ogent-ui-request-paused-response request))
            (buffer (ogent-ui-request-buffer request))
            (wire (ogent-ui-request-wire-prompt request))
@@ -1638,20 +1697,10 @@ Stops the HTTP stream but keeps the request in a resumable state."
            (prompt (concat (ogent-ui-request-prompt request)
                            "\n\nPartial answer:\n" (or partial "[No partial response captured]")
                            "\n\n" instruction)))
-      ;; Mark old request as resumed (close it)
-      (ogent-ui--update-status request 'done)
-      (setf (ogent-ui-request-closed request) t)
-      (remhash (ogent-ui-request-id request) ogent-ui--request-table)
-      ;; Remove the pause indicator
-      (let ((marker (ogent-ui-request-marker request)))
-        (when (ogent-ui--response-owned-p request)
-          (with-current-buffer buffer
-            (org-with-wide-buffer
-             (goto-char marker)
-             (when (re-search-backward "⏸ \\[Paused"
-                                       (ogent-ui-request-response-pos request) t)
-               (delete-region (line-beginning-position)
-                              (min (1+ (line-end-position)) (point-max))))))))
+      ;; A separate Request block must not take over the original member's
+      ;; marker or settle its group during synchronous dispatch.
+      (when (plist-get context :fanout-group)
+        (setf (plist-get context :fanout-group) nil))
       (with-current-buffer buffer
         (org-with-wide-buffer
          (let ((heading (ogent-ui-request-request-heading-pos request)))
@@ -1659,13 +1708,13 @@ Stops the HTTP stream but keeps the request in a resumable state."
                           heading
                         (point-max))))
          ;; Retain the exact history and rendered scope, including frozen pins.
-         (when (plist-get context :fallback-status)
-           (setf (plist-get context :fallback-status) nil))
-         (ogent-ui--send-snapshot
-          request prompt context (ogent-ui-request-model request)
-          (if (and wire partial (not (string-empty-p partial)))
-              (append (ensure-list wire) (list partial instruction))
-            wire)))))))
+         (when-let* ((next (ogent-ui--send-snapshot
+                            request prompt context (ogent-ui-request-model request)
+                            (if (and wire partial (not (string-empty-p partial)))
+                                (append (ensure-list wire) (list partial instruction))
+                              wire))))
+           (ogent-ui--finalize-request request 'done nil 'resumed)
+           next))))))
 
 (defun ogent-abort-request (&optional request-id)
   "Abort the request with REQUEST-ID, or prompt for one if interactive.
@@ -1735,8 +1784,7 @@ with the partial response as context."
                     nil t))))
          (request (and id (gethash id ogent-ui--request-table))))
     (if (and request (eq (ogent-ui-request-status request) 'paused))
-        (progn
-          (ogent-ui--resume-request request)
+        (when (ogent-ui--resume-request request)
           (message "Resuming request %s" id))
       (message "No paused request to resume"))))
 

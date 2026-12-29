@@ -163,6 +163,8 @@ Point starts on the first heading, which becomes the request's parent."
   (pcase-dolist (`(,final ,info ,status)
                  '((nil (:stream t) error)
                    (t (:stream t :status failed) error)
+                   (abort nil aborted)
+                   (abort (:tool-pending t :done t) aborted)
                    (t (:stream t :aborted t) aborted)
                    (t (:stream t :finish-reason "length") error)))
     (ogent-ui-engine-tests--call
@@ -404,6 +406,38 @@ Point starts on the first heading, which becomes the request's parent."
        (should (= closed 1))
        (should (ogent-ui-request-closed request))))))
 
+(ert-deftest ogent-ui-engine-watchdog-settles-dead-transcript ()
+  "Finish an orphaned fan-out member once without rendering or retrying."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let* ((id (ogent-ui-request-id request))
+            (ogent-ui--fanout-groups (make-hash-table :test #'equal))
+            (groups nil)
+            (finished nil)
+            (ogent-fanout-group-done-hook
+             (list (lambda (_group results) (push (mapcar #'cadr results) groups))))
+            (ogent-after-completion-hook
+             (list (lambda (info) (push (plist-get info :status) finished)))))
+       (ogent-ui-fanout-begin-group "group" '("m"))
+       (setf (ogent-ui-request-context request) '(:fanout-group "group"))
+       (ogent-ui--fanout-attach request)
+       ;; Leave the watchdog as the only owner of teardown.
+       (ogent-status-clear-request request)
+       (remove-hook 'kill-buffer-hook #'ogent-ui--on-buffer-kill t)
+       (kill-buffer (current-buffer))
+       (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore))
+         (ogent-ui--watchdog-timeout id)
+         (ogent-ui--watchdog-timeout id))
+       (should (ogent-ui-request-closed request))
+       (should (ogent-ui-request-end-time request))
+       (should (equal finished '(aborted)))
+       (should (equal groups '((aborted))))
+       (should (equal ogent-ui--request-history (list request)))
+       (should-not (gethash "group" ogent-ui--fanout-groups))
+       (should-not (gethash id ogent-ui--request-table))
+       (should-not ogent-ui--error-history)))))
+
 (ert-deftest ogent-ui-engine-history-skips-failed-exchanges ()
   "Exclude failed and cancelled exchanges from conversation history."
   (dolist (status '(error aborted))
@@ -430,6 +464,37 @@ Point starts on the first heading, which becomes the request's parent."
             "*** Response (b) :ARCHIVE:\nrejected\n*** Response (c)\nkept\n")
     (should (equal (ogent-ui--conversation-history (current-buffer) (point-max) "m")
                    '("mixed" "kept")))))
+
+(ert-deftest ogent-ui-engine-delayed-retry-clears-recovery-status ()
+  "Keep the retry label on the failed attempt and finish the retry as done."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let ((ogent-provider-max-retries 1)
+           scheduled retry)
+       (cl-letf (((symbol-function 'ogent-ui--surface-error) #'ignore)
+                 ((symbol-function 'run-at-time)
+                  (lambda (_delay _repeat function &rest args)
+                    (when (eq function 'ogent-provider--dispatch)
+                      (setq scheduled (cons function args)))
+                    (timer-create))))
+         (ogent-ui--close-response request "HTTP 503" 'error))
+       (should scheduled)
+       (let ((label (plist-get (ogent-ui-request-context request) :fallback-status)))
+         (should (string-prefix-p "retrying" label))
+         (cl-letf (((symbol-function 'ogent-ui--send-request) #'ignore))
+           (setq retry (apply (car scheduled) (cdr scheduled))))
+         (let ((context (ogent-ui-request-context retry)))
+           (should-not (plist-get context :fallback-status))
+           (should (= 1 (plist-get (plist-get context :provider-fallback) :attempt))))
+         ;; Even a late display update must yield to terminal success.
+         (ogent-ui--set-fallback-status retry label)
+         (ogent-ui--close-response retry)
+         (should-not (plist-get (ogent-ui-request-context retry) :fallback-status))
+         (should (equal label (plist-get (ogent-ui-request-context request)
+                                         :fallback-status)))
+         (goto-char (ogent-ui-request-block-start retry))
+         (should (looking-at-p "#\\+begin_src text .*:status done")))))))
 
 (ert-deftest ogent-ui-engine-manual-retry-consumes-backoff ()
   "Cancel scheduled recovery before sending a manual retry."
@@ -504,6 +569,88 @@ Point starts on the first heading, which becomes the request's parent."
      (should (equal (ogent-ui-request-paused-response request)
                     "partial answer")))))
 
+(ert-deftest ogent-ui-engine-resume-settles-last-fanout-member ()
+  "Finish the original group once when its last paused member resumes."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let* ((ogent-ui--fanout-groups (make-hash-table :test #'equal))
+            (context '(:fanout-group "group"))
+            (groups nil)
+            (ogent-fanout-group-done-hook
+             (list (lambda (_group results) (push results groups))))
+            next)
+       (ogent-ui-fanout-begin-group "group" '("m" "other"))
+       (setf (ogent-ui-request-context request) context)
+       (ogent-ui--fanout-attach request)
+       (let ((other (ogent-ui-prepare-response-block
+                     "question" context '(:id "other")
+                     (ogent-ui--request-block request))))
+         (ogent-ui--append-response request "partial")
+         (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore))
+           (ogent-ui--pause-request request))
+         (ogent-ui--close-response other))
+       (should-not groups)
+       (cl-letf (((symbol-function 'ogent-ui--send-request)
+                  (lambda (next) (ogent-ui--close-response next "Cancelled" 'aborted))))
+         (should-not (ogent-ui--resume-request request)))
+       (should-not groups)
+       (cl-letf (((symbol-function 'ogent-ui--send-request)
+                  (lambda (replacement)
+                    (should (equal (ogent-ui-paused-requests) (list request)))
+                    (should (memq replacement (ogent-ui-active-requests))))))
+         (setq next (ogent-ui--resume-request request)))
+       (should (equal (ogent-ui-active-requests) (list next)))
+       (should (ogent-ui-request-closed request))
+       (should (ogent-ui-request-end-time request))
+       (should (equal (ogent-ui--response-body-text request) "partial"))
+       (should (equal (mapcar #'cadr (car groups)) '(done done)))
+       (should (eq (cddr (caar groups)) (ogent-ui-request-marker request)))
+       (should-not (gethash "group" ogent-ui--fanout-groups))
+       (goto-char (ogent-ui-request-block-start request))
+       (should (looking-at-p ".*:status done :members m=done,other=done"))
+       (ogent-ui--close-response next)
+       (ogent-ui--close-response request)
+       (should (= 1 (cl-count request ogent-ui--request-history)))
+       (should (= 1 (length groups)))))))
+
+(ert-deftest ogent-ui-engine-failed-resume-preserves-paused-owner ()
+  "Keep the paused response resumable through failed or cancelled dispatch."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (ogent-ui--append-response request "partial")
+     (setf (ogent-ui-request-gptel-handle request) (ogent-ui-request-marker request))
+     (cl-letf (((symbol-function 'ogent-gptel-cancel) #'ignore))
+       (ogent-ui--pause-request request))
+     (let ((paused (ogent-ui--response-body-text request)))
+       (should (string-search "[Paused" paused))
+       (ogent-ui--gptel-post-response-handler (ogent-ui-request-marker request) nil)
+       (dolist (prepare (list #'ignore
+                              (lambda (&rest _) (make-ogent-ui-request :id "lost"))))
+         (let ((ogent-response-function prepare))
+           (should-not (ogent-ui--resume-request request))))
+       (dolist (failure '(error quit failed))
+         (cl-letf (((symbol-function 'ogent-ui--surface-error) #'ignore)
+                   ((symbol-function 'ogent-ui--send-request)
+                    (lambda (next)
+                      (if (eq failure 'failed)
+                          (ogent-ui--close-response next "Invalid model" 'error t)
+                        (signal failure '("Dispatch failed"))))))
+           (should (eq (condition-case err
+                           (ogent-ui--resume-request request)
+                         ((error quit) (car err)))
+                       (when (memq failure '(error quit)) failure))))
+         (should (equal (ogent-ui-active-requests) (list request)))
+         (should (equal (ogent-ui-paused-requests) (list request)))
+         (should (equal (ogent-ui-request-paused-response request) "partial"))
+         (should (equal (ogent-ui--response-body-text request) paused)))
+       ;; A successful synchronous dispatch has already left the registry.
+       (cl-letf (((symbol-function 'ogent-ui--send-request) #'ogent-ui--close-response))
+         (should (ogent-ui-request-closed (ogent-ui--resume-request request))))
+       (should (ogent-ui-request-closed request))
+       (should-not (ogent-ui-active-requests))))))
+
 (ert-deftest ogent-ui-engine-resume-retains-original-task-and-options ()
   "Resume with the original scope, history, system options and partial answer."
   (dolist (wire '("question with frozen scope"
@@ -550,15 +697,18 @@ Point starts on the first heading, which becomes the request's parent."
        (setf (ogent-ui-request-request-heading-pos request) heading
              (ogent-ui-request-context request) (list :fallback-status "retrying" :scope "text"))
        (goto-char (point-min))
-       (cl-letf (((symbol-function 'ogent-ui--send-snapshot)
-                  (lambda (_request _prompt context _model _wire)
-                    (should (= (point) (point-max)))
-                    (should (equal (plist-get context :scope) "text"))
-                    (should-not (plist-get context :fallback-status))
-                    'sent)))
-         (should (eq (ogent-ui--resume-request request) 'sent)))
-       (should (equal (plist-get (ogent-ui-request-context request) :fallback-status)
-                      "retrying"))))))
+       (let ((ogent-response-function
+              (lambda (prompt context model)
+                (should (= (point) (point-max)))
+                (should (equal (plist-get context :scope) "text"))
+                (should-not (plist-get context :fallback-status))
+                (should (equal (plist-get (ogent-ui-request-context request)
+                                          :fallback-status)
+                               "retrying"))
+                (ogent-ui-prepare-response-block prompt context model))))
+         (cl-letf (((symbol-function 'ogent-ui--send-request) #'ignore))
+           (ogent-ui--close-response (ogent-ui--resume-request request))))
+       (should-not (plist-get (ogent-ui-request-context request) :fallback-status))))))
 
 (ert-deftest ogent-ui-engine-prompt-block-stores-payload-verbatim ()
   "Recover the original prompt even when it contains block endings."
