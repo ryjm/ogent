@@ -186,10 +186,8 @@ Returns a string describing the model, or \"unknown\"."
              (ogent-completions--local-marker-p question-marker))
     (let ((entries (gethash (marker-position question-marker)
                             ogent-completions--registry)))
-      (cond
-       ((cl-every #'ogent-completions--local-p entries) entries)
-       (destructive (user-error "Stale completion markers for this question"))
-       (t
+      (if (cl-every #'ogent-completions--local-p entries)
+          entries
         ;; Indirect buffers can inherit the parent's hash tables.  Detach
         ;; before eviction so rebuilding here cannot move its selection.
         (setq-local ogent-completions--registry
@@ -198,7 +196,8 @@ Returns a string describing the model, or \"unknown\"."
                     (and ogent-completions--current-index
                          (copy-hash-table ogent-completions--current-index)))
         (ogent-completions--invalidate-registry question-marker)
-        nil)))))
+        (when destructive
+          (user-error "Completions were refreshed; check the selection and retry"))))))
 
 (defun ogent-completions--set-current-index (question-marker index)
   "Set the current completion INDEX for QUESTION-MARKER."

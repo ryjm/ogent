@@ -670,6 +670,36 @@
           (kill-buffer clone)))
       (should (eq (cadr entries) (ogent-completions--current))))))
 
+(ert-deftest ogent-completions-review-inherited-cache-after-refresh ()
+  "Evict inherited markers and require a fresh review before editing."
+  (dolist (command '(ogent-completion-accept ogent-review-accept ogent-completion-reject))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Question\n* Response A\nFirst\n* Response B\nSecond\n"
+              "* Question\n* Response C\nThird\n")
+      (goto-char (point-min))
+      (let ((entries (ogent-completions--for-subtree))
+            (clone (clone-indirect-buffer nil nil)))
+        (unwind-protect
+            (with-current-buffer clone
+              (search-forward "Second")
+              (let ((original (buffer-string)))
+                (should-error (funcall command) :type 'user-error)
+                (should (equal original (buffer-string))))
+              (should-not (gethash (point-min) ogent-completions--registry))
+              (should-not (gethash (point-min) ogent-completions--current-index))
+              (should (ogent-completions--local-p (ogent-completions--current)))
+              (cl-letf (((symbol-function 'y-or-n-p) #'always))
+                (funcall command))
+              (should (equal (buffer-string)
+                             (concat "* Question\n"
+                                     (if (eq command 'ogent-completion-reject)
+                                         "* Response A\nFirst\n"
+                                       "* Response B\nSecond\n")
+                                     "* Question\n* Response C\nThird\n"))))
+          (kill-buffer clone))
+        (should (eq entries (gethash (point-min) ogent-completions--registry)))))))
+
 (ert-deftest ogent-completions-refuse-foreign-markers ()
   "Refuse to review or delete a cached response from another buffer."
   (with-temp-buffer
@@ -686,7 +716,10 @@
           (setcar entries foreign)
           (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
             (should-error (ogent-completion-reject) :type 'user-error)
-            (should-error (ogent-review-accept) :type 'user-error))
+            (should-not (gethash (point-min) ogent-completions--registry))
+            (should (ogent-completions--local-p (ogent-completions--current)))
+            (ogent-completion-accept)
+            (should (equal (buffer-string) "* Question\n* Response B\nSecond\n")))
           (ogent-completions--delete-completion foreign)))
       (should (equal original (buffer-string))))))
 
