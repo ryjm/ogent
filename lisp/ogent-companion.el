@@ -8,6 +8,7 @@
 
 (require 'cl-lib)
 (require 'org)
+(require 'ogent-session)
 
 (defgroup ogent-companion nil
   "Companion buffer management for ogent."
@@ -50,11 +51,14 @@ Session buffers always append new content at `point-max',
 ignoring the current cursor position.")
 
 (defun ogent-companion--default-buffer-name (source-buffer)
-  "Generate default companion buffer name for SOURCE-BUFFER.
-Format: *ogent:<file>* or *ogent:<buffer-name>* for non-file buffers."
-  (let ((name (or (buffer-file-name source-buffer)
-                  (buffer-name source-buffer))))
-    (format "*ogent:%s*" (file-name-nondirectory name))))
+  "Name the companion for SOURCE-BUFFER, qualifying duplicate file names."
+  (let* ((file (buffer-file-name source-buffer))
+         (name (file-name-nondirectory (or file (buffer-name source-buffer))))
+         (label (format "*ogent:%s*" name)))
+    (if (and file (get-buffer label))
+        (format "*ogent:%s <%s>*" name
+                (abbreviate-file-name (file-name-directory (file-truename file))))
+      label)))
 
 (defun ogent-companion--org-buffer-p (&optional buffer)
   "Return non-nil if BUFFER (or current buffer) is in `org-mode'."
@@ -109,6 +113,7 @@ The buffer is created but not displayed.  Returns the companion buffer."
         (org-mode))
       ;; Mark as session buffer for append-at-end behavior
       (setq-local ogent-session-buffer-p t)
+      (ogent-session-initialize)
       ;; Initialize with a basic header
       (when (zerop (buffer-size))
         (insert (format "#+title: Ogent Session for %s\n\n"
@@ -305,7 +310,10 @@ Handles both file-backed and temp companion buffers."
         (setq-local ogent-companion-file identifier)
         (with-current-buffer companion
           (unless (derived-mode-p 'org-mode)
-            (org-mode)))
+            (org-mode))
+          (unless buffer-file-name
+            (setq-local ogent-session-buffer-p t)
+            (ogent-session-initialize)))
         (ogent-companion--link-buffers (current-buffer) companion)))))
 
 ;;;###autoload

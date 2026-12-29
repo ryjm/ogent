@@ -12,6 +12,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'ogent-gptel)
+(require 'ogent-presets)
 (require 'ogent-tool-effects)
 (require 'ogent-tool-execution)
 
@@ -382,10 +383,6 @@ deeper headings can override it.")
 ;; Org buffers, where these are guaranteed to be loaded.
 (declare-function org-entry-get "org" (epom property &optional inherit literal-nil))
 
-;; Buffer-local project overrides, defined in ogent-presets.el.
-(defvar ogent-project-model)
-(defvar ogent-project-model-roles)
-
 ;; gptel session state, consulted for the effective model.
 (defvar gptel-model)
 (defvar gptel-backend)
@@ -395,9 +392,7 @@ deeper headings can override it.")
 
 (defun ogent-models--role-alist ()
   "Return the effective role alist, project overrides first."
-  (append (and (boundp 'ogent-project-model-roles)
-               ogent-project-model-roles)
-          ogent-model-roles))
+  (append ogent-project-model-roles ogent-model-roles))
 
 (defun ogent-models-known-roles ()
   "Return every known role symbol, built-in roles first."
@@ -409,32 +404,37 @@ deeper headings can override it.")
   "Return the raw designator assigned to ROLE, or nil when unset."
   (cdr (assq role (ogent-models--role-alist))))
 
-(defun ogent-models-resolve-role (role)
+(defun ogent-models-resolve-role (role &optional strict)
   "Return the canonical model id that ROLE resolves to.
-Follows role-alias chains with a cycle guard and resolves model
-aliases.  Unknown roles, cycles, and assignments naming
-unregistered models all fall back to `ogent-default-model'."
-  (let ((seen nil)
+With STRICT, reject broken assignments instead of using the default.
+Unassigned built-in roles still use the default model."
+  (let ((roles (ogent-models--role-alist))
+        (seen nil)
         (current role))
     (while (and current (symbolp current) (not (memq current seen)))
       (push current seen)
       (setq current (if (eq current 'default)
                         (plist-get (ogent-models-default) :id)
-                      (or (ogent-models-role-designator current)
-                          'default))))
+                      (alist-get current roles
+                                 (and (memq current ogent-model-known-roles)
+                                      'default)))))
     (or (and (stringp current) (ogent-models-canonical-id current))
+        (and strict
+             (ogent-gptel-selection-error "Invalid model assignment for @%s: %S"
+                                          role current))
         (plist-get (ogent-models-default) :id))))
 
 (defun ogent-models-resolve-designator (designator)
   "Return the canonical model id DESIGNATOR names, or nil.
 DESIGNATOR is a model id or alias string, a role symbol, a bare
 role name string, or an \"@role\" string such as \"@deep\".  nil
-resolves to the `default' role."
+resolves to the `default' role.  Signal `ogent-selection-error' for
+a broken role assignment."
   (cond
    ((null designator) (ogent-models-resolve-role 'default))
    ((symbolp designator)
     (if (memq designator (ogent-models-known-roles))
-        (ogent-models-resolve-role designator)
+        (ogent-models-resolve-role designator t)
       (ogent-models-resolve-designator (symbol-name designator))))
    ((stringp designator)
     (let ((name (string-trim designator)))
@@ -444,10 +444,10 @@ resolves to the `default' role."
         ;; must not silently fall back to the default model.
         (let ((role-symbol (intern (substring name 1))))
           (and (memq role-symbol (ogent-models-known-roles))
-               (ogent-models-resolve-role role-symbol))))
+               (ogent-models-resolve-role role-symbol t))))
        ((ogent-models-canonical-id name))
        ((memq (intern name) (ogent-models-known-roles))
-        (ogent-models-resolve-role (intern name)))
+        (ogent-models-resolve-role (intern name) t))
        (t nil))))))
 
 (defun ogent-models-set-role (role designator)
@@ -507,19 +507,23 @@ When NO-SESSION is non-nil, layer 3 is skipped so resolution only
 considers declared state; declarative callers such as Org Babel
 use this to stay reproducible."
   (let ((role (or role 'default)))
-    (or (when-let* ((designator (ogent-models-org-designator))
-                    (id (ogent-models-resolve-designator designator)))
-          (cons id 'org-property))
+    (or (when-let* ((designator (ogent-models-org-designator)))
+          (cons (or (ogent-models-resolve-designator designator)
+                    (ogent-gptel-selection-error "Invalid OGENT_MODEL: %s"
+                                                 designator))
+                'org-property))
         (and (not (eq role 'default))
-             (ogent-models-role-designator role)
-             (cons (ogent-models-resolve-role role) 'role))
+             (or (assq role (ogent-models--role-alist))
+                 (not (memq role ogent-model-known-roles)))
+             (cons (ogent-models-resolve-role role t) 'role))
         (and (not no-session)
              (when-let* ((id (ogent-models--session-id)))
                (cons id 'session)))
-        (when-let* ((id (and (boundp 'ogent-project-model)
-                             ogent-project-model
-                             (ogent-models-canonical-id ogent-project-model))))
-          (cons id 'project))
+        (when-let* ((id ogent-project-model))
+          (cons (or (and (stringp id) (ogent-models-canonical-id id))
+                    (ogent-gptel-selection-error "Invalid project model: %s"
+                                                 id))
+                'project))
         (cons (plist-get (ogent-models-default) :id) 'default))))
 
 (defun ogent-models-effective-id (&optional role no-session)
@@ -816,15 +820,14 @@ Returns the list of registered tool objects."
   (mapcar #'cdr ogent--tools-registered))
 
 (defun ogent-tools-enabled-list ()
-  "Return list of enabled tool objects based on `ogent-tools-enabled'.
-Returns nil if tools are disabled, all tools if t, or filtered list
-if `ogent-tools-enabled' is a list of tool name symbols."
-  (cond
-   ((null ogent-tools-enabled) nil)
-   ((eq ogent-tools-enabled t) (ogent-tools-all))
-   ((listp ogent-tools-enabled)
-    (mapcar #'ogent-tool-ensure ogent-tools-enabled))
-   (t (user-error "Invalid ogent-tools-enabled; use t, nil, or a list of registered tool names"))))
+  "Return the tools enabled for the pending request or current project."
+  (let* ((entry (assq 'ogent-tools-enabled ogent-gptel--tool-settings))
+         (tools (if entry (cdr entry) (ogent-presets-effective-tools))))
+    (cond
+     ((null tools) nil)
+     ((eq tools t) (ogent-tools-all))
+     ((listp tools) (mapcar #'ogent-tool-ensure tools))
+     (t (user-error "Invalid ogent-tools-enabled; use t, nil, or a list of registered tool names")))))
 
 (defun ogent-tool-spec-get (name)
   "Return the tool spec plist for NAME (symbol or string) from the registry."

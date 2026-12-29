@@ -11,6 +11,7 @@
 
 (declare-function ogent-zen--preferred-response-heading "ogent-zen")
 (declare-function ogent-zen--transcript-request-or-error "ogent-zen")
+(autoload 'ogent-ui--decode-prompt-property "ogent-ui-engine")
 
 (cl-defstruct ogent-zen-edit-preview
   "A pending inline edit preview created from a Zen response."
@@ -207,30 +208,52 @@ REQUEST-MARKER identifies the transcript that produced this proposal."
     (ogent-zen-edit--refresh-target-metadata
      ogent-zen-edit--pending-preview)))
 
-(defun ogent-zen-edit--scope-from-transcript (request)
-  "Reconstruct a Zen edit scope from REQUEST metadata."
+(defun ogent-zen-edit--target-position (request property)
+  "Read a decimal target position from REQUEST metadata PROPERTY."
+  (when-let* ((value (org-entry-get request property)))
+    (unless (string-match-p "\\`[0-9]+\\'" value)
+      (user-error "Invalid Zen target position: %s" value))
+    (string-to-number value)))
+
+(defun ogent-zen-edit--scope-from-transcript (request &optional allow-search)
+  "Restore the selection and instruction recorded on REQUEST.
+With ALLOW-SEARCH, let legacy edit previews locate missing bounds by text."
   (save-excursion
     (goto-char request)
     (unless (ogent-zen--request-heading-p)
       (user-error "Point is not on a Zen request"))
     (let* ((heading (save-excursion
                       (or (and (org-up-heading-safe) (point))
-                          (user-error "No user heading above edit request"))))
+                          (user-error "No user heading above Zen request"))))
            (kind (intern (or (org-entry-get request "OGENT_SCOPE_KIND")
                              "region")))
-           (beg (and-let* ((raw (org-entry-get request "OGENT_TARGET_BEGIN")))
-                  (string-to-number raw)))
-           (end (and-let* ((raw (org-entry-get request "OGENT_TARGET_END")))
-                  (string-to-number raw)))
-           (instruction (org-entry-get request "OGENT_INSTRUCTION")))
+           (beg (ogent-zen-edit--target-position request "OGENT_TARGET_BEGIN"))
+           (end (ogent-zen-edit--target-position request "OGENT_TARGET_END"))
+           (size (org-entry-get request "OGENT_TARGET_LENGTH"))
+           (digest (org-entry-get request "OGENT_TARGET_SHA256"))
+           (instruction (org-entry-get request "OGENT_INSTRUCTION"))
+           (text (and beg end (<= heading beg) (< beg end) (<= end request)
+                      (ogent-zen--scope-text beg end))))
+      (unless (memq kind '(region element paragraph sentence))
+        (user-error "Unsupported Zen selection: %s" kind))
+      (unless (or (and allow-search (not (or beg end size digest)))
+                  (and text (not (string-blank-p text))
+                       (or (null size)
+                           (equal size (number-to-string (length text))))
+                       (or (null digest)
+                           (equal digest (secure-hash 'sha256 text)))))
+        (user-error "Zen selection changed or is missing.  Select it again"))
       (make-ogent-zen-scope
        :kind kind
        :heading-point heading
-       :start-marker (and beg (> beg 0) (copy-marker beg))
-       :end-marker (and end (> end 0) (copy-marker end t))
+       :start-marker (and beg (copy-marker beg))
+       :end-marker (and end (copy-marker end t))
+       :original-text text
+       :prompt-text text
        :breadcrumb (ogent-zen--breadcrumb heading)
-       :instruction instruction
-       :edit-p t))))
+       :instruction (and instruction
+                         (ogent-ui--decode-prompt-property instruction))
+       :edit-p (equal (org-entry-get request "OGENT_KIND") "edit")))))
 
 (defun ogent-zen-edit--preview-from-response (scope response request-marker)
   "Parse RESPONSE and preview its edit against SCOPE."
@@ -246,7 +269,7 @@ REQUEST-MARKER identifies the transcript that produced this proposal."
     (goto-char request-pos)
     (let* ((request-marker (copy-marker request-pos))
            (scope (or (plist-get context :zen-scope)
-                      (ogent-zen-edit--scope-from-transcript request-pos)))
+                      (ogent-zen-edit--scope-from-transcript request-pos t)))
            (response (ogent-zen--preferred-response-heading
                       (ogent-zen--subtree-end)))
            (body (and response (ogent-zen--response-body-text response))))

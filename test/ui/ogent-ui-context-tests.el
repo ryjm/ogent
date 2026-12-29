@@ -546,8 +546,32 @@
             (should (= 1 (length (plist-get ogent-ui-context--context :dependencies))))
             (should (equal "@additional" (plist-get (ogent-ui-context--element-at-point) :name)))
             (should (string-match-p "Full additional text" (plist-get (ogent-ui-context--element-at-point) :content)))
-            (should-not (member "additional" ogent-context-excluded-handles))))
+            (should (member "additional" ogent-context-excluded-handles))))
       (kill-buffer source))))
+
+(ert-deftest ogent-ui-context-inspection-keeps-handle-excluded-until-restored ()
+  "Keep a removed handle out of rebuilt requests during inspection."
+  (let ((ogent-context-excluded-handles nil))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Root\nSee @note\n* Note\n:PROPERTIES:\n:OGENT_ID: note\n:END:\nText\n")
+      (goto-char (point-min))
+      (let ((source (current-buffer)))
+        (with-temp-buffer
+          (ogent-ui-context-mode)
+          (setq-local ogent-ui-context--source-buffer source
+                      ogent-ui-context--context
+                      (with-current-buffer source (ogent-context-build-filtered)))
+          (ogent-ui-context--render-buffer)
+          (ogent-ui-context-next-element)
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
+                    ((symbol-function 'read-string) (lambda (&rest _) "@note")))
+            (ogent-ui-context-delete-element)
+            (ogent-ui-context-add-element))
+          (with-current-buffer source
+            (should-not (plist-get (ogent-context-build-filtered) :dependencies)))
+          (ogent-ui-context-restore-handle))
+        (should (plist-get (ogent-context-build-filtered) :dependencies))))))
 
 (ert-deftest ogent-ui-context-removal-does-not-mutate-the-callers-snapshot ()
   "Removing an ancestor from the reader preserves its caller's immutable context."

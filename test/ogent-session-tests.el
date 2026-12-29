@@ -2,6 +2,7 @@
 
 (require 'ogent-test-helper)
 (require 'ogent-session)
+(require 'ogent-companion)
 (require 'org)
 
 (ert-deftest ogent-persist-ensures-directory ()
@@ -1052,6 +1053,53 @@
     (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
     (buffer-string)))
 
+(ert-deftest ogent-persist-stale-session-cannot-replace-newer-transcript ()
+  "Refuse stale saves and skip an unchanged buffer on kill."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (file (ogent-session-tests--save "* Chat\nold\n"))
+         (new (string-replace "old\n" "new\n" (ogent-session-tests--text file))))
+    (save-window-excursion
+      (let ((buffer (ogent-session-load file)))
+        (unwind-protect
+            (with-current-buffer buffer
+              (with-temp-file file (insert new))
+              (should-error (ogent-session-save file) :type 'user-error)
+              (insert "local\n")
+              (let ((ogent-session-auto-save t))
+                (should-error (ogent-persist--maybe-auto-save) :type 'user-error))
+              (should (buffer-modified-p))
+              (should (string-suffix-p "local\n" (buffer-string)))
+              (set-buffer-modified-p nil)
+              (let ((ogent-session-auto-save 'prompt))
+                (cl-letf (((symbol-function 'y-or-n-p)
+                           (lambda (_) (ert-fail "Prompted for a clean session"))))
+                  (kill-buffer buffer))))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))
+    (should (equal new (ogent-session-tests--text file)))))
+
+(ert-deftest ogent-persist-auto-saves-new-companions-on-kill ()
+  "Save the first conversation automatically or after confirmation."
+  (dolist (policy '(t prompt))
+    (let ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+          (ogent-session-auto-save policy)
+          prompted id)
+      (with-temp-buffer
+        (let ((companion (ogent-companion-get-or-create)))
+          (with-current-buffer companion
+            (setq id ogent-persist--id)
+            (should id)
+            (insert "First answer\n"))
+          (cl-letf (((symbol-function 'y-or-n-p)
+                     (lambda (_) (setq prompted t))))
+            (kill-buffer companion))))
+      (should (eq prompted (eq policy 'prompt)))
+      (let ((files (directory-files ogent-session-directory t "\\.org\\'")))
+        (should (= 1 (length files)))
+        (should (equal id (plist-get (ogent-persist--parse-file-metadata
+                                      (car files)) :id)))
+        (should (string-suffix-p "First answer\n"
+                                 (ogent-session-tests--text (car files))))))))
+
 (ert-deftest ogent-persist-interrupted-save-keeps-session ()
   "Keep the last saved conversation and unsaved edits on write failure."
   (let ((ogent-session-directory (ogent-test--provision-store-directory 'session)))
@@ -1069,8 +1117,9 @@
   "Keep session text stable across repeated saves and loads."
   (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
          (file (ogent-session-tests--save
-                "#+title: Kept\n#+author: me\n\n* Chat\nhello\n"))
+                "#+title: Kept\n#+author: me\n#+OGENT-SESSION-FUTURE: keep\n\n* Chat\nhello\n"))
          (first (ogent-session-tests--text file)))
+    (should (string-search "#+OGENT-SESSION-FUTURE: keep" first))
     (save-window-excursion
       (dotimes (_ 2)
         (let ((buffer (ogent-session-load file)))

@@ -22,11 +22,13 @@
 
 (require 'cl-lib)
 (require 'project)
+(require 'ogent-file)
 
 ;; Forward declarations
 (declare-function projectile-project-root "ext:projectile")
 (declare-function ogent-prompt-register "ogent-prompts")
 (declare-function ogent-pin-file "ogent-context")
+(defvar ogent-tools-enabled)
 
 (defgroup ogent-presets nil
   "Project-specific configuration for ogent."
@@ -83,7 +85,7 @@ is the prompt text.  These are registered with `ogent-prompt-register'.")
 
 (defvar-local ogent-project-tools nil
   "List of tool symbols to enable for this project.
-When set, overrides `ogent-tools-enabled' for project buffers.
+An explicit buffer-local nil in `ogent-tools-enabled' takes precedence.
 Use t to enable all tools, nil to disable all, or a list of
 tool name symbols to enable specific tools.")
 
@@ -137,8 +139,10 @@ searches for .ogent.el or common project markers."
 ;;; .ogent.el File Loading
 
 (defvar ogent-presets--loaded-projects (make-hash-table :test 'equal)
-  "Hash table tracking which projects have had their .ogent.el loaded.
-Keys are project root directories, values are the load timestamp.")
+  "Map project roots to their last loaded settings.")
+
+(defvar-local ogent-presets--applied-settings nil
+  "Cached project settings already applied to this buffer.")
 
 (defconst ogent-presets--allowed-variables
   '(ogent-project-model
@@ -226,12 +230,16 @@ If FORCE is non-nil, reload even if already loaded for this project."
   (when-let* ((root (ogent-presets-project-root))
               (preset-file (expand-file-name ogent-presets-file-name root))
               ((file-readable-p preset-file))
-              ((or force (not (gethash root ogent-presets--loaded-projects))))
-              (settings (ogent-presets--safe-read preset-file)))
-    (ogent-presets--apply-settings settings)
-    (ogent-presets--register-prompts)
-    (ogent-presets--auto-pin-files)
-    (puthash root (current-time) ogent-presets--loaded-projects)
+              (settings (or (and (not force)
+                                 (gethash root ogent-presets--loaded-projects))
+                            (ogent-presets--safe-read preset-file)))
+              ((or force (not (eq settings ogent-presets--applied-settings)))))
+    (setq-local ogent-presets--applied-settings settings)
+    (ogent-presets--apply-settings (copy-tree settings))
+    (when (or force (not (gethash root ogent-presets--loaded-projects)))
+      (puthash root settings ogent-presets--loaded-projects)
+      (ogent-presets--register-prompts)
+      (ogent-presets--auto-pin-files))
     (when (called-interactively-p 'interactive)
       (message "Loaded ogent presets from %s" preset-file))))
 
@@ -265,10 +273,25 @@ Returns project-specific roots if set, otherwise the global default."
 
 (defun ogent-presets-effective-tools ()
   "Return the effective tools configuration for the current buffer."
-  (if (local-variable-p 'ogent-project-tools)
-      ogent-project-tools
-    (when (boundp 'ogent-tools-enabled)
-      ogent-tools-enabled)))
+  (unless (and (local-variable-p 'ogent-tools-enabled)
+               (null ogent-tools-enabled))
+    (if (local-variable-p 'ogent-project-tools)
+        ogent-project-tools
+      (when (boundp 'ogent-tools-enabled)
+        ogent-tools-enabled))))
+
+(defun ogent-presets-effective-settings ()
+  "Return the project defaults for requests from the current buffer."
+  (list :preset (ogent-presets-effective-preset)
+        :tools (ogent-presets-effective-tools)
+        :system-prompt ogent-project-system-prompt
+        :codemap-roots (ogent-presets-effective-codemap-roots)))
+
+(defun ogent-presets--editor-settings (file)
+  "Return all settings from FILE or the symbol `absent' for a new file."
+  (if (or (file-exists-p file) (file-symlink-p file))
+      (ogent-presets--read-settings file)
+    'absent))
 
 ;;;###autoload
 (defun ogent-presets-configure ()
@@ -277,9 +300,8 @@ Preserve unknown project variables and refuse unsupported file formats."
   (interactive)
   (let* ((root (ogent-presets-project-root))
          (preset-file (expand-file-name ogent-presets-file-name root))
-         (settings (when (or (file-exists-p preset-file)
-                             (file-symlink-p preset-file))
-                     (ogent-presets--read-settings preset-file))))
+         (original (ogent-presets--editor-settings preset-file))
+         (settings (unless (eq original 'absent) (copy-tree original))))
 
     ;; Model selection
     (when-let* ((model-ids (and (fboundp 'ogent-models-ids)
@@ -328,12 +350,17 @@ Preserve unknown project variables and refuse unsupported file formats."
         (let ((dirs (mapcar #'string-trim (split-string input "," t))))
           (setf (alist-get 'ogent-project-codemap-roots settings) dirs))))
 
-    ;; Write the file
-    (with-temp-file preset-file
-      (insert ";; -*- mode: emacs-lisp -*-\n")
-      (insert ";; ogent project configuration\n")
-      (insert ";; See (info \"(ogent) Project Presets\") for documentation\n\n")
-      (pp settings (current-buffer)))
+    (ogent-file-call-with-lock
+     preset-file
+     (lambda ()
+       (unless (equal original (ogent-presets--editor-settings preset-file))
+         (user-error "Project settings changed while editing %s" preset-file))
+       (with-temp-buffer
+         (insert ";; -*- mode: emacs-lisp -*-\n")
+         (insert ";; ogent project configuration\n")
+         (insert ";; See (info \"(ogent) Project Presets\") for documentation\n\n")
+         (pp settings (current-buffer))
+         (ogent-file-write-atomically preset-file))))
 
     (message "Saved ogent presets to %s" preset-file)
 
@@ -344,14 +371,15 @@ Preserve unknown project variables and refuse unsupported file formats."
 (defun ogent-presets-show ()
   "Display the effective ogent settings for the current buffer."
   (interactive)
-  (let ((root (ogent-presets-project-root))
-        (model (ogent-presets-effective-model))
-        (preset (ogent-presets-effective-preset))
-        (context-files ogent-project-context-files)
-        (codemap-roots (ogent-presets-effective-codemap-roots))
-        (prompts ogent-project-prompts)
-        (tools (ogent-presets-effective-tools))
-        (system-prompt ogent-project-system-prompt))
+  (let* ((settings (ogent-presets-effective-settings))
+         (root (ogent-presets-project-root))
+         (model (ogent-presets-effective-model))
+         (preset (plist-get settings :preset))
+         (context-files ogent-project-context-files)
+         (codemap-roots (plist-get settings :codemap-roots))
+         (prompts ogent-project-prompts)
+         (tools (plist-get settings :tools))
+         (system-prompt (plist-get settings :system-prompt)))
     (with-help-window "*ogent-presets*"
       (princ "Ogent Project Settings\n")
       (princ "======================\n\n")
