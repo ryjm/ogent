@@ -34,6 +34,16 @@ Uses Doom's popup system if available, otherwise a side window."
 In source buffers: points to the Org companion buffer.
 In companion Org buffers: points back to the source buffer.")
 
+(defvar-local ogent-companion--source-id nil
+  "Canonical file name or source buffer that owns this transcript.")
+
+(put 'ogent-companion--linked-buffer 'permanent-local t)
+(put 'ogent-companion--source-id 'permanent-local t)
+
+(defun ogent-companion--source-identity (source)
+  "Return the canonical file name or unique buffer identity of SOURCE."
+  (or (ogent-companion--get-source-identifier source) source))
+
 (defvar-local ogent-session-buffer-p nil
   "Non-nil if this buffer is an ogent session buffer.
 Session buffers always append new content at `point-max',
@@ -51,12 +61,29 @@ Format: *ogent:<file>* or *ogent:<buffer-name>* for non-file buffers."
   (with-current-buffer (or buffer (current-buffer))
     (derived-mode-p 'org-mode)))
 
+(defun ogent-companion--matches-source-p (companion source)
+  "Check the recorded owner of COMPANION against its linked SOURCE."
+  (when (and (buffer-live-p source) (buffer-live-p companion)
+             (eq source (buffer-local-value 'ogent-companion--linked-buffer companion))
+             (eq companion (buffer-local-value 'ogent-companion--linked-buffer source)))
+    ;; A first save or a rename changes the path, but both links survive.
+    (let ((id (ogent-companion--source-identity source)))
+      (unless (equal id (buffer-local-value 'ogent-companion--source-id companion))
+        (with-current-buffer companion
+          (setq-local ogent-companion--source-id id))
+        (ogent-companion--save-link source companion)))
+    t))
+
 (defun ogent-companion--get-linked-buffer (&optional buffer)
   "Return the linked companion buffer for BUFFER, or nil if none exists.
 BUFFER defaults to the current buffer."
   (let* ((buf (or buffer (current-buffer)))
          (linked (buffer-local-value 'ogent-companion--linked-buffer buf)))
-    (when (and linked (buffer-live-p linked))
+    (when (and (buffer-live-p linked)
+               (not (eq buf linked))
+               (if (ogent-companion--org-buffer-p buf)
+                   (ogent-companion--matches-source-p buf linked)
+                 (ogent-companion--matches-source-p linked buf)))
       linked)))
 
 (defun ogent-companion--link-buffers (source-buffer companion-buffer)
@@ -65,7 +92,9 @@ Automatically persists the link if SOURCE-BUFFER is file-backed."
   (with-current-buffer source-buffer
     (setq-local ogent-companion--linked-buffer companion-buffer))
   (with-current-buffer companion-buffer
-    (setq-local ogent-companion--linked-buffer source-buffer))
+    (setq-local ogent-companion--linked-buffer source-buffer
+                ogent-companion--source-id
+                (ogent-companion--source-identity source-buffer)))
   ;; Save the link persistently
   (ogent-companion--save-link source-buffer companion-buffer))
 
@@ -73,7 +102,8 @@ Automatically persists the link if SOURCE-BUFFER is file-backed."
   "Create a new companion Org buffer for SOURCE-BUFFER.
 The buffer is created but not displayed.  Returns the companion buffer."
   (let* ((name (funcall ogent-companion-buffer-name-function source-buffer))
-         (companion (get-buffer-create name)))
+         ;; Names are display labels.  Only a verified link can reuse history.
+         (companion (generate-new-buffer name)))
     (with-current-buffer companion
       (unless (derived-mode-p 'org-mode)
         (org-mode))
@@ -87,11 +117,26 @@ The buffer is created but not displayed.  Returns the companion buffer."
     (ogent-companion--link-buffers source-buffer companion)
     companion))
 
+(defun ogent-companion--find-live (source)
+  "Find a live transcript for SOURCE without taking another live link."
+  (let ((id (ogent-companion--source-identity source)))
+    (cl-find-if
+     (lambda (buffer)
+       (and (not (eq buffer source))
+            (equal id (buffer-local-value 'ogent-companion--source-id buffer))
+            (ogent-companion--org-buffer-p buffer)
+            (let ((linked (buffer-local-value 'ogent-companion--linked-buffer buffer)))
+              (or (eq source linked) (not (buffer-live-p linked))))))
+     (buffer-list))))
+
 (defun ogent-companion--reuse-or-create (source-buffer)
   "Get or create companion Org buffer for SOURCE-BUFFER.
 Reuses existing companion if linked, otherwise creates a new one.
 Returns the companion buffer."
   (or (ogent-companion--get-linked-buffer source-buffer)
+      (when-let ((companion (ogent-companion--find-live source-buffer)))
+        (ogent-companion--link-buffers source-buffer companion)
+        companion)
       (ogent-companion--create-companion source-buffer)))
 
 ;;;###autoload
@@ -156,7 +201,7 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
 (defun ogent-companion--get-source-identifier (buffer)
   "Return the persistent source identifier for BUFFER."
   (when-let ((file (buffer-file-name buffer)))
-    (expand-file-name file)))
+    (file-truename file)))
 
 (defun ogent-companion--read-link-registry ()
   "Read the persistent companion link registry."
@@ -192,7 +237,14 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
 (defun ogent-companion--lookup-persistent-link (source-buffer)
   "Return the persisted companion identifier for SOURCE-BUFFER."
   (when-let ((source-id (ogent-companion--get-source-identifier source-buffer)))
-    (cdr (assoc source-id (ogent-companion--read-link-registry)))))
+    (let ((registry (ogent-companion--read-link-registry)))
+      (or (cdr (assoc source-id registry))
+          (when-let* ((old (expand-file-name (buffer-file-name source-buffer)))
+                      ((not (equal old source-id)))
+                      (link (assoc old registry)))
+            (setcar link source-id)
+            (ogent-companion--write-link-registry registry)
+            (cdr link))))))
 
 (defun ogent-companion--delete-persistent-link (source-buffer)
   "Remove SOURCE-BUFFER from the persistent companion link registry."
@@ -230,6 +282,19 @@ Saves either the companion's file path or buffer name."
           (setq-local ogent-companion-file identifier)
           (ogent-companion--save-persistent-link source-buffer companion-buffer))))))
 
+(defun ogent-companion--restorable-p (companion source)
+  "Return non-nil if COMPANION can safely be restored for SOURCE."
+  (and (buffer-live-p companion)
+       (not (eq source companion))
+       (with-current-buffer companion
+         (and (or (not (buffer-live-p ogent-companion--linked-buffer))
+                  (eq ogent-companion--linked-buffer source))
+              (if ogent-companion--source-id
+                  (equal ogent-companion--source-id
+                         (ogent-companion--source-identity source))
+                ;; A reused temporary name cannot establish ownership.
+                (or buffer-file-name (zerop (buffer-size))))))))
+
 (defun ogent-companion--restore-link ()
   "Restore companion buffer link from file-local variables.
 Called via `hack-local-variables-hook' when a file is opened.
@@ -239,9 +304,10 @@ Handles both file-backed and temp companion buffers."
     (let* ((identifier (or ogent-companion-file
                            (ogent-companion--lookup-persistent-link
                             (current-buffer))))
-           (companion (ogent-companion--find-or-create-from-identifier
-                       identifier)))
-      (when (buffer-live-p companion)
+           (companion (or (ogent-companion--find-live (current-buffer))
+                          (ogent-companion--find-or-create-from-identifier
+                           identifier))))
+      (when (ogent-companion--restorable-p companion (current-buffer))
         (setq-local ogent-companion-file identifier)
         (with-current-buffer companion
           (unless (derived-mode-p 'org-mode)
@@ -353,7 +419,8 @@ When called interactively, prompts for the new companion Org buffer."
           ;; Clear old link if exists
           (when-let ((old-companion (ogent-companion--get-linked-buffer buf)))
             (with-current-buffer old-companion
-              (setq-local ogent-companion--linked-buffer nil)))
+              (setq-local ogent-companion--linked-buffer nil
+                          ogent-companion--source-id nil)))
           ;; Establish new link
           (ogent-companion--link-buffers buf new-companion)
           (when (called-interactively-p 'any)
@@ -365,11 +432,12 @@ When called interactively, prompts for the new companion Org buffer."
   "Remove the companion buffer link from BUFFER.
 BUFFER defaults to the current buffer."
   (interactive)
-  (let* ((buf (or buffer (current-buffer)))
+  (let* ((buf (ogent-companion-source-buffer buffer))
          (companion (ogent-companion--get-linked-buffer buf)))
     (when companion
       (with-current-buffer companion
-        (setq-local ogent-companion--linked-buffer nil))
+        (setq-local ogent-companion--linked-buffer nil
+                    ogent-companion--source-id nil))
       (with-current-buffer buf
         (ogent-companion--delete-persistent-link buf)
         (setq-local ogent-companion--linked-buffer nil)

@@ -18,6 +18,8 @@
 (defvar gptel-model)
 (defvar gptel-cache)
 (defvar gptel--known-backends)
+(defvar gptel-request--handlers)
+(defvar gptel-confirm-tool-calls)
 
 (cl-defstruct (ogent-ui-test-provider
                (:constructor ogent-ui-test-provider-create))
@@ -163,6 +165,279 @@
                                  (save-excursion
                                    (goto-char (point-min))
                                    (should (search-forward "#+begin_src text :model gpt-5.5" nil t))))))))
+
+(ert-deftest ogent-ui-dispatch-preserves-selected-provider ()
+  "Send a shared model to the selected endpoint despite a registry default."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Project\n")
+    (let ((ogent-ui-tests--backend (ogent-ui-test-provider-create))
+          (chosen (ogent-ui-test-provider-create))
+          (ogent-model-registry '((:id "shared" :backend ogent-ui-tests--backend)))
+          (ogent-ui--selected-models nil)
+          (ogent-models--selected-pair nil)
+          (gptel-model nil)
+          (gptel-backend nil)
+          (ogent-tools-enabled nil)
+          sent)
+      (cl-letf (((symbol-function 'gptel-backend-p) #'ogent-ui-test-provider-p)
+                ((symbol-function 'gptel-backend-models) (lambda (_) '(shared)))
+                ((symbol-function 'gptel-request)
+                 (lambda (_prompt &rest args)
+                   (setq sent (cons gptel-backend gptel-model))
+                   (funcall (plist-get args :callback) t nil))))
+        (transient-infix-set
+         (ogent-provider-variable :command 'ogent--infix-provider
+                                  :variable 'gptel-backend :model 'gptel-model
+                                  :set-value #'ogent--set-with-scope
+                                  :key "m" :reader #'ogent--read-provider)
+         (list chosen 'shared))
+        (ogent--send-with-current-model "Explain")
+        (should (eq (car sent) chosen))
+        (should (equal (cdr sent) "shared"))
+        (should-not (plist-member (car ogent-model-registry) :selected-backend))))))
+
+(ert-deftest ogent-ui-dispatch-preserves-source-policy-in-companion ()
+  "Carry an unregistered local pair and tool policy into a fresh companion."
+  (with-temp-buffer
+    (let ((ogent-ui-tests--backend (ogent-ui-test-provider-create))
+          (chosen (ogent-ui-test-provider-create))
+          (ogent-model-registry '((:id "registered" :backend ogent-ui-tests--backend)))
+          (ogent-ui--selected-models nil)
+          (gptel-tools '(ambient))
+          sent companion)
+      (setq-local gptel-backend chosen
+                  gptel-model 'local-model
+                  ogent-tools-enabled '(probe)
+                  ogent-tool-require-approval t
+                  ogent-tool-allow-list '("probe"))
+      (unwind-protect
+          (cl-letf (((symbol-function 'ogent-companion-display-buffer)
+                     (lambda (buffer) (setq companion buffer)))
+                    ((symbol-function 'gptel-backend-p) #'ogent-ui-test-provider-p)
+                    ((symbol-function 'gptel-backend-models)
+                     (lambda (_) '(registered local-model)))
+                    ((symbol-function 'ogent-tools-enabled-list)
+                     (lambda () ogent-tools-enabled))
+                    ((symbol-function 'gptel-request)
+                     (lambda (_prompt &rest args)
+                       (setq sent (list (current-buffer) gptel-backend gptel-model
+                                        gptel-use-tools gptel-tools
+                                        ogent-tool-require-approval ogent-tool-allow-list))
+                       (funcall (plist-get args :callback) t nil))))
+            (should (equal (ogent-models-effective) '("local-model" . session)))
+            (ogent-request "Explain")
+            (should (buffer-live-p companion))
+            (should (eq (car sent) companion))
+            (should (eq (cadr sent) chosen))
+            (should (equal (cddr sent) '("local-model" t (probe) t ("probe"))))
+            (setq-local ogent-tools-enabled nil)
+            (ogent--send-with-current-model "Tools disabled")
+            (should (eq (cadr sent) chosen))
+            (should-not (nth 3 sent))
+            (should-not (nth 4 sent))
+            (ogent-request "Override" '("registered"))
+            (should (eq (cadr sent) ogent-ui-tests--backend))
+            (should (equal (nth 2 sent) "registered"))
+            (with-current-buffer companion
+              (should-not (local-variable-p 'ogent-tools-enabled))
+              (should-not (local-variable-p 'ogent-tool-allow-list))))
+        (when (buffer-live-p companion) (kill-buffer companion))))))
+
+(ert-deftest ogent-ui-always-allow-persists-across-tool-invocations ()
+  "Save an approval in the source list and consult it on the next tool."
+  (dolist (local '(t nil))
+    (let ((ogent-tool-allow-list '("baseline"))
+          (ogent-tool--denied-tools nil)
+          (ogent-tool-require-approval t)
+          (ogent-tool-registry nil)
+          (prompts 0) saved)
+      (with-temp-buffer
+        (when local (setq-local ogent-tool-allow-list '("local")))
+        (let ((settings (ogent-ui--tool-settings)))
+          (with-temp-buffer
+            (setq-local ogent-tool-allow-list '("companion"))
+            (cl-letf (((symbol-function 'ogent-tool--prompt-approval)
+                       (lambda (&rest _) (cl-incf prompts) 'always))
+                      ((symbol-function 'customize-save-variable)
+                       (lambda (variable value)
+                         (setq saved value)
+                         (set-default variable value))))
+              (dotimes (_ 2)
+                (should (eq 'approved
+                            (ogent-gptel--call-with-tool-settings
+                             settings #'ogent-tool-approval-check "probe" nil)))))
+            (should (equal ogent-tool-allow-list '("companion")))))
+        (should (= prompts 1))
+        (should (equal ogent-tool-allow-list
+                       (if local '("probe" "local") '("probe" "baseline"))))
+        (should (equal saved (unless local '("probe" "baseline")))))
+      (when local (should (equal ogent-tool-allow-list '("baseline")))))))
+
+(ert-deftest ogent-ui-async-confirmation-uses-source-policy ()
+  "Apply source policy in the companion when gptel enters its TOOL state."
+  (with-temp-buffer
+    (setq-local gptel-confirm-tool-calls t ogent-tools-enabled '(probe))
+    (let* ((companion (ogent-companion-get-or-create))
+           (ogent-model-registry '((:id "fixture" :backend gptel-openai)))
+           (ogent-ui-request-timeout nil)
+           decision handlers callback
+           (check (lambda (_fsm)
+                    (with-current-buffer companion
+                      (setq decision (list gptel-confirm-tool-calls
+                                           ogent-tools-enabled
+                                           (functionp ogent-tool-execution-start-function))))))
+           (gptel-request--handlers (list (list 'TOOL check))))
+      (unwind-protect
+          (progn
+            (with-current-buffer companion
+              (setq-local gptel-confirm-tool-calls nil ogent-tools-enabled nil))
+            (cl-letf (((symbol-function 'ogent-companion-display-buffer) #'ignore)
+                      ((symbol-function 'ogent-tools-enabled-list)
+                       (lambda () ogent-tools-enabled))
+                      ((symbol-function 'gptel-make-fsm)
+                       (lambda (&rest options) (plist-get options :handlers)))
+                      ((symbol-function 'gptel-request)
+                       (lambda (_prompt &rest args)
+                         (setq callback (plist-get args :callback)
+                               handlers (plist-get args :fsm)))))
+              (ogent-request "Explain" '("fixture")))
+            ;; Enter TOOL only after the original send bindings have unwound.
+            (should (eq (cadr (assq 'TOOL gptel-request--handlers)) check))
+            (funcall (cadr (assq 'TOOL handlers)) nil)
+            (should (equal decision '(t (probe) t)))
+            (should-not (buffer-local-value 'gptel-confirm-tool-calls companion))
+            (should-not (buffer-local-value 'ogent-tools-enabled companion))
+            (funcall callback t nil))
+        (kill-buffer companion)))))
+
+(ert-deftest ogent-ui-background-send-preserves-focus-and-dispatch-options ()
+  "Keep the source selected while sending its preset and template."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((source (current-buffer))
+            (window (selected-window))
+            (ogent-ui--selected-models '("gpt-4o-mini"))
+            (ogent-ui--selected-preset "coding")
+            (ogent-ui--selected-templates '("instructions"))
+            (ogent-tools-enabled nil)
+            companion wire)
+        (unwind-protect
+            (cl-letf (((symbol-function 'ogent-companion-display-buffer)
+                       (lambda (buffer)
+                         (setq companion buffer)
+                         (select-window (split-window-right))
+                         (set-window-buffer (selected-window) buffer)))
+                      ((symbol-function 'ogent-prompt-compose-with-params)
+                       (lambda (ids &rest _)
+                         (should (equal ids '("instructions")))
+                         "Be concise."))
+                      ((symbol-function 'gptel-request)
+                       (lambda (prompt &rest args)
+                         (setq wire prompt)
+                         (funcall (plist-get args :callback) t nil))))
+              (let ((request (ogent--send-with-current-model "Explain")))
+                (should (eq (selected-window) window))
+                (should (eq (window-buffer) source))
+                (should (eq (current-buffer) source))
+                (should (eq (ogent-ui-request-buffer request) companion))
+                (should (equal (ogent-ui-request-preset request) "coding"))
+                (should (string-search "Be concise.\n\nExplain" wire))))
+          (when (buffer-live-p companion) (kill-buffer companion)))))))
+
+(ert-deftest ogent-ui-dispatch-routes-listed-model-through-proxy ()
+  "Use the advertised alias or canonical name on a selected proxy."
+  (dolist (listed '(claude-proxy claude-canonical))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Project\n")
+      (let ((chosen (ogent-ui-test-provider-create))
+            (ogent-model-registry
+             '((:id "claude-canonical" :aliases ("claude-proxy")
+                    :backend gptel-anthropic :endpoints (messages))))
+            (ogent-tools-enabled nil)
+            sent)
+        (setq-local gptel-backend chosen gptel-model 'claude-proxy)
+        (cl-letf (((symbol-function 'gptel-backend-p) #'ogent-ui-test-provider-p)
+                  ((symbol-function 'gptel-backend-models) (lambda (_) (list listed)))
+                  ((symbol-function 'ogent-gptel-endpoint) (lambda (_) 'chat))
+                  ((symbol-function 'gptel-request)
+                   (lambda (_prompt &rest args)
+                     (should-not (plist-member args :ogent-model))
+                     (setq sent (cons gptel-backend gptel-model))
+                     (funcall (plist-get args :callback) t nil))))
+          (ogent-request "Explain")
+          (should (eq (car sent) chosen))
+          (should (equal (cdr sent) (symbol-name listed)))
+          (should (equal (plist-get (car ogent-model-registry) :id)
+                         "claude-canonical")))))))
+
+(ert-deftest ogent-ui-listed-model-retains-native-tool-restrictions ()
+  "Keep Responses-only tool requirements on a selected Chat endpoint."
+  (let* ((backend (ogent-ui-test-provider-create))
+         (model (list :id "shared" :selected-backend backend
+                      :endpoints '(chat responses) :tools-endpoints '(responses)))
+         (gptel-use-tools t)
+         (gptel-tools '(probe)))
+    (cl-letf (((symbol-function 'gptel-backend-p) #'ogent-ui-test-provider-p)
+              ((symbol-function 'gptel-backend-models) (lambda (_) '(shared)))
+              ((symbol-function 'ogent-gptel-endpoint) (lambda (_) 'chat)))
+      (should-error (ogent-gptel-validate-endpoint model backend) :type 'user-error))))
+
+(ert-deftest ogent-ui-dispatch-extends-compatible-backend-before-send ()
+  "Add the canonical registry model to a matching backend before dispatch."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Project\n")
+    (let ((chosen (ogent-ui-test-provider-create))
+          (ogent-model-registry
+           '((:id "new-model" :aliases ("new-alias") :backend ogent-ui-test-provider)))
+          (ogent-tools-enabled nil)
+          (models '(old-model))
+          sent)
+      (setq-local gptel-backend chosen gptel-model 'new-alias)
+      (cl-letf (((symbol-function 'gptel-backend-p) #'ogent-ui-test-provider-p)
+                ((symbol-function 'gptel-backend-models) (lambda (_) models))
+                ((symbol-function 'ogent-gptel--set-backend-models)
+                 (lambda (target updated)
+                   (should (eq target chosen))
+                   (setq models updated)))
+                ((symbol-function 'gptel-request)
+                 (lambda (_prompt &rest args)
+                   (setq sent (list gptel-backend gptel-model models))
+                   (funcall (plist-get args :callback) t nil))))
+        (ogent-request "Explain")
+        (should (equal sent (list chosen "new-model" '(old-model new-model))))))))
+
+(ert-deftest ogent-ui-dispatch-rejects-invalid-provider-pairs ()
+  "Reject missing, incompatible and unsupported selections without sending."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Project\n")
+    (let ((ogent-ui-tests--backend (ogent-ui-test-provider-create))
+          (ogent-model-registry '((:id "shared" :backend ogent-ui-tests--backend)))
+          (ogent-tools-enabled nil)
+          (ogent-ui--error-history nil)
+          sent)
+      (setq-local gptel-model 'shared)
+      (cl-letf (((symbol-function 'gptel-backend-p)
+                 (lambda (backend) (or (ogent-ui-test-provider-p backend)
+                                       (eq backend 'incompatible))))
+                ((symbol-function 'gptel-backend-models) (lambda (_) '(other)))
+                ((symbol-function 'ogent-ui--update-error-buffer) #'ignore)
+                ((symbol-function 'gptel-request) (lambda (&rest _) (setq sent t))))
+        (let ((gptel-testbackend (ogent-ui-test-provider-create)))
+          (dolist (backend (list nil 'unresolved 'incompatible gptel-testbackend))
+            (setq-local gptel-backend backend
+                        gptel-model (if (eq backend gptel-testbackend) 'unknown 'shared))
+            (should-error (ogent-gptel-resolve-backend (ogent-models-effective-model))
+                          :type 'user-error)
+            (let ((request (ogent-request "Explain")))
+              (should (eq (ogent-ui-request-status request) 'error))
+              (should (string-match-p "Selected backend"
+                                      (plist-get (car ogent-ui--error-history) :error)))
+              (should-not sent))))))))
 
 (ert-deftest ogent-ui-dispatch-honors-inherited-model-property ()
   "An OGENT_MODEL property on an ancestor overrides the session model."
@@ -505,6 +780,47 @@
                    (lambda (&rest _) (setq closed-called t))))
           (funcall callback nil nil))
         (should closed-called)))))
+
+(ert-deftest ogent-ui-tool-deliveries-are-request-local ()
+  "Deduplicate running and completed calls without merging distinct IDs."
+  (with-temp-buffer
+    (org-mode)
+    (let* ((ogent-ui--request-table (make-hash-table :test #'equal))
+           (ogent-ui-request-timeout nil)
+           (starts 0) finishes continuations blocks
+           (pending (list 'tool-call
+                          (list 'probe nil (lambda (value) (push value continuations)))))
+           (info '(:tool-use ((:id "one" :name "probe" :args nil)))))
+      (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+                ((symbol-function 'gptel-tool-async) (lambda (_) t))
+                ((symbol-function 'gptel-tool-function)
+                 (lambda (_) (lambda (done) (cl-incf starts) (push done finishes))))
+                ((symbol-function 'ogent-ui--insert-tool-block)
+                 (lambda (_name _args result) (push result blocks))))
+        (dolist (id '("request-a" "request-b"))
+          (let* ((request (make-ogent-ui-request :id id :buffer (current-buffer)
+                                                 :marker (point-marker) :status 'wait))
+                 (callback (ogent-ui--make-callback id request))
+                 (before starts))
+            (puthash id request ogent-ui--request-table)
+            (funcall callback pending info)
+            (funcall callback pending info)
+            ;; A rebuilt callback for the very same provider entry.
+            (funcall callback '(tool-call (probe nil ignore)) (copy-sequence info))
+            (should (= starts (1+ before)))
+            (funcall (car finishes) "done")
+            (funcall (car finishes) "late")
+            (funcall callback pending info)
+            (should (= starts (1+ before)))
+            (funcall callback '(tool-result (probe nil "done")) info)
+            (funcall callback '(tool-result (:name "probe" :id "one" :result "done")) nil)
+            (funcall callback pending '(:tool-use ((:id "two" :name "probe"))))
+            (should (= starts (+ before 2)))
+            (funcall (car finishes) "done")
+            (funcall callback '(tool-result (:name "probe" :id "two" :result "done")) nil)
+            (should-not (ogent-ui-request-closed request)))))
+      (should (equal continuations '("done" "done" "done" "done")))
+      (should (equal blocks continuations)))))
 
 (ert-deftest ogent-ui-callback-closes-on-error ()
   "Callback closes request when error info is supplied."
@@ -1111,6 +1427,59 @@
           (delete-window ogent-ui--context-preview-window))
         (when (buffer-live-p preview-buffer)
           (kill-buffer preview-buffer))))))
+
+(ert-deftest ogent-ui-ask-preview-matches-popup-payload ()
+  "Preview and send only the selection, or just the question when disabled."
+  (dolist (ogent-ask-include-buffer '(t nil))
+    (with-temp-buffer
+      (insert "before selected after")
+      (setq-local transient-mark-mode t)
+      (goto-char (point-min))
+      (search-forward "before ")
+      (set-mark (point))
+      (search-forward "selected")
+      (activate-mark)
+      (let ((ogent--transient-prompt "Explain")
+            (ogent-ask--streaming-response "")
+            (ogent-ask--is-streaming nil)
+            (ogent-context-preview-buffer-name (generate-new-buffer-name "*Ask*"))
+            (ogent-ui--context-preview-window nil)
+            sent)
+        (unwind-protect
+            (cl-letf (((symbol-function 'display-buffer) #'ignore)
+                      ((symbol-function 'gptel-request)
+                       (lambda (prompt &rest _) (setq sent prompt))))
+              (ogent-ask-context-preview-toggle)
+              (ogent-ask ogent--transient-prompt)
+              (should (equal sent (with-current-buffer ogent-context-preview-buffer-name
+                                    (buffer-string))))
+              (if ogent-ask-include-buffer
+                  (progn
+                    (should (equal sent "# Selected region\nselected\n\n# Question\nExplain"))
+                    (should-not (string-match-p "before\\|after" sent)))
+                (should (equal sent "Explain"))))
+          (when-let* ((preview (get-buffer ogent-context-preview-buffer-name)))
+            (kill-buffer preview)))))))
+
+(ert-deftest ogent-ui-ask-subtree-failure-stops-send ()
+  "Refuse to send buffer or sibling content on an Org lookup failure."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* A\nHere\n* B\nSibling\n")
+    (goto-char (point-min))
+    (search-forward "Here")
+    (let ((ogent-ask-include-buffer t)
+          (ogent-ask--is-streaming nil)
+          (ogent-ui--context-preview-window nil)
+          sent)
+      (dolist (build (list #'ignore (lambda (&rest _) (error "Lookup failed"))))
+        (cl-letf (((symbol-function 'ogent-context-build-filtered) build)
+                  ((symbol-function 'gptel-request)
+                   (lambda (&rest _) (setq sent t))))
+          (should-error (ogent-ask-context-preview-toggle) :type 'user-error)
+          (should-error (ogent-ask "Explain") :type 'user-error)
+          (should-not ogent-ask--is-streaming)
+          (should-not sent))))))
 
 (ert-deftest ogent-ui-ask-here-sends-inline-request-in-org-subtree ()
   "Inline ask delegates to the normal request pipeline inside an Org heading."
@@ -2473,6 +2842,92 @@ payload, so the anchored match also proves no spurious warning."
       ;; Existing context keys survive the merge.
       (should (eq (plist-get (ogent-ui-request-context request) :source)
                   'test)))))
+
+(ert-deftest ogent-ui-provider-recovery-respects-tool-effects ()
+  "Block retries and failover after writes or external calls, but allow reads."
+  (dolist (kind '(write network read denied none))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Project\n")
+      (let* ((ogent-ui--request-table (make-hash-table :test #'equal))
+             (ogent-ui--request-history nil)
+             (ogent-ui--error-history nil)
+             (ogent-ui-request-timeout nil)
+             (ogent-tools-enabled nil)
+             (ogent-provider-max-retries (if (eq kind 'network) 0 1))
+             (ogent-model-registry '((:id "first" :backend gptel-openai)
+                                     (:id "other" :backend gptel-anthropic)))
+             (ogent-tool-registry
+              (list (list :name 'probe :effects (list (list :kind kind)))))
+             (effects 0) prompts scheduled callback)
+        (cl-letf (((symbol-function 'ogent-theme-flash) #'ignore)
+                  ((symbol-function 'ogent-ui--update-error-buffer) #'ignore)
+                  ((symbol-function 'ogent-ui--insert-tool-block) #'ignore)
+                  ((symbol-function 'gptel-tool-args) #'ignore)
+                  ((symbol-function 'gptel-tool-async) #'ignore)
+                  ((symbol-function 'gptel-tool-function)
+                   (lambda (_) (lambda () (cl-incf effects) "done")))
+                  ((symbol-function 'gptel-request)
+                   (lambda (prompt &rest args)
+                     (push prompt prompts)
+                     (setq callback (plist-get args :callback))))
+                  ((symbol-function 'run-at-time)
+                   (lambda (_delay _repeat function &rest args)
+                     (when (eq function 'ogent-provider--dispatch)
+                       (push (cons function args) scheduled))
+                     (timer-create))))
+          (let* ((request (ogent-request "Use the tool" '("first")))
+                 (dispatch (ogent-ui--fallback-dispatch request)))
+            (pcase kind
+              ('write
+               ;; The continuation can fail before a result event arrives.
+               (funcall callback '(tool-call (probe nil ignore))
+                        '(:tool-use ((:id "write" :name "probe"))))
+               (should (= effects 1)))
+              ('denied
+               (funcall callback '(tool-result (probe nil "Tool execution denied by user")) nil))
+              ((or 'network 'read)
+               (funcall callback '(tool-result (:id "call" :name "probe" :result "done")) nil)))
+            (funcall callback nil '(:error "503 Service unavailable"))
+            (should (eq (ogent-ui-request-status request) 'error))
+            (if (memq kind '(write network))
+                (progn
+                  (should-not scheduled)
+                  (should (string-match-p "Automatic retry stopped.*probe" (buffer-string)))
+                  (should-error (funcall dispatch "other" nil) :type 'user-error)
+                  (should (= 1 (length prompts)))
+                  (ogent-retry-request (ogent-ui-request-id request)))
+              (should (= 1 (length scheduled)))
+              (apply (caar scheduled) (cdar scheduled)))
+            (should (= 2 (length prompts)))
+            (should (equal (car prompts) (cadr prompts)))
+            (funcall callback t nil)
+            (should (zerop (hash-table-count ogent-ui--request-table)))))))))
+
+(ert-deftest ogent-ui-provider-recovery-stops-during-external-execution ()
+  "Record an approved external effect before a deferred result can arrive."
+  (with-temp-buffer
+    (let* ((ogent-ui--request-table (make-hash-table :test #'equal))
+           (ogent-ui-request-timeout nil)
+           (ogent-tool-require-approval nil)
+           (ogent-tools-result-format 'text)
+           (request (make-ogent-ui-request :id "running" :buffer (current-buffer)))
+           (callback (ogent-ui--make-callback "running" request))
+           (dispatch (ogent-ui--fallback-dispatch request))
+           finish
+           (spec (list :name 'submit :async t :effects '(network)
+                       :function (lambda (done) (setq finish done))))
+           (ogent-tool-registry (list spec)))
+      (puthash "running" request ogent-ui--request-table)
+      (cl-letf (((symbol-function 'gptel-tool-args) #'ignore)
+                ((symbol-function 'gptel-tool-async) (lambda (_) t))
+                ((symbol-function 'gptel-tool-function)
+                 (lambda (_) (ogent-tool-execution-wrapper spec))))
+        (funcall callback '(tool-call (submit nil ignore)) nil)
+        (should (functionp finish))
+        (should-error (funcall dispatch "first" nil) :type 'user-error)
+        (funcall finish "done")
+        (should-error (funcall dispatch "first" nil) :type 'user-error)))))
 
 (ert-deftest ogent-ui-transient-error-retries-then-succeeds ()
   "A transient failure retries headlessly and the retry completes."

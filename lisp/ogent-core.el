@@ -353,9 +353,8 @@ Built-in options:
 
 (defcustom ogent-ask-include-buffer t
   "When non-nil, send the current buffer as context with `ogent-ask'.
-The accessible portion of the buffer is included in full, and the
-lines around point (see `ogent-ask-focus-lines') are excerpted
-separately so the model prioritizes the user's current location.
+Use the active region, then the Org subtree at point.  Otherwise
+include the accessible buffer and an excerpt around point.
 Set to nil for context-free questions."
   :type 'boolean
   :group 'ogent-mode)
@@ -394,17 +393,14 @@ line at point, clamped to the buffer boundaries."
 
 (defun ogent-ask--org-scope-point ()
   "Return the Org heading point `ogent-ask' should use, or nil."
-  (when (derived-mode-p 'org-mode)
+  (when (and (derived-mode-p 'org-mode) (not (org-before-first-heading-p)))
     (save-excursion
-      (condition-case nil
-          (progn
-            (org-back-to-heading t)
-            (let ((scope (point)))
-              (while (and (not (ogent-ask--org-visible-content-p scope))
-                          (org-up-heading-safe))
-                (setq scope (point)))
-              scope))
-        (error nil)))))
+      (org-back-to-heading t)
+      (let ((scope (point)))
+        (while (and (not (ogent-ask--org-visible-content-p scope))
+                    (org-up-heading-safe))
+          (setq scope (point)))
+        scope))))
 
 (defun ogent-ask--org-heading-title (&optional point)
   "Return the Org heading title at POINT or point, or nil."
@@ -423,6 +419,7 @@ line at point, clamped to the buffer boundaries."
   (cond
    ((not ogent-ask-include-buffer)
     "no context")
+   ((use-region-p) "selected region")
    ((let* ((scope (ogent-ask--org-scope-point))
            (title (and scope (ogent-ask--org-heading-title scope))))
       (when title
@@ -436,11 +433,14 @@ line at point, clamped to the buffer boundaries."
 
 (defun ogent-ask--org-context-prompt (question)
   "Return an Org context prompt for QUESTION at the active ask scope."
-  (when-let ((scope (ogent-ask--org-scope-point)))
-    (condition-case nil
-        (ogent-context-render-prompt question
-                                     (ogent-context-build-filtered scope))
-      (error nil))))
+  (condition-case err
+      (when-let* ((scope (ogent-ask--org-scope-point)))
+        (let ((context (ogent-context-build-filtered scope)))
+          (unless (plist-get context :root)
+            (error "Missing Org subtree"))
+          (or (ogent-context-render-prompt question context)
+              (error "Missing Org prompt"))))
+    (error (user-error "Cannot capture Ask subtree: %s" (error-message-string err)))))
 
 (defun ogent-ask--read-question ()
   "Read an `ogent-ask' question with the active context in the prompt."
@@ -516,14 +516,14 @@ current line, clamped to the accessible portion of the buffer."
           (cons start-line end-line))))
 
 (defun ogent-ask--prompt (question)
-  "Return the request prompt for QUESTION.
-When `ogent-ask-include-buffer' is non-nil, Org buffers use the
-active ask scope context renderer.  Other buffers include the whole
-accessible buffer followed by a prioritized excerpt of the lines
-around point.  Otherwise, return QUESTION unchanged."
+  "Build the shared preview and request payload for QUESTION at point."
   (cond
    ((not ogent-ask-include-buffer)
     question)
+   ((use-region-p)
+    (format "# Selected region\n%s\n\n# Question\n%s"
+            (buffer-substring-no-properties (region-beginning) (region-end))
+            question))
    ((ogent-ask--org-context-prompt question))
    ((= (point-min) (point-max))
     question)
@@ -542,10 +542,8 @@ around point.  Otherwise, return QUESTION unchanged."
 ;;;###autoload
 (defun ogent-ask (question)
   "Ask QUESTION about the current buffer and display the response.
-By default the whole buffer is sent as context, with the
-`ogent-ask-focus-lines' lines around point excerpted so the model
-prioritizes the user's current location; set
-`ogent-ask-include-buffer' to nil for a context-free question.
+Use the active region, the Org subtree, or the accessible buffer.
+Set `ogent-ask-include-buffer' to nil for a context-free question.
 Interactively, prompts for the question and names the active context.
 Response is displayed according to `ogent-ask-display-function'."
   (interactive (list (ogent-ask--read-question)))
@@ -553,19 +551,14 @@ Response is displayed according to `ogent-ask-display-function'."
     (user-error "Gptel is required for ogent-ask.  Install gptel first"))
   (when (string-empty-p (string-trim question))
     (user-error "Question cannot be empty"))
-  ;; Reset streaming accumulator and set streaming flag
-  (setq ogent-ask--streaming-response "")
-  (setq ogent-ask--is-streaming t)
-  ;; Send request
-  (message "Asking %s..."
-           (if (and (boundp 'gptel-model) gptel-model)
-               (if (fboundp 'gptel--model-name)
-                   (gptel--model-name gptel-model)
-                 gptel-model)
-             "LLM"))
-  (ogent-gptel-request (ogent-ask--prompt question)
-                       :stream t
-                       :callback (ogent-ask--make-callback)))
+  (let ((payload (ogent-ask--prompt question)))
+    (setq ogent-ask--streaming-response ""
+          ogent-ask--is-streaming t)
+    (message "Asking %s..."
+             (if (bound-and-true-p gptel-model)
+                 (ogent-gptel-model-display-name gptel-model)
+               "LLM"))
+    (ogent-gptel-request payload :stream t :callback (ogent-ask--make-callback))))
 
 ;;; Open Block Command
 

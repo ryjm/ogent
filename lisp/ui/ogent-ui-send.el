@@ -17,6 +17,11 @@
 (require 'ogent-prompts)
 (require 'org-id)
 
+;; Expand the optional preset macro when compiling with gptel installed.
+(eval-when-compile
+  (when (bound-and-true-p byte-compile-current-file)
+    (require 'gptel nil 'noerror)))
+
 ;; gptel dynamic variables let-bound while dispatching a request.
 (defvar gptel-backend)
 (defvar gptel-model)
@@ -27,6 +32,7 @@
 (defvar gptel--request-params)
 (defvar ogent-tools-project-root)
 (defvar ogent-tool-request-active-function)
+(defvar ogent-gptel--tool-settings)
 
 ;; gptel integration (soft dependency).
 (declare-function ogent-gptel-request "ogent-gptel")
@@ -37,6 +43,7 @@
 (declare-function ogent-anthropic-oauth-using-bearer-p "ogent-anthropic-oauth")
 (declare-function ogent-tools-enabled-list "ogent-models")
 (declare-function ogent-presets-available "ogent-models")
+(declare-function ogent-presets-effective-tools "ogent-presets")
 (declare-function ogent-prompt-compose-with-params "ogent-prompts")
 
 (defun ogent--get-effective-prompt ()
@@ -57,12 +64,7 @@
       prompt)))
 
 (defun ogent-ui--model-id-or-default (&optional model-id)
-  "Return registered MODEL-ID, or the effective model id at point.
-Resolution follows `ogent-models-effective': an inherited
-`OGENT_MODEL' Org property, then the buffer's registered gptel
-model, then the project model, then `ogent-default-model'.  This
-keeps buffer-local gptel state from breaking ogent when a buffer
-remembers a model that is not in `ogent-model-registry'."
+  "Return canonical MODEL-ID or the effective model id at point."
   (or (and model-id (ogent-models-canonical-id model-id))
       (ogent-models-effective-id)))
 
@@ -89,44 +91,8 @@ signaled: dispatch itself reports those."
 Captures source buffer context and sends to companion without switching focus.
 When `ogent-ui--selected-models' is non-nil, dispatches to all selected models
 concurrently (fan-out mode)."
-  (let* ((source-buffer (current-buffer))
-         (region-start (when (use-region-p) (region-beginning)))
-         (region-end (when (use-region-p) (region-end)))
-         (companion (ogent-ui--ensure-companion-context))
-         (extracted (ogent-ui--extract-preset-cookies prompt))
-         (clean-prompt (car extracted))
-         (cookie-presets (cdr extracted))
-         (effective-preset (or (car cookie-presets) ogent-ui--selected-preset))
-         (final-prompt (ogent-ui--apply-prompt-templates clean-prompt)))
-    (with-current-buffer companion
-      (let ((context (ogent-context-build-with-source
-                      source-buffer region-start region-end)))
-        (if (ogent-validate-and-prompt context)
-            (progn
-              (ogent-ui--announce-token-budget
-               final-prompt context
-               (or ogent-ui--selected-models
-                   (list (ogent-ui--model-id-or-default))))
-              (if ogent-ui--selected-models
-                  ;; Multi-model fan-out: dispatch to all selected models
-                  (dolist (model-id ogent-ui--selected-models)
-                    (let* ((model (ogent-models-ensure model-id))
-                           (request (funcall ogent-response-function final-prompt context model)))
-                      (unless (ogent-ui-request-p request)
-                        (user-error "Function `ogent-response-function' must return an `ogent-ui-request'"))
-                      (setf (ogent-ui-request-preset request) effective-preset)
-                      (setf (ogent-ui-request-source-buffer request) source-buffer)
-                      (ogent-ui--send-request request)))
-                ;; Single model: resolve the effective model at point
-                ;; (Org property > session > project > default).
-                (let* ((model (ogent-models-ensure (ogent-ui--model-id-or-default)))
-                       (request (funcall ogent-response-function final-prompt context model)))
-                  (unless (ogent-ui-request-p request)
-                    (user-error "Function `ogent-response-function' must return an `ogent-ui-request'"))
-                  (setf (ogent-ui-request-preset request) effective-preset)
-                  (setf (ogent-ui-request-source-buffer request) source-buffer)
-                  (ogent-ui--send-request request))))
-          (message "Ogent request canceled"))))))
+  (save-selected-window
+    (ogent-request prompt ogent-ui--selected-models)))
 
 (defun ogent-ui--ensure-companion-context ()
   "Ensure we're in an Org buffer, creating a companion if needed.
@@ -191,7 +157,31 @@ preset name strings found in the prompt."
             (setq cleaned (replace-regexp-in-string pattern " " cleaned))))))
     (cons (string-trim cleaned) (nreverse presets))))
 
+(defun ogent-ui--tool-settings ()
+  "Capture the source buffer's tool selection and approval policy."
+  (let ((tools (if (or (local-variable-p 'ogent-tools-enabled)
+                       (not (fboundp 'ogent-presets-effective-tools)))
+                   ogent-tools-enabled
+                 (ogent-presets-effective-tools))))
+    (append (list (cons 'ogent-tools-enabled tools)
+                  (cons 'ogent-tool-approval-buffer (current-buffer)))
+            (cl-loop for variable in '(ogent-tool-require-approval
+                                       gptel-confirm-tool-calls
+                                       ogent-tools-result-format)
+                     when (boundp variable)
+                     collect (cons variable (symbol-value variable))))))
+
 (defun ogent-ui--send-request (request)
+  "Send REQUEST under the originating buffer's tool policy."
+  (let ((ogent-gptel--tool-settings
+         (cons (cons 'ogent-tool-execution-start-function
+                     (apply-partially #'ogent-ui--note-tool-effect
+                                      (ogent-ui-request-tool-state request)))
+               (ogent-ui-request-tool-settings request))))
+    (ogent-gptel--call-with-tool-settings
+     ogent-gptel--tool-settings #'ogent-ui--send-configured-request request)))
+
+(defun ogent-ui--send-configured-request (request)
   "Send REQUEST to the LLM via gptel.
 When target buffer is Org-mode, includes org-format directive.
 When model has :tools, enables gptel tool calling.
@@ -203,7 +193,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
          (prompt-text (ogent-ui--render-prompt (ogent-ui-request-prompt request)
                                                (ogent-ui-request-context request)))
          (callback (ogent-ui--make-callback (ogent-ui-request-id request) request))
-         (backend (ogent-ui--resolve-backend model))
+         backend
          (model-id (plist-get model :id))
          (preset (or (ogent-ui-request-preset request)
                      (plist-get model :preset)))
@@ -249,6 +239,7 @@ turns, compacted to `ogent-multi-turn-token-budget'."
                        (list :callback callback)))
     (condition-case err
         (progn
+          (setq backend (ogent-ui--resolve-backend model))
           (when (and (fboundp 'gptel-backend-p)
                      (not (gptel-backend-p backend)))
             (user-error
@@ -259,19 +250,21 @@ turns, compacted to `ogent-multi-turn-token-budget'."
           (ogent-gptel-ensure-model-on-backend model backend)
           (ogent-models-apply-gptel-props model)
           (let* ((sender (lambda ()
+                           (unless (eq gptel-backend backend)
+                             (user-error "Preset changes the selected backend for %s" model-id))
                            (unless (equal (ogent-gptel-model-display-name gptel-model) model-id)
                              (user-error "Preset changes model %s to %s; choose that model explicitly in the picker"
                                          model-id (ogent-gptel-model-display-name gptel-model)))
                            (apply #'ogent-gptel-request
                                   (ogent-ui-request-wire-prompt request)
-                                  args)))
+                                  :ogent-model model args)))
                  (gptel-backend backend)
                  (gptel-model model-id)
                  (gptel-cache ogent-gptel-cache)
                  (ogent-tools-project-root
                   (plist-get (ogent-ui-request-context request) :workspace-root))
                  ;; Bind all registered tools
-                 (gptel-tools (or tools gptel-tools))
+                 (gptel-tools tools)
                  (gptel-use-tools (when tools t))
                  ;; Bound after the tool variables above: some models
                  ;; need extra body params only when tools ride along
@@ -287,6 +280,8 @@ turns, compacted to `ogent-multi-turn-token-budget'."
                                (funcall sender))
                            (funcall sender))))
             (setf (ogent-ui-request-gptel-handle request) handle)))
+      (user-error
+       (ogent-ui--close-response request (error-message-string err) 'error t))
       (error
        (ogent-ui--close-response request (error-message-string err))))))
 
@@ -297,7 +292,16 @@ turns, compacted to `ogent-multi-turn-token-budget'."
 REGION-START and REGION-END bound the active region in SOURCE-BUFFER.
 PRESET and TEMPLATES shape the request, ORG-POINT anchors the transcript
 heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
-  (let* ((companion (ogent-ui--ensure-companion-context))
+  (let* ((default-model
+          (unless models
+            (with-current-buffer source-buffer
+              (save-excursion
+                (when org-point (goto-char org-point))
+                (ogent-models-effective-model)))))
+         (model-ids (or models (list (plist-get default-model :id))))
+         (tool-settings (with-current-buffer source-buffer (ogent-ui--tool-settings)))
+         (companion (with-current-buffer source-buffer
+                      (ogent-ui--ensure-companion-context)))
          (extracted (ogent-ui--extract-preset-cookies raw-prompt))
          (clean-prompt (car extracted))
          (cookie-presets (cdr extracted))
@@ -318,19 +322,17 @@ heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
              (context (if context-transform
                           (funcall context-transform context)
                         context))
-             ;; Use provided models or fall back to a registered/default ogent model.
-             (model-ids (or models
-                            (list (ogent-ui--model-id-or-default))))
              fanout-block
              last-request)
         (if (ogent-validate-and-prompt context)
             (progn
               (ogent-ui--announce-token-budget final-prompt context model-ids)
               (dolist (model-id model-ids)
-                (let* ((model (ogent-models-ensure model-id))
-                       ;; Fan-out members after the first reuse the
-                       ;; group's Request block, adding only their own
-                       ;; Response sibling headline.
+                ;; Resolve each member at dispatch so a later lookup failure
+                ;; leaves earlier requests running on their selected backends.
+                (let* ((model (or default-model
+                                  (with-current-buffer source-buffer
+                                    (ogent-models-request-model model-id))))
                        (request (if fanout-block
                                     (ogent-ui-prepare-response-block
                                      final-prompt context model fanout-block)
@@ -343,6 +345,7 @@ heading, and CONTEXT-TRANSFORM, when non-nil, post-processes the context."
                     (setq fanout-block (ogent-ui--request-block request)))
                   (setf (ogent-ui-request-preset request) effective-preset)
                   (setf (ogent-ui-request-source-buffer request) source-buffer)
+                  (setf (ogent-ui-request-tool-settings request) tool-settings)
                   (ogent-ui--send-request request)
                   (setq last-request request)))
               ;; Position cursor at response heading in companion window.

@@ -13,6 +13,8 @@
 (defvar flycheck-current-errors)
 (defvar gptel-backend)
 (defvar gptel-model)
+(defvar gptel-use-tools)
+(defvar gptel-tools)
 (defvar ogent-edit-tests--backend nil)
 
 ;;; Format Tests
@@ -978,12 +980,16 @@ model the request never reached - and the entry's :capabilities and
               (ogent-edit-log-to-companion nil)
               (ogent-edit-use-structured-output nil)
               (ogent-provider-max-retries 2)
+              (gptel-use-tools t)
+              (gptel-tools '(ambient))
+              (tool-settings nil)
               (calls 0)
               (processed nil)
               (login-offered nil))
           (cl-letf (((symbol-function 'gptel-request)
                      (lambda (_prompt &rest args)
                        (setq calls (1+ calls))
+                       (push (list gptel-use-tools gptel-tools) tool-settings)
                        (let ((callback (plist-get args :callback)))
                          (if (= calls 1)
                              (funcall callback nil
@@ -1004,6 +1010,7 @@ model the request never reached - and the entry's :capabilities and
                        (timer-create))))
             (ogent-request-edit "Return t"))
           (should (= calls 2))
+          (should (equal tool-settings '((nil nil) (nil nil))))
           (should (equal processed "REPLACEMENT"))
           (should-not login-offered))
       (set-buffer-modified-p nil))))

@@ -205,6 +205,7 @@ CALLBACK receives (content error) where error is nil on success."
               (ogent-gptel-ensure-model-on-backend model backend)
               (ogent-models-apply-gptel-props model))
             (ogent-gptel-request prompt
+                                 :ogent-model model
 				 :system ogent-codemap--system-prompt
 				 :stream t
 				 :callback

@@ -250,6 +250,70 @@ returning such a list.  Captures land in
         (should (string-match-p "Let me check\\." output))
         (should (string-suffix-p "Done." output))))))
 
+(ert-deftest ogent-armory-native-deduplicates-pending-and-results ()
+  "Start each native call once and count only new result rounds."
+  (let* ((ogent-armory-native--runs (make-hash-table :test #'equal))
+         (ogent-armory-native-max-iterations 4)
+         (state (list :plan (list :conversation-file "run") :iteration 1))
+         (callback (ogent-armory-native--callback state))
+         (starts 0) completions finish
+         (tool (list :name 'probe :async t
+                     :function (lambda (done) (cl-incf starts) (setq finish done))))
+         (pending (list 'tool-call
+                        (list tool nil (lambda (value) (push value completions)))))
+         (results (list 'tool-result (list tool nil "done"))))
+    (puthash "run" state ogent-armory-native--runs)
+    (ogent-armory-native-test--with-stubs nil
+      (funcall callback pending nil)
+      (funcall callback pending nil)
+      (should (= starts 1))
+      (funcall finish "done")
+      (funcall callback pending nil)
+      (should (equal completions '("done")))
+      (should (= starts 1))
+      (funcall callback results nil)
+      (funcall callback (list 'tool-result (list tool nil "done")) nil)
+      (should (= 2 (plist-get state :iteration)))
+      (should (= 1 (length (plist-get state :transcript))))
+      ;; The next round may legitimately repeat the exact same operation.
+      (funcall callback (list 'tool-call (list tool nil #'ignore)) nil)
+      (funcall finish "done")
+      (funcall callback results nil)
+      (should (= starts 2))
+      (should (= 3 (plist-get state :iteration)))
+      (let ((info '(:tool-use ((:id "next" :name "probe" :args nil)))))
+        (funcall callback t info)
+        (funcall callback pending nil)
+        (should (= starts 3))
+        (funcall callback (list 'tool-call (list tool nil #'ignore)) info)
+        (should (= starts 3))
+        (funcall finish "done")
+        (funcall callback results info)
+        (funcall callback '(tool-result (:id "next" :name "probe" :result "done")) nil))
+      (should (= 4 (plist-get state :iteration)))
+      (should (= 3 (length (plist-get state :transcript))))
+      (should-not (plist-get state :finished)))))
+
+(ert-deftest ogent-armory-native-counts-unannounced-idless-rounds ()
+  "Stop at the cap after two identical result-only rounds."
+  (dolist (metadata '(t nil))
+    (let ((ogent-armory-native-max-iterations 2)
+          (ogent-armory-native--runs (make-hash-table :test #'equal)))
+      (ogent-armory-native-test--with-stubs nil
+        (let* ((state (ogent-armory-native-start (ogent-armory-native-test--plan)))
+               (callback (ogent-armory-native--callback state)))
+          (dotimes (_ 2)
+            (let ((batch (list 'tool-result (list '(:name probe) nil "done")))
+                  (info (and metadata (list :tool-use (list (list :name "probe"))))))
+              (funcall callback batch info)
+              (funcall callback batch info)))
+          (should (equal (mapcar (lambda (entry) (plist-get entry :iteration))
+                                 (plist-get state :transcript))
+                         '(2 1)))
+          (should (plist-get state :finished))
+          (should (string-match-p "iterations"
+                                  (plist-get ogent-armory-native-test--finalized :error))))))))
+
 (ert-deftest ogent-armory-native-iteration-cap-stops-tool-loop ()
   "A model that always calls tools stops at the iteration cap."
   (ogent-armory-native-test--with-echo-registry

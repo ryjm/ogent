@@ -32,6 +32,9 @@ Patterns are case-sensitive and checked in order."
   :type '(repeat string)
   :group 'ogent-mode)
 
+(defvar ogent-tool-approval-buffer nil
+  "Source buffer whose allow-list owns the current approval decision.")
+
 (defcustom ogent-tool-require-approval t
   "When non-nil, prompt for approval before executing tools.
 Tools matching `ogent-tool-allow-list' are auto-approved.
@@ -161,9 +164,12 @@ Return `approve', `deny', `always', or `never'."
 (defun ogent-tool--add-to-allow-list (tool-name args)
   "Save the allow-list pattern for TOOL-NAME and ARGS."
   (when-let ((pattern (ogent-tool--allow-pattern tool-name args)))
-    (unless (member pattern ogent-tool-allow-list)
-      (customize-save-variable 'ogent-tool-allow-list
-                               (cons pattern ogent-tool-allow-list)))))
+    (with-current-buffer (or ogent-tool-approval-buffer (current-buffer))
+      (unless (member pattern ogent-tool-allow-list)
+        (if (local-variable-p 'ogent-tool-allow-list)
+            (push pattern ogent-tool-allow-list)
+          (customize-save-variable 'ogent-tool-allow-list
+                                   (cons pattern ogent-tool-allow-list)))))))
 
 (defvar ogent-tool--denied-tools nil
   "List of tool patterns permanently denied in this session.")

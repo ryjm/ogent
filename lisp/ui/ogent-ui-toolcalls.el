@@ -9,9 +9,11 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'subr-x)
 (require 'ogent-ui-core)
 (require 'ogent-ui-format)
 (require 'ogent-tool-approval)
+(require 'ogent-tool-effects)
 (require 'ogent-ledger)
 (require 'ogent-edit-format)
 (require 'ogent-tools)
@@ -25,6 +27,7 @@
 (defvar ogent-zen-tool-calls-inline)
 (defvar ogent-tools-project-root)
 (defvar ogent-tool-request-active-function)
+(defvar ogent-tool-execution-start-function)
 
 ;; Zen out-of-band tool recording (decoupled: declare + fboundp, never required).
 (declare-function ogent-zen--tool-record-active-p "ogent-zen-tools" ())
@@ -44,6 +47,7 @@
 (declare-function ogent-tool--bash-async "ogent-tools")
 (declare-function ogent-tools--resolve-path "ogent-tools")
 (declare-function ogent-tools--project-root "ogent-tools")
+(declare-function gptel-tool-name "ext:gptel-request" t t)
 (declare-function gptel-tool-function "ext:gptel-request" t t)
 (declare-function gptel-tool-async "ext:gptel-request" t t)
 (declare-function gptel-tool-args "ext:gptel-request" t t)
@@ -57,11 +61,187 @@
            (not (ogent-ui-request-closed request))
            (memq (ogent-ui-request-status request) '(nil wait type tool))))))
 
-(defun ogent-ui--complete-pending-tools (pending)
-  "Execute PENDING tools through their registered gptel wrappers.
-Deliver denied and failed calls once while the request is active.
-Drop stale callbacks because they resume the original model request."
-  (let ((active (bound-and-true-p ogent-tool-request-active-function)))
+(defun ogent-ui--tool-entry-name (entry)
+  "Return the tool name from a gptel triple or provider plist ENTRY."
+  (let* ((tool (car-safe entry))
+         (name (if (keywordp tool)
+                   (plist-get entry :name)
+                 (or (and (fboundp 'gptel-tool-name)
+                          (ignore-errors (gptel-tool-name tool)))
+                     (and (consp tool) (plist-get tool :name))
+                     tool))))
+    (or (ogent-tool--name-string name) "unknown")))
+
+(defun ogent-ui--tool-entry-args (entry)
+  "Return the arguments from a gptel triple or provider plist ENTRY."
+  (if (keywordp (car-safe entry))
+      (or (plist-get entry :args) (plist-get entry :input)
+          (plist-get entry :arguments))
+    (cadr entry)))
+
+(defun ogent-ui--tool-entry-result (entry)
+  "Return the result from a gptel triple or provider plist ENTRY."
+  (if (keywordp (car-safe entry)) (plist-get entry :result) (nth 2 entry)))
+
+(defun ogent-ui--nonblank-tool-id (id)
+  "Return ID unless it is a blank string."
+  (unless (and (stringp id) (string-blank-p id)) id))
+
+(defun ogent-ui--tool-call-id (call)
+  "Return the first nonblank provider identifier in CALL."
+  (cl-some (lambda (key) (ogent-ui--nonblank-tool-id (plist-get call key)))
+           '(:id :call-id :tool-call-id :call_id :tool_call_id)))
+
+(defun ogent-ui--begin-tool-round (state pending &optional number)
+  "Start a round in STATE for provider list PENDING or explicit NUMBER."
+  (unless (and (or (consp pending) number)
+               (or (not pending) (eq pending (ogent-ui-tool-state-uses state)))
+               (or (not number) (equal number (ogent-ui-tool-state-provider-round state))))
+    (cl-incf (ogent-ui-tool-state-round state))
+    (setf (ogent-ui-tool-state-uses state) pending
+          (ogent-ui-tool-state-provider-round state) number
+          (ogent-ui-tool-state-result-batch state) nil)
+    ;; IDs, positions and continuations are unique only within a round.
+    (clrhash (ogent-ui-tool-state-calls state))
+    (clrhash (ogent-ui-tool-state-callbacks state))
+    (clrhash (ogent-ui-tool-state-results state))))
+
+(defun ogent-ui--track-tool-round (state info &optional entries results)
+  "Track the provider round in STATE for INFO and optional ENTRIES.
+With RESULTS, also recognize a batch without a prior announcement."
+  (let* ((uses (plist-get info :tool-use))
+         (number (or (plist-get info :tool-round) (plist-get info :round)))
+         (batch (or (plist-get info :tool-result) entries))
+         (last (ogent-ui-tool-state-result-batch state))
+         (callbacks (ogent-ui-tool-state-callbacks state)))
+    (cond
+     ;; gptel mutates the provider list in place until the round ends.
+     ((or (consp uses) number)
+      (ogent-ui--begin-tool-round state uses number))
+     ;; Some providers announce tool use with only a boolean.
+     ((null entries)
+      (when (or last (zerop (ogent-ui-tool-state-round state)))
+        (ogent-ui--begin-tool-round state uses)))
+     (results
+      ;; A metadata-free echo of a confirmed result can lack the ID.
+      ;; For automatic tools the result list itself identifies the batch.
+      (when (or (zerop (ogent-ui-tool-state-round state))
+                (and last (not (eq last batch))
+                     (or (plist-get info :tool-result)
+                         (zerop (hash-table-count callbacks)))))
+        (ogent-ui--begin-tool-round state nil)))
+     ((or (zerop (ogent-ui-tool-state-round state))
+          (and last (cl-some (lambda (entry)
+                               (not (gethash (nth 2 entry) callbacks)))
+                             entries)))
+      (ogent-ui--begin-tool-round state nil)))
+    (when results
+      (setf (ogent-ui-tool-state-result-batch state) batch))))
+
+(defun ogent-ui--matching-tool-call (entry pending)
+  "Match gptel ENTRY to one of the PENDING provider entries."
+  (let* ((name (ogent-ui--tool-entry-name entry))
+         (args (ogent-ui--tool-entry-args entry))
+         (candidates
+          (cl-remove-if-not (lambda (call)
+                              (or (not (plist-get call :name))
+                                  (equal name (ogent-ui--tool-entry-name call))))
+                            pending)))
+    ;; gptel passes the original argument plist through to the triple.
+    ;; Prefer its identity when different calls have identical arguments.
+    (or (and args (cl-find args candidates :key #'ogent-ui--tool-entry-args :test #'eq))
+        (cl-find-if (lambda (call)
+                      (or (not (or (plist-member call :args)
+                                   (plist-member call :arguments)
+                                   (plist-member call :input)))
+                          (equal args (ogent-ui--tool-entry-args call))))
+                    candidates))))
+
+(defun ogent-ui--new-tool-entries (state entries info &optional results)
+  "Claim new ENTRIES for STATE using provider metadata in INFO.
+With RESULTS, consume result deliveries independently of pending tools."
+  (when entries (ogent-ui--track-tool-round state info entries results))
+  (let* ((uses (ogent-ui-tool-state-uses state))
+         (remaining (and (consp uses) (reverse uses)))
+         (number (ogent-ui-tool-state-provider-round state))
+         (calls (ogent-ui-tool-state-calls state))
+         (callbacks (ogent-ui-tool-state-callbacks state))
+         (seen (ogent-ui-tool-state-results state))
+         (index 0) fresh)
+    (dolist (entry entries)
+      (let* ((provider-call (ogent-ui--matching-tool-call entry remaining))
+             (plist (keywordp (car entry)))
+             (extra (unless plist (nthcdr 3 entry)))
+             (id (or (and plist (ogent-ui--tool-call-id entry))
+                     (if (keywordp (car extra))
+                         (ogent-ui--tool-call-id extra)
+                       (ogent-ui--nonblank-tool-id (car extra)))
+                     (ogent-ui--tool-call-id provider-call)
+                     (and (not (cdr entries))
+                          (or (ogent-ui--nonblank-tool-id (plist-get info :tool-call-id))
+                              (ogent-ui--nonblank-tool-id (plist-get info :call-id))))))
+             (callback (if plist entry (nth 2 entry)))
+             (position (and (or results number)
+                            (list index (ogent-ui--tool-entry-name entry)
+                                  (ogent-ui--tool-entry-args entry))))
+             ;; Match a provider slot even when parallel tools share an ID.
+             (slot (and id provider-call (cl-position provider-call uses :test #'eq)))
+             (key (cond
+                   (slot (cons id slot))
+                   (results (or id position))
+                   (number (or id position))
+                   (plist id))))
+        (when provider-call (setq remaining (delq provider-call remaining)))
+        (cl-incf index)
+        (cond
+         (results
+          (unless (gethash key seen)
+            ;; A redelivery may omit the original provider metadata.
+            (puthash position t seen)
+            (puthash key t seen)
+            (push entry fresh)))
+         ;; A bare ID cannot identify a continuation across batches.
+         ((not (if key (gethash key calls) (gethash callback callbacks)))
+          (when key (puthash key t calls))
+          (puthash callback t callbacks)
+          (push entry fresh)))))
+    (nreverse fresh)))
+
+(defun ogent-ui--note-tool-effect (state name effects)
+  "Record NAME in STATE unless EFFECTS establish a local read-only call."
+  (let ((normalized (ogent-tool-effects-normalize effects)))
+    (unless (and normalized
+                 (cl-every (lambda (effect)
+                             (and (eq (plist-get effect :kind) 'read)
+                                  (not (memq (plist-get effect :target)
+                                             '(external network)))
+                                  (not (eq (plist-get effect :scope) 'external))))
+                           normalized))
+      (cl-pushnew name (ogent-ui-tool-state-unsafe-tools state) :test #'equal))))
+
+(defun ogent-ui--note-tool-result (state name result)
+  "Record effects for NAME in STATE when gptel supplies a terminal RESULT."
+  ;; Some tools run outside the ogent executor.  A missing effects
+  ;; declaration is insufficient evidence that replay would be safe.
+  (unless (and (stringp result)
+               (or (member result '("Tool execution denied by user"
+                                    "Edit proposed for user review"))
+                   (string-prefix-p "Tool unavailable:" result)
+                   (string-prefix-p "Unknown tool:" result)
+                   (and (string-prefix-p "{" result)
+                        (let ((data (ignore-errors
+                                      (json-parse-string result :object-type 'plist))))
+                          (and (plist-get data :contract_version)
+                               (member (plist-get data :status)
+                                       '("denied" "approval_required" "proposed")))))))
+    (ogent-ui--note-tool-effect state name (ogent-ui--tool-ledger-effects name))))
+
+(defun ogent-ui--complete-pending-tools (pending &optional state info)
+  "Execute new PENDING tools using request STATE and provider INFO.
+Only the original continuation may advance gptel for a given call."
+  (let* ((active (bound-and-true-p ogent-tool-request-active-function))
+         (state (or state (make-ogent-ui-tool-state)))
+         (pending (ogent-ui--new-tool-entries state pending info)))
     (while (and pending (or (not active) (funcall active)))
       (let* ((call (pop pending))
              (tool (car call))
@@ -72,6 +252,8 @@ Drop stale callbacks because they resume the original model request."
                          (unless finished
                            (setq finished t)
                            (when (or (not active) (funcall active))
+                             (ogent-ui--note-tool-result
+                              state (ogent-ui--tool-entry-name call) result)
                              (funcall callback result))))))
         (unless (functionp callback) (error "Missing gptel tool result callback"))
         (condition-case err
@@ -187,14 +369,18 @@ Uses the :async-function and :async-callback-style from the tool spec."
         (ogent-ui--streaming-drawer-cleanup drawer)))
     drawer))
 
-(defun ogent-ui--handle-tool-calls (request tool-calls _info)
-  "Handle TOOL-CALLS from gptel response for REQUEST.
+(defun ogent-ui--handle-tool-calls (request tool-calls info)
+  "Handle TOOL-CALLS from gptel response INFO for REQUEST.
 Each tool call is checked for approval, then executed if approved.
 Edit tools (write-file, edit-file) show a diff preview for accept/reject.
 Results are displayed in the buffer."
-  (let ((buffer (ogent-ui-request-buffer request))
-        (workspace-root (plist-get (ogent-ui-request-context request)
-                                   :workspace-root)))
+  (let* ((buffer (ogent-ui-request-buffer request))
+         (state (ogent-ui-request-tool-state request))
+         (tool-calls (ogent-ui--new-tool-entries state tool-calls info))
+         (ogent-tool-execution-start-function
+          (apply-partially #'ogent-ui--note-tool-effect state))
+         (workspace-root (plist-get (ogent-ui-request-context request)
+                                    :workspace-root)))
     (with-current-buffer buffer
       (let ((ogent-tool-request-active-function (ogent-ui--tool-request-guard request))
             (ogent-tools-project-root workspace-root)
@@ -980,7 +1166,8 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
     (unless state
       (user-error "Missing file snapshot; review the edit again"))
     (ogent-tools-check-file-state path state)
-    (let ((ogent-tools--reviewed-state (cons path state)))
+    (let ((ogent-tools--reviewed-state (cons path state))
+          (ogent-tool-execution-start-function (plist-get proposal :on-execution)))
       (ogent-ui--execute-tool (plist-get proposal :tool-name)
                               (plist-get proposal :tool-args)))))
 
@@ -1043,6 +1230,7 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
          (path (ogent-tools--resolve-path (car values))))
     (setcar values path)
     (list :id (ogent-ui--next-diff-id)
+          :on-execution ogent-tool-execution-start-function
           :file-path path
           :file-state (ogent-tools-file-state path)
           :tool-name tool-name

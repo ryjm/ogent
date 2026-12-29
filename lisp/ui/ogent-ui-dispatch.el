@@ -86,7 +86,9 @@
     (oset obj value backend)
     (oset obj model-value model)
     (funcall (oref obj set-value) 'gptel-backend backend ogent--set-buffer-locally)
-    (funcall (oref obj set-value) 'gptel-model model ogent--set-buffer-locally)))
+    (funcall (oref obj set-value) 'gptel-model model ogent--set-buffer-locally)
+    (funcall (oref obj set-value) 'ogent-models--selected-pair
+             (cons backend model) ogent--set-buffer-locally)))
 
 (cl-defmethod transient-infix-read ((obj ogent-provider-variable))
   "Read OBJ without persisting runtime backend structs in Transient history."

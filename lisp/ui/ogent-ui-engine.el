@@ -23,6 +23,7 @@
 
 (defvar ogent-zen-mode)
 (defvar ogent-tool-request-active-function)
+(defvar ogent-tool-execution-start-function)
 
 ;; Request build & send lives downstream; resume/retry dispatch back into it.
 (declare-function ogent-request "ogent-ui-send"
@@ -40,7 +41,6 @@
 ;; gptel integration (soft dependency).
 (declare-function gptel-request "ext:gptel-request")
 (declare-function gptel-abort "ext:gptel-request")
-(declare-function gptel-tool-name "ext:gptel-request" t t)
 (declare-function gptel-backend-name "ext:gptel-request" t t)
 
 ;; Analytics (optional; loaded lazily).
@@ -891,14 +891,24 @@ single-member group keeps the plain request header shape."
   "Return non-nil when ERROR-MESSAGE resembles a provider access failure."
   (ogent-provider-access-error-p error-message))
 
-(defun ogent-ui--fallback-dispatch (request)
+(defun ogent-ui--replay-warning (request)
+  "Return a warning if replaying REQUEST could repeat tool effects."
+  (when-let* ((tools (ogent-ui-tool-state-unsafe-tools
+                      (ogent-ui-request-tool-state request))))
+    (format "Automatic retry stopped.  Check the effects of %s before retrying manually."
+            (mapconcat (lambda (name) (format "%s" name)) tools ", "))))
+
+(defun ogent-ui--fallback-dispatch (request &optional manual)
   "Return a provider fallback dispatch closure for REQUEST.
+Only a MANUAL retry may repeat a request with tool effects.
 The closure receives (MODEL-ID CONTEXT) from
 `ogent-provider-handle-error' and re-issues REQUEST's original
 prompt and preset as a fresh request against MODEL-ID, threading
 CONTEXT's :attempt and :tried counters into the new request via
 `ogent-ui--fallback-state'."
   (lambda (model-id context)
+    (when-let* ((warning (and (not manual) (ogent-ui--replay-warning request))))
+      (user-error "%s" warning))
     (when (plist-get (ogent-ui-request-context request) :transport-cleanup-error)
       (ogent-ui--cancel-transport request)
       (setf (ogent-ui-request-context request)
@@ -917,11 +927,17 @@ CONTEXT's :attempt and :tried counters into the new request via
             (save-excursion
               (when-let ((marker (ogent-ui-request-request-heading-pos request)))
                 (when (marker-position marker) (goto-char marker)))
-              (let ((next (funcall ogent-response-function prompt
-                                   (copy-tree (ogent-ui-request-context request))
-                                   (ogent-models-ensure model-id))))
+              (let* ((original (ogent-ui-request-model request))
+                     (model (if (equal model-id (plist-get original :id))
+                                original
+                              (ogent-models-ensure model-id)))
+                     (next (funcall ogent-response-function prompt
+                                    (copy-tree (ogent-ui-request-context request))
+                                    model)))
                 (setf (ogent-ui-request-source-buffer next)
                       (ogent-ui-request-source-buffer request)
+                      (ogent-ui-request-tool-settings next)
+                      (ogent-ui-request-tool-settings request)
                       (ogent-ui-request-preset next) (ogent-ui-request-preset request)
                       (ogent-ui-request-wire-prompt next)
                       (copy-tree (ogent-ui-request-wire-prompt request))
@@ -965,7 +981,8 @@ member simply fails.  Return the fallback action taken."
          (context (list :model model-id
                         :backend (plist-get model :backend)
                         :error error-message
-                        :dispatch (unless fanout-member
+                        :dispatch (unless (or fanout-member
+                                              (ogent-ui--replay-warning request))
                                     (ogent-ui--fallback-dispatch request))
                         :attempt attempt
                         :tried (plist-get state :tried)))
@@ -1070,9 +1087,10 @@ ids must not overwrite each other."
                (org-entry-put (point) "OGENT_COMPLETION_ID"
                               (number-to-string id))))))))))
 
-(defun ogent-ui--close-response (request &optional error-message final-status)
+(defun ogent-ui--close-response (request &optional error-message final-status no-recovery)
   "Finalize REQUEST, optionally including ERROR-MESSAGE.
 FINAL-STATUS overrides the default terminal status.
+Skip provider fallback for local errors when NO-RECOVERY is non-nil.
 The src block is already closed; this just updates status and folds.
 Provides visual feedback via mode-line flash."
   ;; A finishing request is no longer stalled: stop its watchdog.
@@ -1083,7 +1101,10 @@ Provides visual feedback via mode-line flash."
                              (ogent-ui--error-message-string error-message))))
       (if (eq final-status 'aborted)
           (ogent-ui--insert-error-block request message t)
-        (ogent-ui--insert-error-block request message))
+        (ogent-ui--insert-error-block
+         request (if-let* ((warning (ogent-ui--replay-warning request)))
+                     (concat message "\n" warning)
+                   message)))
       (ogent-ui--update-status request (or final-status 'error))
       ;; Flash error
       (if (eq final-status 'aborted)
@@ -1094,7 +1115,7 @@ Provides visual feedback via mode-line flash."
                                     message 50 nil nil "..."))))
       ;; Aborts are deliberate; only genuine failures enter the
       ;; headless retry/failover pipeline.
-      (unless (or (eq (or final-status 'error) 'aborted)
+      (unless (or no-recovery (eq final-status 'aborted)
                   (plist-get (ogent-ui-request-context request) :transport-cleanup-error))
         (ogent-ui--handle-provider-error request message)))
     (unless error-message
@@ -1160,26 +1181,6 @@ Provides visual feedback via mode-line flash."
     ;; group's final terminal transition, fire the group-done hook.
     (ogent-ui--fanout-maybe-finish request)))
 
-(defun ogent-ui--gptel-tool-result-entry (entry)
-  "Normalize one gptel tool-result ENTRY to (:name NAME :args ARGS :result RESULT)."
-  (if (plist-member entry :result)
-      (list :name (plist-get entry :name)
-            :args (plist-get entry :args)
-            :result (plist-get entry :result))
-    (let* ((tool (nth 0 entry))
-           (args (nth 1 entry))
-           (result (nth 2 entry))
-           (name (cond
-                  ((and tool (fboundp 'gptel-tool-name))
-                   (condition-case nil
-                       (gptel-tool-name tool)
-                     (error (format "%s" tool))))
-                  ((and (consp tool) (plist-get tool :name))
-                   (plist-get tool :name))
-                  (tool (format "%s" tool))
-                  (t "unknown"))))
-      (list :name name :args args :result result))))
-
 (defun ogent-ui--make-callback (request-id &optional owner)
   "Return a gptel callback that streams into REQUEST-ID.
 Ignore late responses after OWNER is replaced, paused or closed."
@@ -1214,25 +1215,26 @@ Ignore late responses after OWNER is replaced, paused or closed."
              ;; Tools were executed by gptel and fed back into the FSM.
              ;; Display the result, but do not close the request here: gptel
              ;; will make the follow-up model call and stream the final text.
-             (dolist (entry (cdr text))
-               (let* ((normalized (ogent-ui--gptel-tool-result-entry entry))
-                      (tool-name (plist-get normalized :name))
-                      (tool-args (plist-get normalized :args))
-                      (tool-result (plist-get normalized :result)))
-                 (when-let ((marker (ogent-ui-request-marker request)))
-                   (with-current-buffer (ogent-ui-request-buffer request)
-                     (save-excursion
-                       (goto-char marker)
-                       (ogent-ui--insert-tool-block
-                        tool-name tool-args (or tool-result "[No result]"))
-                       (set-marker marker (point))))))))
+             (let ((state (ogent-ui-request-tool-state request)))
+               (dolist (entry (ogent-ui--new-tool-entries state (cdr text) info t))
+                 (let ((name (ogent-ui--tool-entry-name entry))
+                       (args (ogent-ui--tool-entry-args entry))
+                       (result (ogent-ui--tool-entry-result entry)))
+                   (ogent-ui--note-tool-result state name result)
+                   (when-let* ((marker (ogent-ui-request-marker request)))
+                     (with-current-buffer (ogent-ui-request-buffer request)
+                       (save-excursion
+                         (goto-char marker)
+                         (ogent-ui--insert-tool-block name args (or result "[No result]"))
+                         (set-marker marker (point)))))))))
             ('tool-call
-             ;; Tools pending confirmation - gptel owns resuming the request
-             ;; through the callback it supplies in the pending call entry.
              (ogent-ui--update-status request 'tool)
-             (let ((ogent-tool-request-active-function
-                    (ogent-ui--tool-request-guard request)))
-               (ogent-ui--complete-pending-tools (cdr text))))))
+             (let* ((state (ogent-ui-request-tool-state request))
+                    (ogent-tool-request-active-function
+                     (ogent-ui--tool-request-guard request))
+                    (ogent-tool-execution-start-function
+                     (apply-partially #'ogent-ui--note-tool-effect state)))
+               (ogent-ui--complete-pending-tools (cdr text) state info)))))
         ;; Native gptel reports :tool-use on the first response before it
         ;; enters the TOOL state.  Do not execute these ourselves: doing so
         ;; closes ogent before gptel can inject the tool results and ask the
@@ -1240,6 +1242,7 @@ Ignore late responses after OWNER is replaced, paused or closed."
         (when (and (listp info) (plist-get info :tool-use)
                    (not (and (consp text)
                              (memq (car text) '(tool-call tool-result)))))
+          (ogent-ui--track-tool-round (ogent-ui-request-tool-state request) info)
           (setf (ogent-ui-request-handled-tool-use request)
                 (plist-get info :tool-use))
           (ogent-ui--update-status request 'tool))
@@ -1558,7 +1561,7 @@ Re-sends the original prompt with the same model and context."
              (request (seq-find (lambda (r) (string= (ogent-ui-request-id r) id))
                                 ogent-ui--request-history)))
         (when request
-          (funcall (ogent-ui--fallback-dispatch request)
+          (funcall (ogent-ui--fallback-dispatch request t)
                    (plist-get (ogent-ui-request-model request) :id) nil)
           (message "Retrying request %s" id)))
     (message "No requests in history to retry")))

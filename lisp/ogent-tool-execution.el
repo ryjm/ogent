@@ -20,6 +20,8 @@
 (declare-function ogent-tools--resolve-path "ogent-tools")
 (defvar ogent-tools-result-format 'text)
 (defvar ogent-tool-registry)
+(defvar ogent-tool-execution-start-function nil
+  "Function to notify with the tool name and effects after approval.")
 
 (define-error 'ogent-tool-ledger-write-failed "Tool completion ledger write failed")
 
@@ -34,7 +36,10 @@ ambient context by binding captured settings only while recording events."
   "Record CALL with EFFECTS using the captured ledger CONTEXT."
   (let ((ogent-ledger-enabled (plist-get context :enabled))
         (ogent-ledger-file (plist-get context :file)))
-    (ogent-ledger-record-tool-start call effects)))
+    (ogent-ledger-record-tool-start call effects)
+    ;; A timeout can interrupt a mutation before a result is delivered.
+    (when ogent-tool-execution-start-function
+      (funcall ogent-tool-execution-start-function (plist-get call :name) effects))))
 
 (defun ogent-tool-execution-record-finish (call data failure duration effects &optional context)
   "Record terminal CALL with DATA, FAILURE, DURATION and EFFECTS.

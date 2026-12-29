@@ -11,6 +11,7 @@
 
 (require 'cl-lib)
 (require 'seq)
+(require 'ogent-gptel)
 (require 'ogent-tool-effects)
 (require 'ogent-tool-execution)
 
@@ -319,6 +320,9 @@ deeper headings can override it.")
 
 ;; gptel session state, consulted for the effective model.
 (defvar gptel-model)
+(defvar gptel-backend)
+(defvar ogent-models--selected-pair nil
+  "Backend and model explicitly chosen in the dispatcher.")
 (declare-function gptel--model-name "ext:gptel-request")
 
 (defun ogent-models--role-alist ()
@@ -395,8 +399,20 @@ DESIGNATOR nil clears the assignment so ROLE falls back to the
            (not (string-empty-p (string-trim value)))
            (string-trim value)))))
 
+(defun ogent-models--session-pair ()
+  "Return the backend and model selected locally or in the dispatcher."
+  (let ((backend (bound-and-true-p gptel-backend))
+        (model (bound-and-true-p gptel-model)))
+    (cond
+     ((and (local-variable-p 'gptel-backend) (or backend model))
+      (cons backend model))
+     ((and ogent-models--selected-pair
+           (eq backend (car ogent-models--selected-pair))
+           (equal model (cdr ogent-models--selected-pair)))
+      ogent-models--selected-pair))))
+
 (defun ogent-models--session-id ()
-  "Return the current gptel model id when it is a registered ogent model."
+  "Return the registered session id or an explicitly paired gptel model."
   (when (boundp 'gptel-model)
     (let* ((raw gptel-model)
            (name (cond
@@ -405,7 +421,9 @@ DESIGNATOR nil clears the assignment so ROLE falls back to the
                   ((fboundp 'gptel--model-name) (gptel--model-name raw))
                   ((symbolp raw) (symbol-name raw))
                   (t raw))))
-      (and (stringp name) (ogent-models-canonical-id name)))))
+      (and (stringp name)
+           (or (ogent-models-canonical-id name)
+               (and (ogent-models--session-pair) name))))))
 
 (defun ogent-models-effective (&optional role no-session)
   "Return a cons (MODEL-ID . SOURCE) for a ROLE request at point.
@@ -414,7 +432,7 @@ SOURCE names the layer that decided: `org-property', `role',
 1. the inherited `OGENT_MODEL' Org property at point
 2. ROLE's assignment from `ogent-models-role-designator'
    (skipped for the `default' role)
-3. the buffer's current gptel model when it is registered
+3. the registered session model or explicitly selected backend and model
 4. the buffer-local project model from `.ogent.el'
 5. `ogent-default-model'
 When NO-SESSION is non-nil, layer 3 is skipped so resolution only
@@ -442,11 +460,29 @@ NO-SESSION skips the gptel session layer, as in
 `ogent-models-effective'."
   (car (ogent-models-effective role no-session)))
 
+(defun ogent-models-request-model (id &optional no-session)
+  "Return the model for ID, preserving its selected backend unless NO-SESSION."
+  (let ((model (ogent-models-get id))
+        (pair (unless no-session (ogent-models--session-pair))))
+    (if (and pair
+             (or (not (cdr pair))
+                 (equal (or (plist-get model :id) id) (ogent-models--session-id))))
+        (let* ((backend (car pair))
+               (raw (and (cdr pair) (ogent-gptel-model-display-name (cdr pair))))
+               (selection (or (copy-sequence model)
+                              (list :id id :backend (type-of backend) :stream? t))))
+          (when (and raw (not (equal raw (plist-get selection :id)))
+                     (ogent-gptel-backend-lists-model-p backend raw))
+            (plist-put selection :id raw))
+          (plist-put selection :selected-backend backend))
+      (ogent-models-ensure id))))
+
 (defun ogent-models-effective-model (&optional role no-session)
   "Return the effective model plist for a ROLE request at point.
 NO-SESSION skips the gptel session layer, as in
 `ogent-models-effective'."
-  (ogent-models-ensure (ogent-models-effective-id role no-session)))
+  (ogent-models-request-model (ogent-models-effective-id role no-session)
+                              no-session))
 
 ;;; Preset Registry
 
