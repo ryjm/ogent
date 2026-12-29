@@ -284,8 +284,7 @@ block stays folded, a green flash fires, and three ledgers settle up:
 ="claude-sonnet-5-6"=, estimated tokens, TTFT, latency) into
 =.ogent-analytics.db=; [[file:../lisp/ogent-ledger.el::147][ogent-ledger-record-request-finish]] appends the
 hashed completion event; and [[file:../lisp/ogent-core.el::290][ogent-notify-completion]] runs
-=ogent-after-completion-hook=, which lets the
-[[file:../lisp/ogent-completions.el::491][completions review workflow]] notice the new Response sibling. The
+=ogent-after-completion-hook= and the notification the user chose. The
 margin lamp turns into a checkmark and is cleared two seconds later.
 
 Total state touched: one Org subtree in the companion buffer, one row in
@@ -2025,7 +2024,8 @@ Key definitions (beyond those in the walkthrough): defcustoms
 [[file:../lisp/ui/ogent-ui-core.el::63][ogent-org-format-directive]]),
 [[file:../lisp/ui/ogent-ui-core.el::47][ogent-auto-scroll]],
 [[file:../lisp/ui/ogent-ui-core.el::56][ogent-stream-tool-output]],
-[[file:../lisp/ui/ogent-ui-core.el::148][ogent-shift-response-headings]],
+[[file:../lisp/ui/ogent-ui-core.el::165][ogent-shift-response-headings]] (nest model headings under the
+Response; in blocks, escape lines that look like one with a comma),
 [[file:../lisp/ui/ogent-ui-core.el::139][ogent-gptel-required-features]],
 [[file:../lisp/ui/ogent-ui-toolcalls.el::605][ogent-ui-edit-preview-style]] (='diff-block= or inline),
 [[file:../lisp/ui/ogent-ui-format.el::168][ogent-enable-highlight-mode]]. Context preview with diff-vs-last:

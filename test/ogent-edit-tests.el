@@ -863,6 +863,22 @@ model the request never reached - and the entry's :capabilities and
         (should-not scheduled)
         (should (string= ogent-edit--streaming-response ""))))))
 
+(ert-deftest ogent-edit-callback-processes-only-complete-responses ()
+  "Keep edits intact across reasoning payloads and discard aborted edits."
+  (let ((ogent-edit--streaming-response "")
+        (processed nil))
+    (cl-letf (((symbol-function 'ogent-edit--process-response)
+               (lambda (text) (push text processed))))
+      (let ((callback (ogent-edit--make-callback))
+            (info '(:status "HTTP/2 200")))
+        (dolist (payload '("first " (reasoning . "thinking") "second" t))
+          (funcall callback payload info))
+        (should (equal processed '("first second")))
+        (funcall callback "partial" info)
+        (funcall callback 'abort info)
+        (should (equal processed '("first second")))
+        (should (equal ogent-edit--streaming-response ""))))))
+
 (ert-deftest ogent-edit-request-signal-access-error-offers-provider-login ()
   "Synchronous edit request access failures offer provider login."
   (let ((source (generate-new-buffer "ogent-edit-signal-access")))

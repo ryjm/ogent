@@ -647,6 +647,24 @@
       (should (string-match-p ":status error" (buffer-string)))
       (should (string-match-p "fixture validation error" (buffer-string))))))
 
+(ert-deftest ogent-offline-reasoning-leaves-the-request-open ()
+  "Finish with the answer when the model streams its reasoning first."
+  (dolist (endpoint '(chat responses))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Task\n:PROPERTIES:\n:OGENT_MODEL: gpt-6-luna\n:END:\nfixture-reasoning\n")
+      (let* ((gptel-backend (ogent-offline--backend endpoint))
+             (gptel-use-curl t) (gptel-proxy "")
+             (ogent-tools-enabled nil)
+             (ogent-ui--request-table (make-hash-table :test #'equal))
+             (finishes 0)
+             (ogent-after-request-hook (list (lambda (_) (cl-incf finishes)))))
+        (ogent-run-subtree)
+        (ogent-offline--wait (lambda () (= 0 (hash-table-count ogent-ui--request-table))))
+        (should (= finishes 1))
+        (should (string-match-p "Fixture answer\\." (buffer-string)))
+        (should (string-match-p ":status done" (buffer-string)))))))
+
 (ert-deftest ogent-offline-all-review-commands-log-once ()
   "Resolve all four review commands across sources with actual companion logs."
   (let ((left (generate-new-buffer " *review-left*"))

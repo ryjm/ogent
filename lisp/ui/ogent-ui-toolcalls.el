@@ -10,6 +10,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'org-fold-core)
 (require 'ogent-ui-core)
 (require 'ogent-ui-format)
 (require 'ogent-tool-approval)
@@ -522,31 +523,37 @@ the inspectable tool-call history that powers `ogent-debug-replay-tool'."
   "Status icons for tool calls.")
 
 (defun ogent-ui--tool-context-summary (name args)
-  "Generate a brief context summary for tool NAME with ARGS."
+  "Generate a brief one-line context summary for tool NAME with ARGS."
   (when (bound-and-true-p ogent-ui-debug-stream-completion)
     (message "[ogent-debug] tool-context-summary: name=%S args=%S args-type=%s"
              name args (type-of args)))
-  (let ((name-str (if (stringp name) name (symbol-name name))))
+  (let* ((name-str (if (stringp name) name (symbol-name name)))
+         (summary
+          (pcase name-str
+            ((or "read-file" "Read")
+             (or (plist-get args :file_path)
+                 (plist-get args :path)
+                 "file"))
+            ((or "bash" "Bash")
+             (or (plist-get args :command) ""))
+            ((or "glob" "Glob")
+             (or (plist-get args :pattern) "pattern"))
+            ((or "grep" "Grep")
+             (or (plist-get args :pattern) "search"))
+            ((or "edit" "Edit" "write" "Write")
+             (or (plist-get args :file_path) "file"))
+            (_ (let ((first-val (car-safe (cdr-safe args))))
+                 (if (stringp first-val) first-val "")))))
+         ;; Malformed calls may carry any JSON value.  The summary shares
+         ;; a line with the status icon, so it must stay on that line.
+         (line (replace-regexp-in-string "[\n\r]+" " " (format "%s" summary))))
     (pcase name-str
-      ((or "read-file" "Read")
-       (or (plist-get args :file_path)
-           (plist-get args :path)
-           "file"))
+      ((or "read-file" "Read" "glob" "Glob" "grep" "Grep"
+           "edit" "Edit" "write" "Write")
+       line)
       ((or "bash" "Bash")
-       (let ((cmd (or (plist-get args :command) "")))
-         (truncate-string-to-width cmd 30 nil nil "...")))
-      ((or "glob" "Glob")
-       (or (plist-get args :pattern) "pattern"))
-      ((or "grep" "Grep")
-       (or (plist-get args :pattern) "search"))
-      ((or "edit" "Edit")
-       (or (plist-get args :file_path) "file"))
-      ((or "write" "Write")
-       (or (plist-get args :file_path) "file"))
-      (_ (let ((first-val (cadr args)))
-           (if (stringp first-val)
-               (truncate-string-to-width first-val 25 nil nil "...")
-             ""))))))
+       (truncate-string-to-width line 30 nil nil "..."))
+      (_ (truncate-string-to-width line 25 nil nil "...")))))
 
 (defun ogent-ui--tool-status-icon (status)
   "Return the icon string for STATUS with appropriate face."
@@ -597,13 +604,13 @@ Uses Org drawer format for collapsible display with summary line."
     (insert (format "▶ %s: %s %s\n" name-str context icon))
     ;; Args block
     (insert "#+begin_src elisp :args\n")
-    (insert (pp-to-string args))
+    (insert (ogent-ui--escape-drawer-text (pp-to-string args)))
     (unless (bolp) (insert "\n"))
     (insert "#+end_src\n")
     ;; Result block
-    (insert (format "#+begin_src %s :result\n"
-                    (if (eq status 'error) "text" "text")))
-    (insert (if (stringp result) result (pp-to-string result)))
+    (insert "#+begin_src text :result\n")
+    (insert (ogent-ui--escape-drawer-text
+             (if (stringp result) result (pp-to-string result))))
     (unless (bolp) (insert "\n"))
     (insert "#+end_src\n")
     (insert ":END:\n")
@@ -678,18 +685,17 @@ Returns an `ogent-streaming-drawer' struct for updating the drawer."
     (insert (format "%s\n" icon))
     ;; Args block
     (insert "#+begin_src elisp :args\n")
-    (insert (pp-to-string args))
+    (insert (ogent-ui--escape-drawer-text (pp-to-string args)))
     (unless (bolp) (insert "\n"))
     (insert "#+end_src\n")
-    ;; Result block - initially empty with markers
+    ;; Result block - a placeholder between markers.  The newline after
+    ;; RESULT-END keeps `#+end_src' on its own line while output streams.
     (insert "#+begin_src text :result\n")
     (setq result-start (point-marker))
-    (set-marker-insertion-type result-start nil)  ; grows with inserted text
-    (insert "(running...)\n")
+    (insert "(running...)")
     (setq result-end (point-marker))
-    (set-marker-insertion-type result-end t)  ; stays at end
-    (insert "#+end_src\n")
-    (insert ":END:\n")
+    (insert "\n#+end_src\n:END:\n")
+    (set-marker-insertion-type result-end t)
     (ogent-ui--fold-tool-drawer-region (marker-position drawer-start)
                                        (point))
     ;; Add text properties (will update when finalized)
@@ -709,6 +715,36 @@ Returns an `ogent-streaming-drawer' struct for updating the drawer."
      :args args
      :char-count 0)))
 
+(defun ogent-ui--streaming-drawer-insert (drawer text)
+  "Insert TEXT at the end of DRAWER's result, escaping completed lines.
+The line TEXT leaves unfinished stays as is until more output arrives or
+`ogent-ui--streaming-drawer-finalize' closes it."
+  (let ((result-start (ogent-streaming-drawer-result-start drawer))
+        (result-end (ogent-streaming-drawer-result-end drawer)))
+    (when (= 0 (ogent-streaming-drawer-char-count drawer))
+      (delete-region result-start result-end))
+    (cl-incf (ogent-streaming-drawer-char-count drawer) (length text))
+    (goto-char result-end)
+    ;; After every change to a folded drawer, Org searches all of it for a
+    ;; line that would end it early.  Escaping leaves no such line, and the
+    ;; searches would take quadratic time.
+    (org-fold-core-ignore-fragility-checks
+      (let ((line-start (line-beginning-position)))
+        (insert text)
+        (ogent-ui--streaming-drawer-escape
+         line-start (line-beginning-position))))))
+
+(defun ogent-ui--streaming-drawer-escape (start end)
+  "Escape the raw drawer text between START and END."
+  (when (< start end)
+    (let* ((raw (buffer-substring start end))
+           (escaped (ogent-ui--escape-drawer-text raw)))
+      (unless (string= raw escaped)
+        (save-excursion
+          (goto-char start)
+          (delete-region start end)
+          (insert escaped))))))
+
 (defun ogent-ui--streaming-drawer-append (drawer chunk)
   "Append CHUNK to streaming DRAWER's result section.
 Returns nil if drawer buffer is dead."
@@ -721,22 +757,9 @@ Returns nil if drawer buffer is dead."
     (let ((buf (ogent-streaming-drawer-buffer drawer)))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (save-excursion
-            (let ((inhibit-read-only t)
-                  (result-start (ogent-streaming-drawer-result-start drawer))
-                  (result-end (ogent-streaming-drawer-result-end drawer))
-                  (count (ogent-streaming-drawer-char-count drawer)))
-              ;; On first chunk, remove "(running...)" placeholder
-              (when (= count 0)
-                (goto-char result-start)
-                (when (looking-at "(running\\.\\.\\.)\n")
-                  (delete-region result-start (match-end 0))))
-              ;; Append chunk at result-end
-              (goto-char result-end)
-              (insert chunk)
-              ;; Update char count
-              (setf (ogent-streaming-drawer-char-count drawer)
-                    (+ count (length chunk))))))
+          (org-with-wide-buffer
+           (let ((inhibit-read-only t))
+             (ogent-ui--streaming-drawer-insert drawer chunk))))
         t))))
 
 (defun ogent-ui--streaming-drawer-finalize (drawer status &optional exit-code)
@@ -752,31 +775,39 @@ STATUS is `success', `error', or other status symbol."
     (let ((buf (ogent-streaming-drawer-buffer drawer)))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (save-excursion
-            (let* ((inhibit-read-only t)
-                   (drawer-start (ogent-streaming-drawer-drawer-start drawer))
-                   (status-marker (ogent-streaming-drawer-status-marker drawer))
-                   (result-end (ogent-streaming-drawer-result-end drawer))
-                   (new-icon (ogent-ui--tool-status-icon status))
-                   (drawer-end (save-excursion
-                                 (goto-char drawer-start)
-                                 (when (re-search-forward "^:END:$" nil t)
-                                   (line-end-position)))))
-              ;; Update status icon
-              (goto-char status-marker)
-              (when (looking-at ".")
-                (delete-char 1)
-                (insert new-icon))
-              ;; Add exit code line if provided
-              (when exit-code
-                (goto-char result-end)
-                (insert (format "\nExit code: %s" exit-code)))
-              ;; Update text properties
-              (when drawer-end
-                (put-text-property drawer-start drawer-end
-                                   'ogent-tool-status status))
-              (ogent-ui--fold-tool-drawer-region
-               drawer-start (or drawer-end result-end)))))))))
+          (org-with-wide-buffer
+           (let ((inhibit-read-only t)
+                 (drawer-start (ogent-streaming-drawer-drawer-start drawer))
+                 (status-marker (ogent-streaming-drawer-status-marker drawer))
+                 (result-end (ogent-streaming-drawer-result-end drawer)))
+             ;; Update status icon
+             (goto-char status-marker)
+             (when (looking-at ".")
+               (delete-char 1)
+               (insert (ogent-ui--tool-status-icon status)))
+             ;; Drop the placeholder when there was no output, and add the
+             ;; exit code line if provided.
+             (ogent-ui--streaming-drawer-insert
+              drawer
+              (cond ((not exit-code) "")
+                    ((= 0 (ogent-streaming-drawer-char-count drawer))
+                     (format "Exit code: %s" exit-code))
+                    (t (format "\nExit code: %s" exit-code))))
+             (goto-char result-end)
+             (if (bolp)
+                 (delete-char 1)      ; the output ended its own last line
+               (ogent-ui--streaming-drawer-escape
+                (line-beginning-position) (point)))
+             (goto-char result-end)
+             (when (re-search-forward "^:END:$" nil t)
+               (add-text-properties
+                drawer-start (point)
+                (list 'ogent-tool-id (ogent-streaming-drawer-id drawer)
+                      'ogent-tool-name
+                      (intern (ogent-streaming-drawer-name drawer))
+                      'ogent-tool-status status
+                      'ogent-tool-args (ogent-streaming-drawer-args drawer)))
+               (ogent-ui--fold-tool-drawer-region drawer-start (point))))))))))
 
 (defun ogent-ui--streaming-drawer-cleanup (drawer)
   "Clean up markers from DRAWER."
@@ -821,53 +852,72 @@ Propose file edits for review after the drawer, keeping its prior result."
                 (unless (equal (plist-get result :status) "proposed")
                   (user-error "%s" (plist-get (plist-get result :error) :message))))))
         (message "Re-running %s..." name)
-        (let ((result (ogent-tool-execution-call name args nil t t)))
-          (unless (equal (plist-get result :status) "ok")
-            (user-error "%s" (plist-get (plist-get result :error) :message)))
-          (ogent-tool--replace-result-at-point (plist-get (plist-get result :data) :value))
+        (let* ((result (ogent-tool-execution-call name args nil t t))
+               (failure (plist-get result :error)))
+          ;; Only replace a previous run when the new call actually ran.
+          (cond
+           ((equal (plist-get result :status) "ok")
+            (ogent-tool--replace-result-at-point
+             (plist-get (plist-get result :data) :value) args 'success))
+           ((equal (plist-get failure :code) "execution_failed")
+            (ogent-tool--replace-result-at-point
+             (plist-get failure :message) args 'error))
+           (t (user-error "%s" (plist-get failure :message))))
           (message "Re-ran %s" name))))))
 
 (defun ogent-tool--parse-args-at-point ()
-  "Parse the args src block in the current tool drawer.
-Returns the parsed plist, or nil if parsing fails."
+  "Parse the argument block in the current tool drawer.
+Return the parsed plist, or nil if parsing fails."
   (save-excursion
     ;; Include this drawer when point is on its opening line.
     (end-of-line)
     (when (re-search-backward "^:TOOL:$" nil t)
       ;; Find args block
-      (when (re-search-forward "#\\+begin_src.*:args" nil t)
+      (when (re-search-forward "^#\\+begin_src.*:args" nil t)
         (forward-line 1)
         (let ((args-start (point)))
-          (when (re-search-forward "#\\+end_src" nil t)
+          (when (re-search-forward "^#\\+end_src" nil t)
             (forward-line 0)
             (condition-case nil
-                (read (buffer-substring-no-properties args-start (point)))
+                (read (ogent-ui--unescape-drawer-text
+                       (buffer-substring-no-properties args-start (point))))
               (error nil))))))))
 
-(defun ogent-tool--replace-result-at-point (new-result)
-  "Replace the result in the current tool drawer with NEW-RESULT."
+(defun ogent-tool--replace-result-at-point (new-result args status)
+  "Show NEW-RESULT for ARGS and STATUS in the current tool drawer."
   (save-excursion
     (end-of-line)
     (when (re-search-backward "^:TOOL:$" nil t)
-      (let ((drawer-start (point)))
+      (let ((drawer-start (point))
+            (id (get-text-property (point) 'ogent-tool-id))
+            (name (get-text-property (point) 'ogent-tool-name)))
+        ;; The status icon ends the header.
+        (forward-line 1)
+        (goto-char (line-end-position))
+        (when (looking-back "[○◐✓✗]" (1- (point)))
+          (replace-match (ogent-ui--tool-status-icon status)))
         ;; Find and replace result block content
-        (when (re-search-forward "#\\+begin_src.*:result" nil t)
+        (when (re-search-forward "^#\\+begin_src.*:result" nil t)
           (forward-line 1)
           (let ((result-start (point)))
-            (when (re-search-forward "#\\+end_src" nil t)
+            (when (re-search-forward "^#\\+end_src" nil t)
               (forward-line 0)
               (delete-region result-start (point))
               (goto-char result-start)
-              (insert (if (stringp new-result)
-                          new-result
-                        (pp-to-string new-result)))
+              (insert (ogent-ui--escape-drawer-text
+                       (if (stringp new-result)
+                           new-result
+                         (pp-to-string new-result))))
               (unless (bolp)
                 (insert "\n")))))
-        ;; Update status icon in header (now on second line)
-        (goto-char drawer-start)
-        (forward-line 1)
-        (when (re-search-forward "\\([○◐✓✗]\\)" (line-end-position) t)
-          (replace-match (ogent-ui--tool-status-icon 'success)))))))
+        ;; The new text belongs to the tool call as well.
+        (when (re-search-forward "^:END:\n?" nil t)
+          (add-text-properties drawer-start (point)
+                               (list 'ogent-tool-id id
+                                     'ogent-tool-name name
+                                     'ogent-tool-status status
+                                     'ogent-tool-args args
+                                     'ogent-tool-result new-result)))))))
 
 (defcustom ogent-ui-edit-preview-style 'diff-block
   "How to display edit tool previews.
@@ -1044,7 +1094,10 @@ edit matches; otherwise OLD-STRING must occur exactly once."
                          new-content)))
     (with-temp-buffer
       (let ((old-file (make-temp-file "ogent-diff-old"))
-            (new-file (make-temp-file "ogent-diff-new")))
+            (new-file (make-temp-file "ogent-diff-new"))
+            ;; Show bytes that are not text instead of asking about them.
+            (coding-system-for-write 'utf-8-unix)
+            (coding-system-for-read 'utf-8-unix))
         (unwind-protect
             (progn
               (with-temp-file old-file
@@ -1053,7 +1106,7 @@ edit matches; otherwise OLD-STRING must occur exactly once."
                 (insert computed-new))
               (let ((diff-output
                      (shell-command-to-string
-                      (format "diff -u %s %s | tail -n +3"
+                      (format "diff -a -u %s %s | tail -n +3"
                               (shell-quote-argument old-file)
                               (shell-quote-argument new-file)))))
                 (if (string-empty-p diff-output)
@@ -1096,8 +1149,9 @@ edit matches; otherwise OLD-STRING must occur exactly once."
 
 (defun ogent-ui--insert-diff-block (diff-id file-path diff-text status)
   "Insert a diff block with DIFF-ID for FILE-PATH.
-DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
-  (let ((marker (point))
+DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected.
+Return a marker that stays at the block as text around it changes."
+  (let ((marker (point-marker))
         (status-face (pcase status
                        ('pending 'ogent-diff-pending)
                        ('applied 'ogent-diff-applied)
@@ -1127,7 +1181,8 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
         (setq end (point))
         (put-text-property marker end 'ogent-diff-id diff-id)
         (put-text-property marker end 'keymap ogent-diff-mode-map)))
-    (copy-marker marker t)))
+    (set-marker-insertion-type marker t)
+    marker))
 
 (defun ogent-ui--update-diff-status (diff-id new-status)
   "Update the status of diff DIFF-ID to NEW-STATUS in the buffer."
@@ -1137,29 +1192,30 @@ DIFF-TEXT is the unified diff content.  STATUS is pending/applied/rejected."
             (marker (plist-get diff-info :marker)))
         (when (and (buffer-live-p buffer) marker)
           (with-current-buffer buffer
-            (save-excursion
-              (goto-char marker)
-              (when (re-search-forward "^Status: \\[.*\\]" nil t)
-                (let* ((start (match-beginning 0))
-                       (end (match-end 0))
-                       (status-face (pcase new-status
-                                      ('applied 'ogent-diff-applied)
-                                      ('rejected 'ogent-diff-rejected)
-                                      ('error 'error)
-                                      (_ 'ogent-diff-pending)))
-                       (status-text (pcase new-status
-                                      ('applied "Status: [APPLIED]")
-                                      ('rejected "Status: [REJECTED]")
-                                      ('error
-                                       (format "Status: [ERROR - %s]"
-                                               (plist-get diff-info :reason)))
-                                      (_ "Status: [PENDING]"))))
-                  (delete-region start end)
-                  (goto-char start)
-                  (insert status-text)
-                  (add-text-properties
-                   start (point) (list 'ogent-diff-id diff-id 'keymap ogent-diff-mode-map))
-                  (add-face-text-property start (point) status-face))))))))))
+            (org-with-wide-buffer
+             (goto-char marker)
+             (when (and (equal (ogent-ui--diff-at-point) diff-id)
+                        (zerop (forward-line 2))
+                        (looking-at "^Status: \\[.*\\]"))
+               (let* ((start (match-beginning 0))
+                      (end (match-end 0))
+                      (status-face (pcase new-status
+                                     ('applied 'ogent-diff-applied)
+                                     ('rejected 'ogent-diff-rejected)
+                                     ('error 'error)
+                                     (_ 'ogent-diff-pending)))
+                      (status-text (pcase new-status
+                                     ('applied "Status: [APPLIED]")
+                                     ('rejected "Status: [REJECTED]")
+                                     ('error
+                                      (format "Status: [ERROR - %s]"
+                                              (plist-get diff-info :reason)))
+                                     (_ "Status: [PENDING]"))))
+                 (delete-region start end)
+                 (insert status-text)
+                 (add-text-properties
+                  start (point) (list 'ogent-diff-id diff-id 'keymap ogent-diff-mode-map))
+                 (add-face-text-property start (point) status-face))))))))))
 
 (defun ogent-ui--diff-at-point ()
   "Return the diff-id at point, or nil."

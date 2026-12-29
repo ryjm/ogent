@@ -8,6 +8,7 @@
 (require 'ogent-test-helper)
 (require 'ogent-models)
 (require 'ogent-ui-toolcalls)
+(require 'ogent-zen-tools)
 (require 'inline-diff)
 (defvar ogent-tool-request-active-function)
 
@@ -533,6 +534,134 @@
         (should-error (ogent-tool-rerun) :type 'user-error)
         (should (equal drawer (buffer-string)))
         (should-not (file-exists-p file))))))
+
+(defconst ogent-ui-toolcalls-tests--org-text
+  "* heading\n,* escaped\n  #+end_src\n:END:\n  :end:\ntail"
+  "Exercise Org syntax that could prematurely end a drawer.")
+
+(defun ogent-ui-toolcalls-tests--headings ()
+  "Return the raw titles of all headings in the current buffer."
+  (org-element-map (org-element-parse-buffer 'headline) 'headline
+    (lambda (headline) (org-element-property :raw-value headline))))
+
+(ert-deftest ogent-ui-toolcalls-drawer-contains-org-syntax ()
+  "Keep Org syntax in arguments and results inside the drawer."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Topic\n")
+    (let* ((text ogent-ui-toolcalls-tests--org-text)
+           (args (list :command text)))
+      (ogent-ui--insert-tool-drawer "bash" args text)
+      (insert "after\n")
+      (should (equal (ogent-ui-toolcalls-tests--headings) '("Topic")))
+      (goto-char (point-min))
+      (search-forward ":TOOL:")
+      (goto-char (org-element-property :end (org-element-at-point)))
+      (should (looking-at-p "after$"))
+      (search-backward ":result")
+      (should (equal (ogent-tool--parse-args-at-point) args))
+      (let ((record (car (ogent-zen--parse-inline-tool-drawers
+                          (point-min) (point-max)))))
+        (should (equal (read (plist-get record :args)) args))
+        (should (equal (plist-get record :result) text))))))
+
+(ert-deftest ogent-ui-toolcalls-streaming-output-stays-in-drawer ()
+  "Keep streamed output inside the result block at any chunk size."
+  (dolist (size '(1 3 100))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Topic\n")
+      (let ((drawer (ogent-ui--insert-streaming-drawer
+                     "bash" '(:command "x")))
+            (chunks (seq-partition ogent-ui-toolcalls-tests--org-text size)))
+        (insert "after\n")
+        (narrow-to-region (point-min) (+ 2 (point-min)))
+        (dolist (chunk chunks)
+          (ogent-ui--streaming-drawer-append drawer chunk))
+        (ogent-ui--streaming-drawer-finalize drawer 'success 0)
+        (widen)
+        (should (equal (ogent-ui-toolcalls-tests--headings) '("Topic")))
+        (should (string-suffix-p ":END:\nafter\n" (buffer-string)))
+        (let ((record (car (ogent-zen--parse-inline-tool-drawers
+                            (point-min) (point-max)))))
+          (should (equal (plist-get record :result)
+                         (concat ogent-ui-toolcalls-tests--org-text
+                                 "\nExit code: 0"))))))))
+
+(ert-deftest ogent-ui-toolcalls-streaming-without-output-drops-placeholder ()
+  "Remove the running placeholder when a silent command finishes."
+  (with-temp-buffer
+    (org-mode)
+    (let ((drawer (ogent-ui--insert-streaming-drawer "bash" '(:command "x"))))
+      (should (string-match-p "(running\\.\\.\\.)" (buffer-string)))
+      (ogent-ui--streaming-drawer-finalize drawer 'success 0)
+      (should (string-match-p
+               ":result\nExit code: 0\n#\\+end_src\n:END:\n\\'"
+               (buffer-string))))))
+
+(ert-deftest ogent-ui-toolcalls-malformed-arguments-still-render ()
+  "Render multiline or mistyped arguments on one summary line."
+  (dolist (args '((:command "cat <<E\n* x\nE") (:command 42) (:command)
+                  (:pattern ["a"]) (:other . 3) "text" nil))
+    (dolist (name '("bash" "grep" "custom-tool"))
+      (with-temp-buffer
+        (org-mode)
+        (ogent-ui--insert-tool-drawer name args "ok")
+        (goto-char (point-min))
+        (forward-line 2)
+        (should (looking-at-p "#\\+begin_src elisp :args$"))))))
+
+(ert-deftest ogent-ui-toolcalls-diff-status-follows-its-block ()
+  "Update the intended diff after text above it changes."
+  (let ((ogent-ui--pending-diffs (make-hash-table :test #'equal)))
+    (with-temp-buffer
+      (org-mode)
+      (dolist (id '("d1" "d2"))
+        (puthash id (list :buffer (current-buffer)
+                          :marker (ogent-ui--insert-diff-block
+                                   id "/f" "+x\n" 'pending))
+                 ogent-ui--pending-diffs))
+      (goto-char (point-min))
+      (insert (make-string 80 ?x) "\n")
+      (save-restriction
+        (narrow-to-region (point-min) (point))
+        (ogent-ui--update-diff-status "d1" 'applied)
+        (ogent-ui--update-diff-status "d2" 'rejected)
+        (should (buffer-narrowed-p)))
+      (goto-char (point-min))
+      (should (re-search-forward "begin_diff d1\nFile: /f\nStatus: \\[APPLIED\\]" nil t))
+      (should (re-search-forward "begin_diff d2\nFile: /f\nStatus: \\[REJECTED\\]" nil t)))))
+
+(ert-deftest ogent-ui-toolcalls-rerun-shows-its-own-outcome ()
+  "Show each new outcome and allow another rerun from the result."
+  (with-temp-buffer
+    (org-mode)
+    (ogent-ui--insert-tool-drawer "bash" '(:command "echo ✓") "first")
+    (goto-char (point-min))
+    (search-forward "first")
+    (pcase-dolist (`(,result ,status ,icon)
+                   '(("Tool error: broken\n:END:" error "✗")
+                     ("fine" success "✓")))
+      (cl-letf ((ogent-tool-registry (copy-tree ogent-tools-default-registry))
+                ((symbol-function 'ogent-tool-approval-check)
+                 (lambda (&rest _) 'approved))
+                ((symbol-function 'ogent-ui--execute-tool)
+                 (lambda (name args)
+                   (should (equal (list name args)
+                                  '(bash (:command "echo ✓"))))
+                   result)))
+        (ogent-tool-rerun))
+      (goto-char (point-min))
+      (forward-line 1)
+      (should (looking-at-p (format ".*echo ✓ %s$" icon)))
+      (search-forward ":result\n")
+      (should (looking-at-p (regexp-quote (ogent-ui--escape-drawer-text result))))
+      (let ((tool (ogent-tool-at-point)))
+        (should (equal (plist-get tool :id)
+                       (get-text-property (point-min) 'ogent-tool-id)))
+        (should (equal (plist-get tool :name) 'bash))
+        (should (equal (plist-get tool :status) status))
+        (should (equal (plist-get tool :result) result))))))
 
 (provide 'ogent-ui-toolcalls-tests)
 ;;; ogent-ui-toolcalls-tests.el ends here

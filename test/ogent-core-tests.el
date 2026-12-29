@@ -607,6 +607,24 @@
         (funcall callback nil '(:done t))
         (should (equal displayed "Complete response"))))))
 
+(ert-deftest ogent-ask-callback-ignores-reasoning-and-drops-aborts ()
+  "Display only the finished answer."
+  (let* ((ogent-ask--streaming-response "")
+         (ogent-ask--is-streaming t)
+         (displayed nil)
+         (ogent-ask-display-function (lambda (text) (push text displayed)))
+         (callback (ogent-ask--make-callback))
+         (info '(:status "HTTP/2 200")))
+    (funcall callback "one " info)
+    (funcall callback '(reasoning . "more thought") info)
+    (funcall callback "two" info)
+    (funcall callback t info)
+    (should (equal displayed '("one two")))
+    (funcall callback "partial" info)
+    (funcall callback 'abort info)
+    (should (equal displayed '("one two")))
+    (should (equal ogent-ask--streaming-response ""))))
+
 (ert-deftest ogent-ask-callback-handles-error ()
   "ogent-ask callback should handle error gracefully."
   (setq ogent-ask--streaming-response "partial")

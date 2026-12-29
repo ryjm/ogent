@@ -127,13 +127,14 @@ timeout or an error response."
 				      :stream nil
 				      :callback
 				      (lambda (response info)
-					(setq done t)
-					(if (stringp response)
-					    (setq result response)
-					  (setq failure
-						(or (plist-get info :error)
-						    (plist-get info :status)
-						    "no response"))))))
+					(unless (ogent-gptel-intermediate-response-p response)
+					  (setq done t)
+					  (if (stringp response)
+					      (setq result response)
+					    (setq failure
+						  (or (plist-get info :error)
+						      (plist-get info :status)
+						      "no response")))))))
     (let ((deadline (+ (float-time) ob-ogent-timeout)))
       (while (and (not done) (< (float-time) deadline))
         (accept-process-output nil 0.1)))
