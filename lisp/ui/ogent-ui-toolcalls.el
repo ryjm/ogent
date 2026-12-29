@@ -227,6 +227,16 @@ With RESULTS, consume result deliveries independently of pending tools."
                (get-text-property 0 'ogent-replay-safe result))
     (ogent-ui--note-tool-effect state name (ogent-ui--tool-ledger-effects name))))
 
+(defun ogent-ui--deliver-tool-result (callback name result)
+  "Deliver RESULT for NAME once and warn if CALLBACK fails."
+  (condition-case err
+      (funcall callback result)
+    (error
+     (display-warning 'ogent
+                      (format "Tool %s result callback failed: %s"
+                              name (error-message-string err))
+                      :error))))
+
 (defun ogent-ui--complete-pending-tools (pending &optional state info)
   "Execute new PENDING tools using request STATE and provider INFO.
 Only the original continuation may advance gptel for a given call."
@@ -243,9 +253,9 @@ Only the original continuation may advance gptel for a given call."
                          (unless finished
                            (setq finished t)
                            (when (or (not active) (funcall active))
-                             (ogent-ui--note-tool-result
-                              state (ogent-ui--tool-entry-name call) result)
-                             (funcall callback result))))))
+                             (let ((name (ogent-ui--tool-entry-name call)))
+                               (ogent-ui--note-tool-result state name result)
+                               (ogent-ui--deliver-tool-result callback name result)))))))
         (unless (functionp callback) (error "Missing gptel tool result callback"))
         (condition-case err
             (let ((values (mapcar
@@ -356,7 +366,8 @@ Uses the :async-function and :async-callback-style from the tool spec."
       ;; its own ledger events.
       (let ((result (ogent-ui--execute-tool tool-name tool-args)))
         (ogent-ui--streaming-drawer-append drawer result)
-        (ogent-ui--streaming-drawer-finalize drawer 'success)
+        (ogent-ui--streaming-drawer-finalize
+         drawer (if (eq (ogent-ui--tool-result-status result) 'error) 'error 'success))
         (ogent-ui--streaming-drawer-cleanup drawer)))
     drawer))
 
@@ -577,7 +588,15 @@ buffers keep the normal drawer header visible."
 (defun ogent-ui--tool-result-status (result)
   "Return `error' when RESULT is a tool error or denial string, else `done'."
   (if (and (stringp result)
-           (string-match-p "\\`Tool error:\\|\\`Unknown tool:\\|\\`Tool unavailable:\\|\\`Tool execution denied\\|\\[.*error\\|denied\\]" result))
+           (or (string-match-p
+                (rx bol "Exit code:" (* blank) (opt (any "+-")) (* "0")
+                    (in "1-9") (* digit) (* (any " \t\n\r")) eos)
+                result)
+               (string-match-p
+                (rx (or (seq bos (or "Tool error:" "Unknown tool:" "Tool unavailable:"
+                                     "Tool execution denied"))
+                        (seq "[" (* nonl) "error") "denied]"))
+                result)))
       'error 'done))
 
 (defun ogent-ui--insert-tool-drawer (name args result &optional status)
@@ -1179,7 +1198,8 @@ Return a marker that stays at the block as text around it changes."
     (when diff-info
       (let ((buffer (plist-get diff-info :buffer))
             (marker (plist-get diff-info :marker)))
-        (when (and (buffer-live-p buffer) marker)
+        (when (and (buffer-live-p buffer) (markerp marker)
+                   (eq (marker-buffer marker) buffer))
           (with-current-buffer buffer
             (org-with-wide-buffer
              (goto-char marker)
@@ -1224,11 +1244,15 @@ Return a marker that stays at the block as text around it changes."
 
 (defun ogent-ui--apply-diff (diff-id diff-info)
   "Execute DIFF-INFO for DIFF-ID and return non-nil only on success."
-  (let* ((result
-          (condition-case err
-              (ogent-ui--execute-reviewed-edit diff-info)
-            (error (concat "Tool error: " (error-message-string err)))))
-         (status (if (eq (ogent-ui--tool-result-status result) 'error) 'error 'applied))
+  (ogent-ui--record-diff-result
+   diff-id diff-info
+   (condition-case err
+       (ogent-ui--execute-reviewed-edit diff-info)
+     (error (concat "Tool error: " (error-message-string err))))))
+
+(defun ogent-ui--record-diff-result (diff-id diff-info result)
+  "Record RESULT for DIFF-ID in DIFF-INFO and its review block."
+  (let* ((status (if (eq (ogent-ui--tool-result-status result) 'error) 'error 'applied))
          (line (car (split-string (format "%s" result) "\n")))
          (summary (truncate-string-to-width
                    (string-remove-prefix "Tool error: " line) 60 nil nil "...")))
@@ -1237,7 +1261,8 @@ Return a marker that stays at the block as text around it changes."
     (plist-put diff-info :reason (and (eq status 'error) summary))
     (puthash diff-id diff-info ogent-ui--pending-diffs)
     (ogent-ui--update-diff-status diff-id status)
-    (message "%s: %s" (if (eq status 'applied) "Applied" "Edit failed") summary)
+    (message "%s: %s: %s" (plist-get diff-info :file-path)
+             (if (eq status 'applied) "Applied" "Edit failed") summary)
     (eq status 'applied)))
 
 (defun ogent-diff-accept ()
@@ -1360,24 +1385,65 @@ Leave the source text untouched until the reviewed tool runs on acceptance."
              ogent-ui--pending-diffs)
     (nreverse diffs)))
 
+(defun ogent-ui--preflight-diff (id info targets)
+  "Check the reviewed proposal INFO for ID and reserve its path in TARGETS."
+  (let* ((path (plist-get info :file-path))
+         (name (plist-get info :tool-name))
+         (spec (and (ogent-ui--is-edit-tool-p name) (ogent-tool-spec-get name)))
+         (args (plist-get info :tool-args))
+         (state (plist-get info :file-state)))
+    (unless (and (equal id (plist-get info :id)) spec
+                 (functionp (plist-get spec :function))
+                 (stringp path) (file-name-absolute-p path)
+                 (equal path (car (ogent-tool-contract-values spec args))))
+      (user-error "Invalid edit proposal"))
+    (when (equal name "edit-file")
+      (ogent-tools--edit-validate (plist-get args :old_string)
+                                  (plist-get args :new_string)
+                                  (plist-get args :replace_all)))
+    (unless state (user-error "Missing file snapshot"))
+    (ogent-tools-check-file-state path state)
+    (let ((target (file-truename path)))
+      (when (gethash target targets)
+        (user-error "Multiple proposals for the same file"))
+      (puthash target t targets))))
+
 (defun ogent-accept-all-diffs ()
-  "Accept pending diffs whose review blocks remain in the current buffer."
+  "Preflight all live review blocks in this buffer before applying any diff."
   (interactive)
-  (let ((count 0) (failed 0))
-    (maphash (lambda (diff-id info)
-               (when-let* ((marker (plist-get info :marker))
-                           ((memq (plist-get info :status) '(pending error)))
-                           ((eq (plist-get info :buffer) (current-buffer)))
-                           ((markerp marker))
-                           ((eq (marker-buffer marker) (current-buffer)))
-                           ((<= (point-min) marker))
-                           ((< marker (point-max)))
-                           ((equal (get-text-property marker 'ogent-diff-id) diff-id)))
-                 (if (ogent-ui--apply-diff diff-id info)
-                     (cl-incf count)
-                   (cl-incf failed))))
-             ogent-ui--pending-diffs)
-    (message "Applied %d diff(s), %d failed" count failed)))
+  (let ((targets (make-hash-table :test 'equal))
+        batch failures outcomes)
+    (maphash
+     (lambda (id info)
+       (when (and (memq (plist-get info :status) '(pending error))
+                  (eq (plist-get info :buffer) (current-buffer)))
+         (let ((marker (plist-get info :marker)))
+           (cond
+            ((not (and (markerp marker) (eq (marker-buffer marker) (current-buffer))))
+             (push (cons id info) batch)
+             (push (cons id "Missing review marker") failures))
+            ;; Deleted blocks and blocks outside the restriction are out of scope.
+            ((and (<= (point-min) marker) (< marker (point-max))
+                  (equal (get-text-property marker 'ogent-diff-id) id))
+             (push (cons id info) batch)
+             (condition-case err
+                 (ogent-ui--preflight-diff id info targets)
+               (error (push (cons id (error-message-string err)) failures))))))))
+     ogent-ui--pending-diffs)
+    (pcase-dolist (`(,id . ,info) (nreverse batch))
+      (let ((reason (cdr (assoc id failures))))
+        (cond
+         (reason (ogent-ui--record-diff-result id info (concat "Tool error: " reason)))
+         ((null failures) (ogent-ui--apply-diff id info)))
+        (push (format "%s: %s" (plist-get info :file-path)
+                      (cond (reason reason)
+                            (failures "skipped")
+                            ((eq (plist-get info :status) 'applied) "applied")
+                            (t (plist-get info :reason))))
+              outcomes)))
+    (message "%s" (if outcomes (string-join (nreverse outcomes) "
+")
+                    "No pending diffs"))))
 
 (defun ogent-reject-all-diffs ()
   "Reject all pending diffs in the current buffer."

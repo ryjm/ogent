@@ -747,12 +747,16 @@ Keep letters and digits of every script, as handles may contain them."
                 "[^[:alnum:]]+" "-" lower)))
     (string-trim slug "-" "-")))
 
+(defun ogent-context--explicit-handles (element)
+  "Return normalized identifiers for ELEMENT in completion preference order."
+  (cl-loop for property in '(:OGENT_HANDLE :OGENT_ID :CUSTOM_ID :ID)
+           for id = (org-string-nw-p (org-element-property property element))
+           when id collect (downcase id)))
+
 (defun ogent-context--element-handle (element buffer)
-  "Return the handle that names headline ELEMENT of BUFFER.
-Prefer its OGENT_ID, then its ID, over the slug of its title."
+  "Return the preferred explicit handle or title slug of ELEMENT in BUFFER."
   (with-current-buffer buffer
-    (or (org-string-nw-p (org-element-property :OGENT_ID element))
-        (org-string-nw-p (org-element-property :ID element))
+    (or (car (ogent-context--explicit-handles element))
         (ogent-context--slug (or (org-element-property :raw-value element) "")))))
 
 (defun ogent-context--node-from-element (element buffer)
@@ -800,9 +804,13 @@ Prefer its OGENT_ID, then its ID, over the slug of its title."
                            (not (string-match-p
                                  (rx (any alnum "._%+-"))
                                  (buffer-substring-no-properties (1- start) start)))))
-              (push handle handles))))))
+              ;; Preserve case in the actual question sent to the task resolver.
+              (push (if (string-prefix-p "codemap-task:" handle t)
+                        (concat "codemap-task:" (substring handle (length "codemap-task:")))
+                      (downcase handle))
+                    handles))))))
     (cl-remove-duplicates (nreverse handles)
-                          :test #'string= :from-end t)))
+                          :test #'string-equal-ignore-case :from-end t)))
 
 (defun ogent-context--buffers-to-search ()
   "Return the buffers consulted for handle resolution."
@@ -821,7 +829,7 @@ Prefer its OGENT_ID, then its ID, over the slug of its title."
 
 (defun ogent-context--handle-index (buffer)
   "Return a hash table of the headings in BUFFER by handle.
-Keys are title slugs, and downcased OGENT_ID and ID properties after a
+Keys are title slugs, and downcased explicit identifiers after a
 \"#\", which no slug contains.  Values are the positions of the first
 heading with that key.  Changes to the text of BUFFER invalidate it."
   (with-current-buffer buffer
@@ -833,12 +841,8 @@ heading with that key.  Changes to the text of BUFFER invalidate it."
              (lambda (headline)
                (let ((slug (ogent-context--slug
                             (or (org-element-property :raw-value headline) "")))
-                     (ids (delq nil
-                                (list (org-element-property :OGENT_ID headline)
-                                      (org-element-property :ID headline)))))
-                 (dolist (key (cons slug (mapcar (lambda (id)
-                                                   (concat "#" (downcase id)))
-                                                 ids)))
+                     (ids (ogent-context--explicit-handles headline)))
+                 (dolist (key (cons slug (mapcar (lambda (id) (concat "#" id)) ids)))
                    (unless (gethash key index)
                      (puthash key (org-element-property :begin headline)
                               index)))))))
@@ -847,17 +851,18 @@ heading with that key.  Changes to the text of BUFFER invalidate it."
           (setq-local ogent-context--handle-index-cache (cons tick index))))
       (cdr ogent-context--handle-index-cache))))
 
-(defun ogent-context--find-in-buffer (handle buffer)
-  "Return the first headline element in BUFFER that HANDLE names, or nil.
-A handle names a heading by OGENT_ID, by ID or by the slug of its title."
+(defun ogent-context--find-in-buffer (handle buffer &optional kind)
+  "Find HANDLE in BUFFER by KIND, either `explicit' or `title'.
+Prefer explicit identifiers when KIND is omitted."
   (let* ((index (ogent-context--handle-index buffer))
-         (positions (delq nil
-                          (list (gethash (concat "#" (downcase handle)) index)
-                                (gethash (ogent-context--slug handle) index)))))
-    (when positions
+         (position (or (unless (eq kind 'title)
+                         (gethash (concat "#" (downcase handle)) index))
+                       (unless (eq kind 'explicit)
+                         (gethash (ogent-context--slug handle) index)))))
+    (when position
       (with-current-buffer buffer
         (org-with-wide-buffer
-         (goto-char (apply #'min positions))
+         (goto-char position)
          (org-element-at-point))))))
 
 ;;;###autoload
@@ -870,10 +875,12 @@ Returns nil when the handle cannot be located."
   (let ((search-buffers (or buffers (ogent-context--buffers-to-search))))
     (or
      ;; Try open buffers first
-     (cl-loop for buffer in search-buffers
-              for element = (ogent-context--find-in-buffer handle buffer)
-              when element
-              return (ogent-context--node-from-element element buffer))
+     (cl-loop for kind in '(explicit title)
+              thereis (cl-loop for buffer in search-buffers
+                               for element = (ogent-context--find-in-buffer
+                                              handle buffer kind)
+                               when element
+                               return (ogent-context--node-from-element element buffer)))
      ;; Fall back to org-roam if available
      (when (fboundp 'ogent-context--resolve-via-roam)
        (ogent-context--resolve-via-roam handle)))))
@@ -918,7 +925,8 @@ Handles special cases like @codemap and @codemap-task: handles."
   "Add HANDLE to the exclusion list.
 Excluded handles will be filtered from context dependencies."
   (cl-check-type handle string)
-  (cl-pushnew handle ogent-context-excluded-handles :test #'string=))
+  (cl-pushnew (downcase handle) ogent-context-excluded-handles
+              :test #'string-equal-ignore-case))
 
 ;;;###autoload
 (defun ogent-context-include-handle (handle)
@@ -926,14 +934,15 @@ Excluded handles will be filtered from context dependencies."
 The handle will be included in future context builds."
   (cl-check-type handle string)
   (setq ogent-context-excluded-handles
-        (cl-remove handle ogent-context-excluded-handles :test #'string=)))
+        (cl-remove handle ogent-context-excluded-handles
+                   :test #'string-equal-ignore-case)))
 
 ;;;###autoload
 (defun ogent-context-toggle-exclusion (handle)
   "Toggle exclusion status of HANDLE.
 If HANDLE is excluded, include it; if included, exclude it."
   (cl-check-type handle string)
-  (if (member handle ogent-context-excluded-handles)
+  (if (cl-member handle ogent-context-excluded-handles :test #'string-equal-ignore-case)
       (ogent-context-include-handle handle)
     (ogent-context-exclude-handle handle)))
 
@@ -952,9 +961,9 @@ All handles will be included in future context builds."
   "Function to filter root text before collecting and resolving handles.")
 
 ;;;###autoload
-(defun ogent-context-build (&optional point)
+(defun ogent-context-build (&optional point excluded)
   "Build a structured context payload for the subtree at POINT.
-Returns a plist containing :root, :ancestors, :handles, and :dependencies.
+Skip resolution of EXCLUDED handles while retaining them in :handles.
 Ancestors are included even when the buffer is narrowed to the subtree."
   (ogent-context--ensure-org)
   (let* ((origin (or point (point)))
@@ -971,7 +980,10 @@ Ancestors are included even when the buffer is narrowed to the subtree."
                        (funcall ogent-context--root-content-filter content)
                      content))
          (handles (ogent-context--collect-handles filtered))
-         (dependencies (mapcar #'ogent-context--dependency handles)))
+         (dependencies
+          (cl-loop for handle in handles
+                   unless (cl-member handle excluded :test #'string-equal-ignore-case)
+                   collect (ogent-context--dependency handle))))
     (setf (ogent-context-node-content node) filtered)
     (list :root node
           :ancestors ancestors
@@ -981,25 +993,12 @@ Ancestors are included even when the buffer is narrowed to the subtree."
 ;;;###autoload
 (defun ogent-context-build-filtered (&optional point)
   "Build context payload with excluded handles filtered out from POINT.
-Like `ogent-context-build', but filters dependencies where :handle
-is in `ogent-context-excluded-handles'.
+Skip handles in `ogent-context-excluded-handles' before resolution.
 Return a plist with :root, :ancestors, :handles, :dependencies,
 :excluded-handles, and :pinned keys."
-  (let* ((ctx (ogent-context-build point))
-         (all-dependencies (plist-get ctx :dependencies))
-         (filtered-dependencies
-          (cl-remove-if (lambda (dep)
-                          (member (plist-get dep :handle)
-                                  ogent-context-excluded-handles))
-                        all-dependencies))
-         (excluded-handles (copy-sequence ogent-context-excluded-handles))
-         (pinned-items (ogent-pinned-items-valid)))
-    (list :root (plist-get ctx :root)
-          :ancestors (plist-get ctx :ancestors)
-          :handles (plist-get ctx :handles)
-          :dependencies filtered-dependencies
-          :excluded-handles excluded-handles
-          :pinned pinned-items)))
+  (let ((excluded (ogent-context-get-exclusions)))
+    (append (ogent-context-build point excluded)
+            (list :excluded-handles excluded :pinned (ogent-pinned-items-valid)))))
 
 ;;;###autoload
 (defun ogent-context-build-for-buffer (&optional buffer region-start region-end)
@@ -1187,6 +1186,7 @@ Returns a list of plists with :handle, :node, and :annotation keys."
                     ;; A title of punctuation alone has no handle.
                     (unless (string-empty-p id)
                       (push (list :handle id
+                                  :explicit (ogent-context--explicit-handles el)
                                   :node node
                                   :annotation annotation)
                             handles)))))
@@ -1203,14 +1203,19 @@ Returns a list of plists with :handle, :node, and :annotation keys.
 Uses caching to avoid re-parsing unchanged buffers."
   (let ((handles nil)
         (seen (make-hash-table :test 'equal)))
-    ;; Collect from current buffer and extra buffers
-    (dolist (buf (ogent-context--buffers-to-search))
-      (when (buffer-live-p buf)
-        (dolist (entry (ogent-context--collect-handles-from-buffer buf))
-          (let ((handle (plist-get entry :handle)))
-            (unless (gethash handle seen)
-              (puthash handle t seen)
-              (push entry handles))))))
+    ;; Keep heading order, but reserve every explicit alias before offering slugs.
+    (let ((entries (cl-loop for buf in (ogent-context--buffers-to-search)
+                            when (buffer-live-p buf)
+                            append (ogent-context--collect-handles-from-buffer buf))))
+      (dolist (entry entries)
+        (dolist (id (plist-get entry :explicit))
+          (unless (gethash id seen) (puthash id entry seen))))
+      (dolist (entry entries)
+        (let* ((handle (plist-get entry :handle))
+               (owner (gethash handle seen)))
+          (when (or (not owner) (eq owner entry))
+            (puthash handle t seen)
+            (push entry handles)))))
     ;; Collect from org-roam if available (with limit for performance)
     (when (fboundp 'org-roam-node-list)
       (let ((count 0)
@@ -1232,15 +1237,11 @@ Uses caching to avoid re-parsing unchanged buffers."
 
 (defun ogent-context--completion-annotation (handle)
   "Return cached annotation string for HANDLE."
-  ;; Look up in the cached handles - this is O(n) but handles list is small
-  ;; and we avoid re-parsing buffers
-  (catch 'found
-    (dolist (buf (ogent-context--buffers-to-search))
-      (when (buffer-live-p buf)
-        (dolist (entry (ogent-context--collect-handles-from-buffer buf))
-          (when (string= (plist-get entry :handle) handle)
-            (throw 'found (or (plist-get entry :annotation) ""))))))
-    ""))
+  (or (plist-get (cl-find (downcase handle) (ogent-context--collect-all-handles)
+                          :key (lambda (entry) (plist-get entry :handle))
+                          :test #'equal)
+                 :annotation)
+      ""))
 
 (defun ogent-context-completion-at-point ()
   "Provide completion for @handle references.
@@ -1270,10 +1271,10 @@ nil otherwise.  Collection includes handles from current buffer,
               (list start end handles
                     :annotation-function
                     (lambda (handle)
-                      (gethash handle annotation-table ""))
+                      (gethash (downcase handle) annotation-table ""))
                     :company-docsig
                     (lambda (handle)
-                      (gethash handle annotation-table ""))))))))))
+                      (gethash (downcase handle) annotation-table ""))))))))))
 
 (provide 'ogent-context)
 

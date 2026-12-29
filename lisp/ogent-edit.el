@@ -692,7 +692,8 @@ when response arrives."
          (model (ogent-edit--request-model)))
     (ogent-edit--send-request
      (list :source-buffer source-buffer
-           :region-start region-start :region-end region-end
+           :region-start (and region-start (copy-marker region-start t))
+           :region-end (and region-end (copy-marker region-end))
            :prompt (copy-sequence user-prompt) :full-prompt full-prompt)
      model)))
 
@@ -934,7 +935,8 @@ Otherwise, edits are displayed for user review."
         (setf (ogent-edit-completion-id edit) completion-id)))
     (message "Edit: parsed %d edit blocks from response" (length edits))
     ;; Validate all edits
-    (setq edits (ogent-edit-validate-all edits))
+    (setq edits (ogent-edit-validate-all edits (plist-get request :region-start)
+                                         (plist-get request :region-end)))
     ;; Log proposals to companion
     (when ogent-edit-log-to-companion
       (ogent-edit-log-all-proposals edits)
@@ -950,7 +952,7 @@ Otherwise, edits are displayed for user review."
     (let ((valid (ogent-edit-filter-valid edits)))
       (cond
        ;; Auto-apply mode: directly apply without confirmation
-       ((and ogent-edit-auto-apply valid)
+       ((and ogent-edit-auto-apply valid (not (ogent-edit-filter-errors edits)))
         (let ((count (ogent-edit-auto-apply-all valid)))
           (message "Edit: auto-applied %d edit(s). Use C-/ to undo." count)
           (pop-to-buffer source-buffer)))
