@@ -154,7 +154,7 @@ refreshes them as needed, so there is no API key to manage.
 ** Vanilla Emacs (API Key)
 #+begin_src emacs-lisp
 (add-hook 'org-mode-hook #'ogent-mode)
-(setq ogent-default-model "gpt-6.1-sol")
+(setq ogent-default-model "gpt-6.2-sol")
 #+end_src
 
 ** Doom Emacs

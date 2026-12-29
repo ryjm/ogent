@@ -11,8 +11,8 @@
 ;; Settings cascade: global defaults -> .dir-locals.el -> .ogent.el
 ;;
 ;; Example .ogent.el file:
-;;   ((ogent-project-model . "claude-sonnet-4-6")
-;;    (ogent-project-model-roles . ((edit . "gpt-5.6-terra") (deep . "claude-fable-5")))
+;;   ((ogent-project-model . "claude-sonnet-5-6")
+;;    (ogent-project-model-roles . ((edit . "gpt-6.1-terra") (deep . "claude-fable-5-2")))
 ;;    (ogent-project-preset . ogent-code-review)
 ;;    (ogent-project-context-files . ("README.md" "ARCHITECTURE.md"))
 ;;    (ogent-project-codemap-roots . ("src" "lib"))

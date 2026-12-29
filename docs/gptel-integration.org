@@ -69,23 +69,13 @@ gptel supports many backends. See [[https://github.com/karthink/gptel#backends][
 
 * Model Registry
 
-ogent maintains a registry of available models in =ogent-model-registry=. Each entry is a plist:
+Inspect the shipped model plists instead of replacing =ogent-model-registry=.
+The entries include endpoint restrictions and capabilities that gptel may
+not yet know about.
 
 #+begin_src emacs-lisp
-(setq ogent-model-registry
-      '((:id "gpt-5.4-mini"
-         :backend gptel-openai
-         :stream? t
-         :description "OpenAI GPT-5.4 mini - fast, cost-aware coding")
-        (:id "gpt-5.5"
-         :backend gptel-openai
-         :stream? t
-         :description "OpenAI GPT-5.5 - flagship reasoning and coding")
-        (:id "claude-sonnet-4-6"
-         :backend gptel-anthropic
-         :stream? t
-         :preset ogent-code-review
-         :description "Anthropic Claude Sonnet 4.6")))
+(ogent-models-ensure "gpt-6.2-sol")
+(ogent-models-ensure "claude-sonnet-5-6")
 #+end_src
 
 ** Required Fields
@@ -96,6 +86,9 @@ ogent maintains a registry of available models in =ogent-model-registry=. Each e
 
 ** Optional Fields
 
+- =:endpoints= - Supported API families
+- =:tools-endpoints= - API families that support function tools for this model
+- =:capabilities= and =:mime-types= - Capabilities and fallback media types for gptel
 - =:preset= - Default preset to apply for this model
 - =:description= - Human-readable description shown in UI
 

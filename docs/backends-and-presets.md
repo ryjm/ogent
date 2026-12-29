@@ -42,7 +42,7 @@ registry:
 - **Function**: the function is called and must return a backend object.
 
 Example registry entry. The shipped registry already includes the current
-frontier models (`gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5-1`, ...), so
+frontier models (`gpt-6.3-astra`, `gpt-6.2-sol`, `claude-fable-5-2`, ...), so
 add your own entries with `add-to-list` instead of replacing it wholesale:
 
 ```elisp
@@ -59,7 +59,7 @@ Backends are created with gptel (or via `ogent-onboard`):
 ;; Example: OpenAI backend
 (setq gptel-backend
       (gptel-make-openai "OpenAI" :key "sk-..." :stream t))
-(setq gptel-model "gpt-6.1-sol")
+(ogent-model-switch "gpt-6.2-sol")
 ```
 
 `M-x ogent-onboard` is the recommended path. It will create backends and
@@ -69,27 +69,38 @@ update the model registry for you.
 
 Verified against the [OpenAI catalog](https://developers.openai.com/api/docs/models)
 and [Claude catalog](https://platform.claude.com/docs/en/models/overview) on
-2026-10-08. The picker and registry browser work offline; listing models does
+2026-12-24. The picker and registry browser work offline; listing models does
 not require provider login or an API key.
 
 | Provider | Model ID | Use | Context tokens |
 | --- | --- | --- | --- |
-| OpenAI | `gpt-6-astra` | Strongest reasoning and coding | 1,050,000 |
-| OpenAI | `gpt-6.1-sol` | Default; intelligence and cost | 1,050,000 |
+| OpenAI | `gpt-6.3-astra` | Flagship reasoning and coding | 1,050,000 |
+| OpenAI | `gpt-6.2-sol` | Default; everyday coding and agents | 1,050,000 |
+| OpenAI | `gpt-6.1-terra` | Fast visual reasoning and writing | 1,050,000 |
 | OpenAI | `gpt-6-luna` | Fast, high-volume work | 1,050,000 |
-| Anthropic | `claude-fable-5-1` | Deep reasoning and long-horizon agents | 1,000,000 |
-| Anthropic | `claude-opus-5-5` | Agentic coding and knowledge work | 1,000,000 |
-| Anthropic | `claude-sonnet-5-5` | Speed and intelligence | 1,000,000 |
+| Anthropic | `claude-fable-5-2` | Deep reasoning and long-horizon agents | 1,000,000 |
+| Anthropic | `claude-opus-5-6` | Long-running agentic coding and knowledge work | 1,000,000 |
+| Anthropic | `claude-sonnet-5-6` | Speed and intelligence | 1,000,000 |
 | Anthropic | `claude-haiku-5-5` | Classification, extraction, routing | 1,000,000 |
 
-Older registry entries and aliases retain their original meaning for saved
-Org pins, sessions, and project configurations. Onboarding offers the current
-lineup as the preferred choices. Explicit user defaults and role assignments remain in effect.
+Replace saved Claude Opus 5.5 pins with `claude-opus-5-6`. An unregistered
+`OGENT_MODEL` falls through to the next layer, which can select a different
+provider. Check the effective model before sending. An explicit unknown
+Babel `:model` raises an error instead. Other retained IDs and aliases
+still resolve as before.
 
-For actual requests, GPT-6.1 Sol function tools require a gptel **Responses API**
-backend; Chat Completions supports it without tools. GPT-6 Luna supports
-Chat Completions tools with `reasoning_effort: "none"`, which ogent applies only
-when tools are enabled on Chat Completions. Validation runs after presets.
+OpenAI has [announced shutdown dates](https://developers.openai.com/api/docs/deprecations)
+for four older entries: `gpt-4.1` and `gpt-4o-mini` on 2027-01-14, and
+`gpt-5.4-nano` and `gpt-5.3-codex` on 2027-04-01. Move saved pins before then.
+
+For actual requests, GPT-6.3 Astra, GPT-6.2 Sol, and GPT-6.1 Terra function
+tools require a gptel **Responses API** backend, as do the previous GPT-6 Astra
+and GPT-6.1 Sol; Chat Completions supports these models without tools. GPT-6
+Luna supports Chat Completions tools with `reasoning_effort: "none"`, which
+ogent applies only when tools are enabled on Chat Completions. Validation runs
+after presets. For GPT-6 reasoning requests, leave `gptel-temperature` nil.
+If your gptel defaults to 1.0, set it to nil to omit the parameter.
+
 Current and minimum supported gptel create a Responses backend for
 `api.openai.com`; custom compatible hosts may use Chat Completions.
 Responses-only models (`gpt-5.5-pro`, `gpt-5.3-codex`) receive an actionable
@@ -99,7 +110,7 @@ model; choose that model explicitly. None of these catalog checks logs in.
 Prices use uncached Standard text rates. Documented prompt-length tiers,
 including Haiku 5.5 above 100K input tokens, apply to the whole request.
 Caching, service tiers, residency and session-wide billing adjustments remain
-outside the estimate. The per-row official-source fixture is dated 2026-10-08.
+outside the estimate. The per-row official-source fixture is dated 2026-12-24.
 
 ### Task roles
 
@@ -109,8 +120,8 @@ Different tasks can run on different models, oh-my-pi style.
 ```elisp
 (setq ogent-model-roles
       '((fast . "gpt-6-luna")        ; high-volume background work
-        (deep . "claude-fable-5-1") ; hardest reasoning
-        (edit . "gpt-6.1-sol")       ; inline edit requests
+        (deep . "claude-fable-5-2") ; hardest reasoning
+        (edit . "gpt-6.2-sol")       ; inline edit requests
         (codemap . fast)))             ; alias: codemap follows fast
 ```
 
@@ -129,7 +140,7 @@ accept role designators too: `#+begin_src ogent :model @deep`.
 You can also call `ogent-request` with a list of model IDs:
 
 ```elisp
-(ogent-request "Compare answers" '("gpt-6.1-sol" "claude-fable-5-1"))
+(ogent-request "Compare answers" '("gpt-6.2-sol" "claude-fable-5-2"))
 ```
 
 ## Preset configuration
@@ -160,15 +171,11 @@ Presets can be applied in three ways:
 3. **Model registry**: set `:preset` on a model entry to apply a default
    preset whenever that model is used.
 
-Example model entry with preset:
-
-```elisp
-(:id "gpt-5.5" :backend gptel-openai :stream? t :preset ogent-explain)
-```
+For example, add `:preset ogent-explain` to a model's existing entry.
 
 ## Per-model request params & caching
 
-Two optional registry keys surface gptel's per-model machinery:
+The registry supports these per-model settings:
 
 - `:request-params`: a plist of extra parameters merged into the HTTP
   request body whenever that model is used. gptel reads it from the
@@ -176,10 +183,10 @@ Two optional registry keys surface gptel's per-model machinery:
   `ogent-models-apply-gptel-props`.
 - `:capabilities`: gptel capability symbols added (unioned, never
   replaced) to the model symbol. The shipped Anthropic entries declare
-  `(media tool-use cache)` so tool calling, image input, and prompt
-  caching keep working for model IDs newer than gptel's bundled tables
-  (an older gptel that predates a model would otherwise silently drop
-  tools from the request).
+  `(media tool-use cache)` for image input, tools, and prompt caching.
+- `:mime-types`: file types for models missing from gptel's catalog.
+  The shipped image lists cover JPEG, PNG, GIF, and WebP. If gptel already
+  defines a list, ogent keeps it.
 - `:tools-request-params`: a plist merged **over** `:request-params`, but
   only for Chat Completions requests that actually carry function tools. The shipped
   `gpt-5.6` entries use it for `(:reasoning_effort "none")`, because
@@ -190,16 +197,12 @@ Two optional registry keys surface gptel's per-model machinery:
   gptel model symbol, so a plain `gptel-send` outside ogent keeps the
   model's normal reasoning effort.
 
-```elisp
-;; OpenAI: raise reasoning effort for one model
-(:id "gpt-5.5-pro" :backend gptel-openai :stream? nil
- :endpoints (responses) :request-params (:reasoning (:effort "high")))
+Example `:request-params` values for existing entries:
 
-;; Anthropic: enable extended thinking with a token budget
-(:id "claude-opus-4-8" :backend gptel-anthropic :stream? t
- :capabilities (media tool-use cache)
- :request-params (:thinking (:type "enabled" :budget_tokens 4096)))
-```
+| Model and endpoint | Value |
+| --- | --- |
+| `gpt-6.2-sol` on Responses | `(:reasoning (:effort "high"))` |
+| `claude-opus-5-6` on Messages | `(:thinking (:type "adaptive"))` |
 
 Prompt caching itself is controlled by `ogent-gptel-cache`, which ogent
 binds to `gptel-cache` on every request. The default `t` caches the full
@@ -210,15 +213,13 @@ control; other backends ignore the setting.
 
 ## Example .dir-locals.el
 
-Project-specific configuration is handy for keeping model/preset choices
-consistent across a repo:
+Set a project default without replacing `ogent-model-registry`. Replacing
+the registry with abbreviated entries removes endpoint checks, capabilities,
+and context windows.
 
 ```elisp
 ((org-mode .
-  ((ogent-default-model . "gpt-6.1-sol")
-   (ogent-model-registry .
-    ((:id "gpt-6.1-sol" :backend gptel-openai :stream? t :preset ogent-explain)
-     (:id "claude-fable-5-1" :backend gptel-anthropic :stream? t)))
+  ((ogent-default-model . "gpt-6.2-sol")
    (ogent-preset-registry .
     ((:name my-summary
       :spec (:description "Team summary"
@@ -246,7 +247,7 @@ consistent across a repo:
   - If you use `:preset` in the model registry, ensure the preset name is a
     symbol (e.g., `ogent-explain`), not a string.
 
-Prices are uncached Standard text estimates checked on 2026-10-08 against
+Prices are uncached Standard text estimates checked on 2026-12-24 against
 [official OpenAI model pages](https://developers.openai.com/api/docs/models)
 and [official Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 The dated per-row fixture is `test/data/model-pricing.json`. Documented prompt

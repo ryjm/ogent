@@ -663,7 +663,12 @@ warning and a nil return, never an error."
               :aliases ("codex" "codex-cli" "openai-codex" "codex_local")
               :default-executable "codex"
               :executable-symbol ogent-armory-codex-executable
-              :models ("gpt-5.5" "gpt-5.4" "gpt-5.3-codex")
+              ;; Codex CLI model ids from the official Codex models
+              ;; page (learn.chatgpt.com/docs/models, retrieved
+              ;; 2026-12-24).  gpt-6.1-terra needs Codex CLI 0.159.0+.
+              ;; Sol leads because the first id is the default offer.
+              :models ("gpt-6.2-sol" "gpt-6.3-astra" "gpt-6.1-terra"
+                       "gpt-6-luna")
               :effort-levels ("low" "medium" "high" "xhigh")
               :runtime-modes (native terminal)
               :supports-session-resume t
@@ -696,7 +701,11 @@ warning and a nil return, never an error."
               :aliases ("gemini" "gemini-cli" "google-gemini" "gemini_local")
               :default-executable "gemini"
               :executable-symbol ogent-armory-gemini-executable
-              :models ("auto" "gemini-3-pro" "gemini-2.5-pro")
+              ;; Model codes from ai.google.dev/gemini-api/docs/models
+              ;; (retrieved 2026-12-24).  "auto" is the documented
+              ;; --model default; no local gemini CLI confirms the rest.
+              :models ("auto" "gemini-4-carbon" "gemini-4-neon"
+                       "gemini-helium" "gemini-4-hydrogen")
               :effort-levels nil
               :runtime-modes (native terminal)
               ;; Resume flags not yet grounded against a real CLI
@@ -770,7 +779,13 @@ warning and a nil return, never an error."
               :aliases ("copilot" "github-copilot" "copilot-cli" "copilot_local")
               :default-executable "copilot"
               :executable-symbol ogent-armory-copilot-executable
-              :models ("gpt-5.2-codex" "gpt-5")
+              ;; --model values from the Copilot CLI command reference
+              ;; (docs.github.com/en/copilot/reference/
+              ;; copilot-cli-reference/cli-command-reference,
+              ;; retrieved 2026-12-24).
+              :models ("auto" "claude-sonnet-5.5" "gpt-6.3-astra"
+                       "gpt-6.2-sol" "gpt-6.1-terra" "gpt-6-luna"
+                       "claude-haiku-5.5")
               :effort-levels nil
               :runtime-modes (native terminal)
               :supports-session-resume nil

@@ -8,13 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Refresh the offline model picker and onboarding catalog to GPT-6 Astra,
-  GPT-6.1 Sol, GPT-6 Luna, and Claude Fable 5.1, Opus 5.5, Sonnet 5.5,
-  and Haiku 5.5 (provider documentation checked 2026-10-08). Update the
-  shipped default to GPT-6.1 Sol, task roles, context windows, base pricing,
-  and configuration examples. Preserve older IDs and aliases for saved pins.
-  Document Sol's Responses API requirement for function tools and Haiku's
-  long-context pricing tier. No provider login is needed to browse models.
+- Refresh the offline model picker and onboarding catalog to GPT-6.3 Astra,
+  GPT-6.2 Sol, GPT-6.1 Terra, GPT-6 Luna, and Claude Fable 5.2, Opus 5.6,
+  Sonnet 5.6, and Haiku 5.5 (provider documentation checked 2026-12-24).
+  Update the shipped default and `edit` role to GPT-6.2 Sol, the `deep` role
+  to Claude Fable 5.2, context windows, base pricing, and configuration
+  examples. Preserve older IDs and aliases for saved pins, except Claude
+  Opus 5.5: it is no longer shipped, so a saved pin on it falls through to
+  the next model layer. Use `claude-opus-5-6` instead. Document the
+  Responses API requirement for GPT-6 Astra, Sol, and Terra function tools
+  and Haiku's long-context pricing tier. No provider login is needed to
+  browse models.
 - One-key response rating (`C-c . *`, `ogent-analytics-rate-response`):
   rate the response at point 1-5 via `read-char-choice` (two keystrokes
   total).  The engine stamps each completion's analytics row id into the
@@ -92,8 +96,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bumped minimum transient to 0.13.5 and Org to 9.8.7.
 - Claude Opus 4.8 is described as the previous Opus generation, matching
   its move to Anthropic's legacy-models table.
+- Armory CLI adapters offer current model ids: GPT-6.2 Sol first for Codex,
+  the documented `--model` values for Copilot, and the Gemini 4 model codes
+  for Gemini. The Armory demo default model is `gpt-6.2-sol`.
 
 ### Fixed
+- A GPT-6 Astra request with tools on a Chat Completions backend now stops
+  before HTTP with the same actionable Responses API error as GPT-6.1 Sol,
+  instead of failing at the provider.
+- OpenAI pricing corrected against the published rates: GPT-5.6 Sol is
+  $5/$30 per MTok (was $4/$20), and GPT-5.5 pro requests above 272K input
+  tokens use the documented $60/$270 long-context rates.
 - `ogent-model-unpin` is scope-aware: it deletes a direct heading pin
   silently, asks before removing an inherited ancestor pin or the
   file-wide keyword at its source, and works under subtree narrowing.
