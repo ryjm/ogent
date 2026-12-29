@@ -36,15 +36,6 @@
 
 (declare-function ogent-issues-br-initialized-p "ogent-issues-br" (&optional directory))
 (declare-function ogent-armory-jobs--goto "ogent-ui-armory-jobs" (agent job-id))
-(declare-function magit-current-section "ext:magit-section")
-(declare-function magit-insert-heading "ext:magit-section")
-(declare-function magit-insert-section--create "ext:magit-section")
-(declare-function magit-insert-section--finish "ext:magit-section")
-(declare-function magit-section-backward-sibling "ext:magit-section")
-(declare-function magit-section-cycle-global "ext:magit-section")
-(declare-function magit-section-forward-sibling "ext:magit-section")
-(declare-function magit-section-toggle "ext:magit-section")
-(declare-function magit-section-up "ext:magit-section")
 (defvar magit-section-mode-map)
 (defvar magit-section-visibility-indicator)
 (defvar magit-section-visibility-indicators)
@@ -166,7 +157,7 @@
 
 ;;;###autoload
 (defun ogent-armory-status (&optional directory)
-  "Open a Armory status buffer for DIRECTORY.
+  "Open an Armory status buffer for DIRECTORY.
 When DIRECTORY is nil, use the nearest armory root or prompt for one."
   (interactive
    (list (or (ogent-armory-find-root)
@@ -198,7 +189,7 @@ graph even when the cached copy is still fresh."
   (let ((inhibit-read-only t))
     (ogent-section-preserve-point
         ((lambda ()
-           (when-let ((node (ogent-section-item-at-point 'ogent-armory-node)))
+           (when-let* ((node (ogent-section-item-at-point 'ogent-armory-node)))
              (plist-get node :id))))
       (erase-buffer)
       (setq ogent-armory-status--graph
@@ -362,7 +353,7 @@ graph even when the cached copy is still fresh."
 
 (defun ogent-armory-status--short-time (timestamp)
   "Return a compact display label for TIMESTAMP."
-  (when-let ((value (ogent-armory--blank-to-nil timestamp)))
+  (when-let* ((value (ogent-armory--blank-to-nil timestamp)))
     (or (ignore-errors
           (let* ((time (date-to-time value))
                  (time-year (format-time-string "%Y" time))
@@ -407,10 +398,6 @@ graph even when the cached copy is still fresh."
     count
     'ogent-armory-status-dimmed)
    'face 'ogent-armory-status-heading))
-
-(defun ogent-armory-status--insert-heading (icon ascii label &optional count)
-  "Insert a heading with ICON, ASCII fallback, LABEL, and optional COUNT."
-  (insert (ogent-armory-status--heading-text icon ascii label count) "\n"))
 
 (defun ogent-armory-status--insert-summary ()
   "Insert graph summary section."
@@ -578,7 +565,7 @@ graph even when the cached copy is still fresh."
                         'face 'ogent-armory-status-connected)
             (propertize kind 'face 'ogent-armory-status-dimmed)
             (propertize label 'face 'ogent-armory-status-label)
-            (if-let ((agent (plist-get data :agent)))
+            (if-let* ((agent (plist-get data :agent)))
                 (propertize (format "  %s" agent)
                             'face 'ogent-armory-status-dimmed)
               ""))))
@@ -619,9 +606,7 @@ graph even when the cached copy is still fresh."
                    'ogent-armory-status-connected
                  'ogent-armory-status-disconnected)))
     (insert "  ")
-    (insert (propertize (if active
-                            (ogent-ops-status-symbol 'closed)
-                          (ogent-ops-status-symbol 'waiting))
+    (insert (propertize (ogent-ops-status-symbol (if active 'closed 'waiting))
                         'face face))
     (insert " ")
     (insert (propertize name 'face 'ogent-armory-status-label))
@@ -648,7 +633,7 @@ graph even when the cached copy is still fresh."
       (get-text-property (line-beginning-position) 'ogent-armory-node)))
 
 (defun ogent-armory-status--require-node ()
-  "Return the graph node at point or signal a Armory status error."
+  "Return the graph node at point or signal an Armory status error."
   (or (ogent-armory-status--node-at-point)
       (user-error "No Armory record at point")))
 
@@ -706,7 +691,7 @@ graph even when the cached copy is still fresh."
         (plist-get data :agent)
         (plist-get data :id)))
       ('session
-       (if-let ((job-id (plist-get data :job-id)))
+       (if-let* ((job-id (plist-get data :job-id)))
            (ogent-armory-run-job
             ogent-armory-status--root
             (plist-get data :agent)
@@ -855,17 +840,16 @@ graph even when the cached copy is still fresh."
 (defun ogent-armory-status-next-item ()
   "Move point to the next Armory record line."
   (interactive)
-  (let ((next (ogent-section-visible-item-position 'ogent-armory-node 'next)))
-    (when next
-      (goto-char next))))
+  (when-let* ((pos (ogent-section-visible-item-position
+                    'ogent-armory-node 'next)))
+    (goto-char pos)))
 
 (defun ogent-armory-status-previous-item ()
   "Move point to the previous Armory record line."
   (interactive)
-  (let ((previous (ogent-section-visible-item-position 'ogent-armory-node
-                                                       'previous)))
-    (when previous
-      (goto-char previous))))
+  (when-let* ((pos (ogent-section-visible-item-position
+                    'ogent-armory-node 'previous)))
+    (goto-char pos)))
 
 (defun ogent-armory-status--transient-header ()
   "Return the header text for `ogent-armory-status-dispatch'."

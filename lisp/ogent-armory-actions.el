@@ -146,15 +146,13 @@
 
 (defun ogent-armory-actions--value (record &rest keys)
   "Return the first value found in RECORD for KEYS."
-  (catch 'value
-    (dolist (key keys)
-      (when (plist-member record key)
-        (throw 'value (plist-get record key))))
-    nil))
+  (cl-loop for key in keys
+           when (plist-member record key)
+           return (plist-get record key)))
 
 (defun ogent-armory-actions--string-value (record &rest keys)
   "Return a string value from RECORD for KEYS."
-  (when-let ((value (apply #'ogent-armory-actions--value record keys)))
+  (when-let* ((value (apply #'ogent-armory-actions--value record keys)))
     (format "%s" value)))
 
 (defun ogent-armory-actions--canonical (action)
@@ -292,25 +290,18 @@
       (while (re-search-forward
               "^\\(LAUNCH_TASK\\|SCHEDULE_JOB\\|SCHEDULE_TASK\\):[ \t]*\\(.+\\)$"
               nil t)
-        (when-let ((action (ogent-armory-actions--line-action
-                            (match-string 1)
-                            (match-string 2))))
+        (when-let* ((action (ogent-armory-actions--line-action
+                             (match-string 1)
+                             (match-string 2))))
           (push action actions))))
     (ogent-armory-actions-dedupe (nreverse actions))))
 
 (defun ogent-armory-actions--inherit-runtime (action source-agent)
   "Return ACTION with runtime fields inherited from SOURCE-AGENT."
   (let ((record (copy-sequence action)))
-    (dolist (pair '((:provider . :provider)
-                    (:adapter . :adapter)
-                    (:model . :model)
-                    (:effort . :effort)
-                    (:runtime-mode . :runtime-mode)))
-      (unless (ogent-armory--blank-to-nil (plist-get record (car pair)))
-        (setq record
-              (plist-put record
-                         (car pair)
-                         (plist-get source-agent (cdr pair))))))
+    (dolist (key '(:provider :adapter :model :effort :runtime-mode))
+      (unless (ogent-armory--blank-to-nil (plist-get record key))
+        (setq record (plist-put record key (plist-get source-agent key)))))
     record))
 
 (cl-defun ogent-armory-actions-validate
@@ -577,7 +568,7 @@ Return the existing list from TRANSFORM to skip writing."
 (defun ogent-armory-actions--schedule-job (root conversation-id action)
   "Create a job from ACTION under ROOT and CONVERSATION-ID."
   (let* ((agent (ogent-armory--slug (plist-get action :target-agent) "agent"))
-         (id (if-let ((claimed (plist-get action :dispatched-id)))
+         (id (if-let* ((claimed (plist-get action :dispatched-id)))
                  (ogent-armory--slug claimed "job")
                (ogent-armory-actions--job-id root action)))
          (file (ogent-armory-job-file root agent id)))
@@ -759,7 +750,7 @@ Use TRIGGERING-AGENT or the conversation agent as the source."
         (insert "#+title: " (or (plist-get action :title) "Proposal") "\n\n")
         (dolist (field '(:id :type :status :target-agent :cron :datetime
                              :provider :model :effort :runtime-mode))
-          (when-let ((value (plist-get action field)))
+          (when-let* ((value (plist-get action field)))
             (insert (format "%s: %s\n" (substring (symbol-name field) 1) value))))
         (insert "\n* Review\n"
                 (if (plist-get action :valid)

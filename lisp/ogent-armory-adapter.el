@@ -245,12 +245,11 @@ ogent-armory-native.el), so there is no external program to spawn."
   "Return process invocation for ADAPTER with CONTEXT."
   (let ((builder (plist-get adapter :build-invocation)))
     (unless builder
-      (let ((reason (plist-get adapter :unsupported-reason)))
-        (if reason
-            (user-error "Armory adapter %s cannot run: %s"
-                        (plist-get adapter :id) reason)
-          (user-error "Armory adapter has no runnable invocation: %s"
-                      (plist-get adapter :id)))))
+      (if-let* ((reason (plist-get adapter :unsupported-reason)))
+          (user-error "Armory adapter %s cannot run: %s"
+                      (plist-get adapter :id) reason)
+        (user-error "Armory adapter has no runnable invocation: %s"
+                    (plist-get adapter :id))))
     (append
      (list :adapter-id (plist-get adapter :id)
            :provider (plist-get adapter :provider-symbol)
@@ -259,26 +258,21 @@ ogent-armory-native.el), so there is no external program to spawn."
 
 (defun ogent-armory-adapter-skill-mounts (adapter skills)
   "Return adapter-native skill mounts for ADAPTER and SKILLS."
-  (when-let ((mount (plist-get adapter :skill-mount-function)))
+  (when-let* ((mount (plist-get adapter :skill-mount-function)))
     (funcall mount adapter skills)))
 
 (defun ogent-armory-adapter--normalize-models (models)
   "Return normalized model ids from MODELS."
-  (seq-filter
-   (lambda (model)
-     (not (string-blank-p model)))
+  (seq-remove
+   #'string-blank-p
    (delete-dups
     (mapcar
      (lambda (model)
        (string-trim
         (format "%s"
-                (cond
-                 ((stringp model) model)
-                 ((and (listp model) (plist-get model :id))
-                  (plist-get model :id))
-                 ((and (listp model) (alist-get 'id model))
-                  (alist-get 'id model))
-                 (t model)))))
+                (or (and (listp model)
+                         (or (plist-get model :id) (alist-get 'id model)))
+                    model))))
      models))))
 
 (defun ogent-armory-adapter-models (adapter)
@@ -303,12 +297,11 @@ metadata as the fallback completion list."
 
 (defun ogent-armory-adapter--call-lines (program args)
   "Return output lines from PROGRAM ARGS, or nil when unavailable."
-  (when-let ((path (and program (executable-find program))))
+  (when-let* ((path (and program (executable-find program))))
     (with-timeout (ogent-armory-adapter-model-list-timeout nil)
       (with-temp-buffer
-        (let ((status (apply #'call-process path nil t nil args)))
-          (when (zerop status)
-            (split-string (buffer-string) "\n" t "[[:space:]\r]+")))))))
+        (when (zerop (apply #'call-process path nil t nil args))
+          (split-string (buffer-string) "\n" t "[[:space:]\r]+"))))))
 
 (defun ogent-armory-adapter--opencode-models (adapter)
   "Return current OpenCode model ids for ADAPTER."
@@ -322,7 +315,7 @@ metadata as the fallback completion list."
          (lower (downcase raw))
          (kind
           (cond
-           ((or (not (null (and exit-status (= exit-status 127))))
+           ((or (and exit-status (= exit-status 127))
                 (string-match-p "command not found\\|no such file\\|executable"
                                 lower))
             'cli-not-found)
@@ -375,7 +368,7 @@ metadata as the fallback completion list."
     (ogent-armory-adapter-list))))
 
 (defun ogent-armory-runtime-picker (&optional prompt)
-  "Read and return a Armory runtime candidate using PROMPT."
+  "Read and return an Armory runtime candidate using PROMPT."
   (interactive)
   (let* ((candidates (ogent-armory-adapter-runtime-candidates))
          (choice (completing-read (or prompt "Runtime: ")
@@ -439,7 +432,7 @@ metadata as the fallback completion list."
     (message "%s: %s%s"
              (plist-get adapter :name)
              (plist-get status :status)
-             (if-let ((path (plist-get status :path)))
+             (if-let* ((path (plist-get status :path)))
                  (format " (%s)" path)
                ""))
     status))
@@ -473,7 +466,7 @@ resolve test/data/cli-help/ relative to this library."
 
 (defun ogent-armory-adapter-ground--call-string (program args)
   "Return combined output of PROGRAM run with ARGS, or nil if not found."
-  (when-let ((path (and program (executable-find program))))
+  (when-let* ((path (and program (executable-find program))))
     (with-temp-buffer
       (apply #'call-process path nil t nil args)
       (buffer-string))))
@@ -637,8 +630,8 @@ warning and a nil return, never an error."
       (message "ogent: saved CLI help snapshot %s"
                (ogent-armory-adapter-ground--save-snapshot
                 adapter live-version live-help)))
-    (when-let ((snapshot (ogent-armory-adapter-ground-snapshot
-                          (plist-get adapter :id) live-version)))
+    (when-let* ((snapshot (ogent-armory-adapter-ground-snapshot
+                           (plist-get adapter :id) live-version)))
       (let ((report (append (list :adapter-id (plist-get adapter :id)
                                   :live-version live-version
                                   :snapshot-file (plist-get snapshot :file)

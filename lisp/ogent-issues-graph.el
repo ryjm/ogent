@@ -14,7 +14,6 @@
 ;; Forward declarations
 (declare-function ogent-issues-br-list "ogent-issues-br")
 (declare-function ogent-issues-br-get "ogent-issues-br")
-(declare-function ogent-issues-br-project-name "ogent-issues-br")
 (declare-function ogent-issues--current-issue-id "ogent-issues")
 (declare-function ogent-issues--show-detail "ogent-issues-detail" (issue))
 
@@ -103,16 +102,11 @@ ISSUES is a list of issue plists with :id, :blocks, :blocked_by,
 :parent_id, :children, :related fields."
   (let ((graph (make-ogent-dep-graph
                 :nodes (make-hash-table :test 'equal)
-                :edges nil
-                :reverse-edges (make-hash-table :test 'equal)
-                :roots nil
-                :leaves nil
-                :cycles nil)))
+                :reverse-edges (make-hash-table :test 'equal))))
     ;; Populate nodes
     (dolist (issue issues)
-      (let ((id (plist-get issue :id)))
-        (when id
-          (puthash id issue (ogent-dep-graph-nodes graph)))))
+      (when-let* ((id (plist-get issue :id)))
+        (puthash id issue (ogent-dep-graph-nodes graph))))
 
     ;; Build edges from all dependency types
     (dolist (issue issues)
@@ -159,12 +153,9 @@ Leaves have no outgoing blocking edges."
         (leaves nil))
     ;; Mark nodes with edges
     (dolist (edge (ogent-dep-graph-edges graph))
-      (let ((from (car edge))
-            (to (cadr edge))
-            (type (caddr edge)))
-        (when (eq type 'blocks)
-          (puthash to t has-incoming)
-          (puthash from t has-outgoing))))
+      (when (eq (caddr edge) 'blocks)
+        (puthash (cadr edge) t has-incoming)
+        (puthash (car edge) t has-outgoing)))
     ;; Find roots and leaves
     (maphash
      (lambda (id _)
@@ -199,7 +190,7 @@ Returns a list of cycle paths (each is a list of IDs forming the cycle)."
     (delete-dups cycles)))
 
 (defun ogent-issues-graph--dfs-cycle (graph id visited rec-stack parent)
-  "DFS from ID to detect cycles in GRAPH.
+  "Search GRAPH depth-first from ID to detect cycles.
 VISITED, REC-STACK, and PARENT are hash tables for tracking state.
 Returns cycle path if found, nil otherwise."
   (puthash id t visited)
@@ -218,10 +209,8 @@ Returns cycle path if found, nil otherwise."
            ;; Continue DFS
            ((not (gethash neighbor visited))
             (puthash neighbor id parent)
-            (let ((sub-cycle (ogent-issues-graph--dfs-cycle
-                              graph neighbor visited rec-stack parent)))
-              (when sub-cycle
-                (setq cycle sub-cycle))))))))
+            (setq cycle (ogent-issues-graph--dfs-cycle
+                         graph neighbor visited rec-stack parent)))))))
 
     (remhash id rec-stack)
     cycle))
@@ -259,7 +248,7 @@ Returns a list of issue IDs representing the critical path."
 (defun ogent-issues-graph--longest-path (graph id memo)
   "Find longest path starting from ID in GRAPH.
 MEMO caches results to avoid recomputation."
-  (if-let ((cached (gethash id memo)))
+  (if-let* ((cached (gethash id memo)))
       cached
     (let ((max-path (list id)))
       (dolist (edge (ogent-dep-graph-edges graph))
@@ -270,8 +259,7 @@ MEMO caches results to avoid recomputation."
                  (full-path (cons id sub-path)))
             (when (> (length full-path) (length max-path))
               (setq max-path full-path)))))
-      (puthash id max-path memo)
-      max-path)))
+      (puthash id max-path memo))))
 
 ;;; Tree Rendering
 
@@ -569,12 +557,11 @@ With prefix argument, prompts for issue ID to center on."
 (defun ogent-issues-graph-visit ()
   "Visit the issue at point."
   (interactive)
-  (if-let ((id (get-text-property (point) 'ogent-issue-id)))
+  (if-let* ((id (get-text-property (point) 'ogent-issue-id)))
       (progn
         (require 'ogent-issues)
         (ogent-issues-br-get id
-                             (lambda (issue)
-                               (ogent-issues--show-detail issue))
+                             #'ogent-issues--show-detail
                              (lambda (err)
                                (message "Error fetching issue: %s" err))))
     (user-error "No issue at point")))
@@ -582,18 +569,16 @@ With prefix argument, prompts for issue ID to center on."
 (defun ogent-issues-graph-next-node ()
   "Move to next issue node."
   (interactive)
-  (let ((pos (next-single-property-change (point) 'ogent-issue-id)))
-    (if pos
-        (goto-char pos)
-      (message "No more nodes"))))
+  (if-let* ((pos (next-single-property-change (point) 'ogent-issue-id)))
+      (goto-char pos)
+    (message "No more nodes")))
 
 (defun ogent-issues-graph-prev-node ()
   "Move to previous issue node."
   (interactive)
-  (let ((pos (previous-single-property-change (point) 'ogent-issue-id)))
-    (if pos
-        (goto-char pos)
-      (message "No previous nodes"))))
+  (if-let* ((pos (previous-single-property-change (point) 'ogent-issue-id)))
+      (goto-char pos)
+    (message "No previous nodes")))
 
 (defun ogent-issues-graph-up-to-blocker ()
   "Jump to the issue that blocks this one."
@@ -602,7 +587,8 @@ With prefix argument, prompts for issue ID to center on."
               (blocked-by (plist-get issue :blocked_by))
               (blocker-id (car blocked-by)))
     (goto-char (point-min))
-    (if-let ((match (text-property-search-forward 'ogent-issue-id blocker-id #'equal)))
+    (if-let* ((match (text-property-search-forward
+                      'ogent-issue-id blocker-id #'equal)))
         (goto-char (prop-match-beginning match))
       (message "Blocker %s not found in view" blocker-id))))
 
@@ -627,13 +613,12 @@ When expanded, the full subtree is visible."
         (puthash id t ogent-issues-graph--collapsed-nodes)
         (message "Collapsed: %s" id))
       ;; Re-render the buffer, preserving position
-      (let ((current-id id)
-            (inhibit-read-only t))
+      (let ((inhibit-read-only t))
         (erase-buffer)
         (ogent-issues-graph--render-buffer)
         ;; Restore position to the toggled node
         (goto-char (point-min))
-        (text-property-search-forward 'ogent-issue-id current-id #'equal))))))
+        (text-property-search-forward 'ogent-issue-id id #'equal))))))
 
 (defun ogent-issues-graph-show-cycles ()
   "Highlight all cycles in the graph."
@@ -671,7 +656,7 @@ When expanded, the full subtree is visible."
   "View dependency graph centered on current issue."
   (interactive)
   (require 'ogent-issues)
-  (if-let ((id (ogent-issues--current-issue-id)))
+  (if-let* ((id (ogent-issues--current-issue-id)))
       (ogent-issues-graph-view id)
     (user-error "No issue at point")))
 
