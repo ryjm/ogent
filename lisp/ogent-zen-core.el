@@ -10,6 +10,7 @@
 (require 'cl-lib)
 (require 'org)
 (require 'org-element)
+(require 'seq)
 (require 'subr-x)
 
 (declare-function ogent-zen--preferred-response-heading "ogent-zen")
@@ -475,13 +476,13 @@ STATUS is one of the symbols `wait', `tool', `type', `done',
 
 (defun ogent-zen--review-badge (state)
   "Return a propertized review badge for STATE."
-  (when-let ((entry (cdr (assq state ogent-zen--review-states))))
+  (when-let* ((entry (cdr (assq state ogent-zen--review-states))))
     (propertize (format "%s %s" (car entry) (cadr entry))
                 'face (ogent-zen--review-badge-face state))))
 
 (defun ogent-zen--response-review-badge (model state)
   "Return a propertized review badge for response MODEL in STATE."
-  (when-let ((entry (cdr (assq state ogent-zen--review-states))))
+  (when-let* ((entry (cdr (assq state ogent-zen--review-states))))
     (propertize (format "%s %s %s" (car entry) model (cadr entry))
                 'face (ogent-zen--review-badge-face state))))
 
@@ -509,12 +510,10 @@ STATUS is one of the symbols `wait', `tool', `type', `done',
 
 (defun ogent-zen--suffix (parts)
   "Return a propertized suffix from PARTS."
-  (when-let ((parts (delq nil
-                          (mapcar (lambda (part)
-                                    (and (stringp part)
-                                         (not (string-empty-p part))
-                                         part))
-                                  parts))))
+  (when-let* ((parts (seq-filter
+                      (lambda (part)
+                        (and (stringp part) (not (string-empty-p part))))
+                      parts)))
     (string-join
      (mapcar (lambda (part)
                (if (get-text-property 0 'face part)
@@ -558,20 +557,15 @@ When TOOL-ERROR is non-nil, describe `error' as a tool failure."
   "Return a compact workspace label for the current Zen request.
 When TOOL-INFOS mostly point into one top-level directory, include that
 area as `repo:area/'."
-  (when-let ((root (org-entry-get (point) "OGENT_WORKSPACE_ROOT")))
+  (when-let* ((root (org-entry-get (point) "OGENT_WORKSPACE_ROOT")))
     (let* ((repo (file-name-nondirectory (directory-file-name root)))
            (areas (delq nil
                         (mapcar (lambda (info)
                                   (ogent-zen--tool-context-area
                                    (plist-get info :context)))
                                 tool-infos)))
-           (area (and areas
-                      (car areas)
-                      (cl-every (lambda (candidate)
-                                  (equal candidate (car areas)))
-                                (cdr areas))
-                      (car areas))))
-      (if area
+           (area (car areas)))
+      (if (and area (cl-every (lambda (item) (equal item area)) (cdr areas)))
           (format "%s:%s/" repo area)
         (concat repo "/")))))
 
@@ -637,10 +631,9 @@ Return non-nil when point moved."
 
 (defun ogent-zen--result-title-clean (text)
   "Return TEXT as a compact result title."
-  (when-let ((title (ogent-zen--detail-snippet
-                     (replace-regexp-in-string
-                      "[`*_~=]" "" (or text ""))
-                     ogent-zen-response-summary-width)))
+  (when-let* ((title (ogent-zen--detail-snippet
+                      (replace-regexp-in-string "[`*_~=]" "" (or text ""))
+                      ogent-zen-response-summary-width)))
     (unless (string-empty-p title)
       title)))
 

@@ -26,12 +26,6 @@
 (require 'sqlite)
 (require 'json)
 
-;; Forward declarations
-;; Struct accessors (fileonly: cl-defstruct-generated)
-(declare-function ogent-completion-marker "ogent-completions" t t)
-(declare-function ogent-completion-model "ogent-completions" t t)
-(declare-function ogent-completions--current "ogent-completions")
-(declare-function ogent-completions--find-question-marker "ogent-completions")
 ;; Org property lookup for the rating command; org is loaded whenever
 ;; the command's `derived-mode-p' guard passes.
 (declare-function org-entry-get "org"
@@ -120,7 +114,7 @@ never 0 (0 lies; NULL renders as \"-\")."
 (defun ogent-analytics--project-root ()
   "Get the project root directory, or `default-directory'."
   (or (when (fboundp 'project-root)
-        (when-let ((proj (project-current)))
+        (when-let* ((proj (project-current)))
           (project-root proj)))
       (locate-dominating-file default-directory ".git")
       default-directory))
@@ -150,12 +144,9 @@ migration pattern."
            (cached (gethash db-path ogent-analytics--db-cache)))
       (if (ogent-analytics--db-valid-p cached)
           cached
-        ;; Create new connection
-        (let ((db (sqlite-open db-path)))
-          (when db
-            (ogent-analytics--init-schema db)
-            (puthash db-path db ogent-analytics--db-cache))
-          db)))))
+        (when-let* ((db (sqlite-open db-path)))
+          (ogent-analytics--init-schema db)
+          (puthash db-path db ogent-analytics--db-cache))))))
 
 (defun ogent-analytics--init-schema (db)
   "Initialize database schema in DB and migrate it to the current version.
@@ -427,7 +418,7 @@ completion struct, or nil when `ogent-analytics-enabled' is nil."
 
 (defun ogent-analytics--save-completion (completion)
   "Save COMPLETION to database, updating its ID."
-  (when-let ((db (ogent-analytics--get-db)))
+  (when-let* ((db (ogent-analytics--get-db)))
     (sqlite-execute db "
       INSERT INTO completions (
         session_id, model, prompt_template,
@@ -452,15 +443,13 @@ completion struct, or nil when `ogent-analytics-enabled' is nil."
                      (ogent-analytics-completion-response-preview completion)
                      (ogent-analytics-completion-cost-usd completion)
                      (ogent-analytics-completion-fanout-group completion)))
-    ;; Get the inserted row ID
-    (let ((result (sqlite-select db "SELECT last_insert_rowid()")))
-      (when result
-        (setf (ogent-analytics-completion-id completion) (caar result))))))
+    (when-let* ((result (sqlite-select db "SELECT last_insert_rowid()")))
+      (setf (ogent-analytics-completion-id completion) (caar result)))))
 
 (defun ogent-analytics--update-completion (completion)
   "Update existing COMPLETION in database."
-  (when-let ((db (ogent-analytics--get-db))
-             (id (ogent-analytics-completion-id completion)))
+  (when-let* ((db (ogent-analytics--get-db))
+              (id (ogent-analytics-completion-id completion)))
     (sqlite-execute db "
       UPDATE completions SET
         outcome = ?,
@@ -516,10 +505,10 @@ stamped into the request block drawer at record time (or onto a
 fan-out member's own Response headline) is visible from the
 \"*** Response\" headline and anywhere inside the request subtree.
 Return nil outside Org buffers or when no id is recorded."
-  (when (derived-mode-p 'org-mode)
-    (when-let ((prop (org-entry-get (point) "OGENT_COMPLETION_ID" t)))
-      (let ((id (string-to-number prop)))
-        (and (> id 0) id)))))
+  (when-let* (((derived-mode-p 'org-mode))
+              (prop (org-entry-get (point) "OGENT_COMPLETION_ID" t))
+              (id (string-to-number prop)))
+    (and (> id 0) id)))
 
 (defun ogent-analytics-rate-completion (id rating)
   "Set completion row ID's RATING and mark its outcome \\='rated.
