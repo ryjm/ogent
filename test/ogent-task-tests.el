@@ -99,6 +99,35 @@
       (ogent-task-apply)
       (should (equal "new\n" (ogent-task-tests--contents (expand-file-name "value.txt" repo)))))))
 
+(ert-deftest ogent-task-patches-keep-the-bytes-of-other-encodings ()
+  "Keep Latin-1 and CRLF bytes through snapshot, review and patch application."
+  (ogent-task-tests--with-repo
+    (let ((write (lambda (file bytes)
+                   (let ((coding-system-for-write 'no-conversion))
+                     (write-region bytes nil file nil 'silent))))
+          (bytes (lambda (file)
+                   (with-temp-buffer
+                     (set-buffer-multibyte nil)
+                     (insert-file-contents-literally file)
+                     (buffer-string))))
+          (original (expand-file-name "latin.txt" repo)))
+      (funcall write original "caf\351\r\n")
+      (ogent-task--git repo "add" "latin.txt")
+      (funcall write original "caf\351 1\r\n")
+      (let* ((directory (expand-file-name "tasks/one" dir))
+             (record (append (list :file (expand-file-name "task.org" directory))
+                             (ogent-task--snapshot repo directory)))
+             (copy (expand-file-name "latin.txt" (plist-get record :worktree))))
+        (should (equal (funcall bytes copy) "caf\351 1\r\n"))
+        (funcall write copy "caf\351 2\r\n")
+        (ogent-task--collect record)
+        (funcall write copy "caf\351 3\r\n")
+        (ogent-test--check-interrupted-write
+         (ogent-task--file record "patch.diff")
+         (lambda () (should-error (ogent-task--collect record) :type 'file-error)))
+        (ogent-task--apply-bytes repo (ogent-task--verified-patch record nil) "--binary")
+        (should (equal (funcall bytes original) "caf\351 2\r\n"))))))
+
 (ert-deftest ogent-task-conflicting-disk-and-unsaved-text-block-apply ()
   "Applying a patch never overwrites changed disk content or unsaved editor text."
   (ogent-task-tests--with-repo

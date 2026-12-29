@@ -940,7 +940,13 @@ When set to `inline-diff', display inline diff previews in the source buffer."
            (error "No new-string in tool args"))
          (unless positions
            (error "Old string not found in buffer for %s" file-path))
-         (ogent-tools--edit-check-count (length positions) replace-all file-path)
+         (ogent-tools--edit-check-count
+          (ogent-tools--edit-count
+           old-string
+           (with-current-buffer buffer
+             (save-restriction (widen) (buffer-string)))
+           replace-all)
+          replace-all file-path)
          (let* ((targets (if replace-all positions (list (car positions)))))
            (with-current-buffer buffer
              (mapcar (lambda (pos)
@@ -1027,11 +1033,11 @@ edit matches; otherwise OLD-STRING must occur exactly once."
                           "")))
          (computed-new (if old-string
                            ;; For edit: apply the replacement
-                           (let ((count 0) (start 0))
-                             (while (string-match (regexp-quote old-string) old-content start)
-                               (cl-incf count)
-                               (setq start (match-end 0)))
-                             (ogent-tools--edit-check-count count replace-all file-path)
+                           (progn
+                             (ogent-tools--edit-check-count
+                              (ogent-tools--edit-count
+                               old-string old-content replace-all)
+                              replace-all file-path)
                              (replace-regexp-in-string
                               (regexp-quote old-string) new-string old-content t t))
                          ;; For write: use new-content directly

@@ -11,6 +11,7 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
+(require 'ogent-gptel)
 (require 'ogent-tools)
 (require 'ogent-tool-results)
 
@@ -26,10 +27,6 @@
 
 (defconst ogent-tool-process--max-limit 200
   "Maximum matches in a structured search page.")
-
-(defun ogent-tool-process--safe-text (text)
-  "Return TEXT with undecodable raw bytes replaced by Unicode replacement chars."
-  (replace-regexp-in-string "[\x3fff80-\x3fffff]" "\uFFFD" text t t))
 
 (defun ogent-tool-process--callback (callback data error-data &optional process)
   "Invoke CALLBACK with DATA and ERROR-DATA, recording errors on PROCESS."
@@ -88,7 +85,7 @@ Feed INPUT to stdin when non-nil.  Invoke CLEANUP on every terminal path."
                    (error
                     (setq failure err)
                     (ogent-tool-process--stop process)))
-               (let* ((safe (ogent-tool-process--safe-text chunk))
+               (let* ((safe (ogent-gptel-safe-text chunk))
                       (remaining (max 0 (- budget retained)))
                       (kept (substring safe 0 (min remaining (length safe)))))
                  (unless (equal safe chunk) (setq encoding-loss t))
@@ -283,7 +280,7 @@ Retain partial output on a nonzero exit, timeout or cancellation."
         (and (not (string-match-p "/\\.git/" file))
              (ogent-tool-process--grep-file-matches-p file target glob-filter)
              (progn
-               (unless (equal file (ogent-tool-process--safe-text file))
+               (unless (equal file (ogent-gptel-safe-text file))
                  (signal 'ogent-tool-process-output-error
                          '("Search filename contains non-UTF-8 bytes; search a directory with UTF-8 filenames or rename the file before retrying")))
                (file-regular-p file))))
@@ -409,7 +406,7 @@ Count all matching lines, retaining only the requested page and bounded text."
                   '("Structured grep needs ripgrep or GNU grep with xargs; install ripgrep and retry")))
         (cl-labels
             ((bounded (text)
-               (let* ((safe (ogent-tool-process--safe-text text))
+               (let* ((safe (ogent-gptel-safe-text text))
                       (remaining (max 0 (- budget retained)))
                       (kept (substring safe 0 (min (length safe) remaining))))
                  (unless (equal safe text) (setq encoding-loss t))
@@ -417,7 +414,7 @@ Count all matching lines, retaining only the requested page and bounded text."
                  (when (> (length text) remaining) (setq truncated t))
                  kept))
              (line (file number text matched)
-               (unless (equal file (ogent-tool-process--safe-text file))
+               (unless (equal file (ogent-gptel-safe-text file))
                  (signal 'ogent-tool-process-output-error
                          '("Search filename contains non-UTF-8 bytes; search a directory with UTF-8 filenames or rename the file before retrying")))
                (unless (equal file current-path)

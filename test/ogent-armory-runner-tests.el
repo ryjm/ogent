@@ -457,6 +457,28 @@
           (should (string-match-p "fixture agent ok"
                                   (plist-get (cadr turns) :content))))))))
 
+(ert-deftest ogent-armory-runner-stores-undecodable-output ()
+  "Store undecodable output without asking for a coding system."
+  (ogent-armory-runner-test-with-temp-dir dir
+    (let ((ogent-armory-codex-executable
+           (ogent-armory-runner-test--make-executable
+            dir "#!/bin/sh\nprintf 'before \\377\\000 after λ\\n'\ncat >/dev/null\n"))
+          (ogent-armory-runner-confirm-before-run nil))
+      (ogent-armory-scaffold dir "Company" :kind "root" :create-editor nil)
+      (ogent-armory-write-agent
+       dir '(:slug "cto" :name "CTO" :provider "codex") "Keep the plan direct.")
+      (let ((process (ogent-armory-runner-start
+                      (ogent-armory-runner-plan
+                       dir "cto" :instruction "λ?" :runtime-mode 'terminal))))
+        (ogent-armory-runner-test--wait process)
+        (let* ((id (process-get process 'ogent-armory-conversation-id))
+               (turns (ogent-armory-conversation-read-turns dir id)))
+          (should (equal (plist-get (ogent-armory-conversation-read dir id) :status)
+                         "done"))
+          (should (string-match-p "λ\\?" (plist-get (car turns) :content)))
+          (should (equal (plist-get (cadr turns) :content)
+                         (string-to-multibyte "before \377\0 after λ"))))))))
+
 (defun ogent-armory-runner-test--fake-worktree (dir)
   "Create a fake main checkout and linked worktree under DIR.
 Return (MAIN . WORKTREE)."

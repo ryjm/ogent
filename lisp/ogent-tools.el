@@ -320,24 +320,6 @@ When FORMAT is `plist' or `json', return structured lines and continuations."
 
 ;;; Tool: Glob (File Search)
 
-(defun ogent-tools--glob-regexp (pattern)
-  "Return a path regexp for glob PATTERN, including recursive ** segments."
-  (let* ((parts (split-string pattern "/"))
-         (last (1- (length parts))))
-    (concat
-     "\\`"
-     (mapconcat
-      (lambda (index)
-        (let ((part (nth index parts)))
-          (if (equal part "**")
-              (if (= index last) ".*" "\\(?:[^/]+/\\)*")
-            (concat (replace-regexp-in-string
-                     (regexp-quote "[^") "[^/"
-                     (substring (wildcard-to-regexp part) 2 -2) t t)
-                    (unless (= index last) "/")))))
-      (number-sequence 0 last) "")
-     "\\'")))
-
 (defun ogent-tools--glob-match-p (pattern path)
   "Return non-nil when PATH matches PATTERN by complete path components."
   (let ((parts (vconcat (split-string pattern "/")))
@@ -374,10 +356,13 @@ Call VALIDATE-PATH on each matching path before filtering regular files."
       (user-error "Invalid glob path: %s is not a directory; set path to an existing directory" dir))
     (setq files
           (if (member "**" (split-string pattern "/"))
-              (let* ((absolute (expand-file-name pattern dir))
-                     (first-star (string-match "[*?\\[]" absolute))
-                     (base (file-name-directory (substring absolute 0 first-star)))
-                     (relative-pattern (file-relative-name absolute base)))
+              ;; Look for wildcards in PATTERN only: PATH is literal, even
+              ;; when it holds a directory named like "[slug]".
+              (let* ((literal (or (file-name-directory
+                                   (substring pattern 0 (string-match "[*?\\[]" pattern)))
+                                  ""))
+                     (base (file-name-as-directory (expand-file-name literal dir)))
+                     (relative-pattern (substring pattern (length literal))))
                 (unless (file-directory-p base)
                   (user-error "Invalid glob path: %s is not a directory; use an existing path" base))
                 (seq-filter
@@ -1058,6 +1043,19 @@ file handler's rename operation."
     (user-error "Invalid edit_file new_string; use a string or an empty string to delete text"))
   (ogent-tools--boolean replace-all "edit_file replace_all"))
 
+(defun ogent-tools--edit-count (old-string content replace-all)
+  "Return how many times OLD-STRING occurs in CONTENT.
+Count overlapping matches unless REPLACE-ALL is non-nil."
+  (when (string-empty-p old-string)
+    (user-error "Cannot count matches for an empty old_string"))
+  (let ((step (if replace-all (length old-string) 1))
+        (count 0)
+        (start 0))
+    (while (setq start (string-search old-string content start))
+      (setq count (1+ count)
+            start (+ start step)))
+    count))
+
 (defun ogent-tools--edit-check-count (count replace-all path)
   "Validate match COUNT for REPLACE-ALL editing PATH before any mutation."
   (when (= count 0)
@@ -1066,21 +1064,35 @@ file handler's rename operation."
     (user-error "Ambiguous edit_file old_string matches %d occurrences in %s; include unique surrounding context or explicitly set replace_all true"
                 count path)))
 
+(defun ogent-tools--edit-coding (coding new-string path)
+  "Return the coding system for saving NEW-STRING into PATH, read as CODING.
+Keep line endings, byte order marks and legacy encodings as they are."
+  (let ((coding (if (eq (coding-system-base coding) 'undecided)
+                    ;; Pure ASCII so far, so nothing determined the encoding.
+                    (coding-system-change-text-conversion coding 'utf-8)
+                  coding)))
+    (when (unencodable-char-position 0 (length new-string) coding nil new-string)
+      (user-error "Invalid edit_file new_string; %s is encoded as %s, which cannot represent every character in it"
+                  path coding))
+    coding))
+
 (defun ogent-tool--edit-file (file-path old-string new-string &optional replace-all)
   "Replace OLD-STRING with NEW-STRING in FILE-PATH.
-If REPLACE-ALL is non-nil, replace all occurrences."
+If REPLACE-ALL is non-nil, replace all occurrences.
+Preserve the file's encoding and line endings."
   (setq replace-all (ogent-tools--edit-validate old-string new-string replace-all))
   (let* ((case-fold-search nil)
          (path (ogent-tools--resolve-path file-path))
+         coding
          (content (with-temp-buffer
-                    (insert-file-contents path)
+                    ;; Terminal escapes such as "ESC ( B" select a character
+                    ;; set in ISO 2022, and decoding them would drop them.
+                    (let ((inhibit-iso-escape-detection t))
+                      (insert-file-contents path))
+                    (setq coding last-coding-system-used)
                     (buffer-string)))
-         (count 0)
+         (count (ogent-tools--edit-count old-string content replace-all))
          new-content)
-    (let ((pos 0))
-      (while (string-match (regexp-quote old-string) content pos)
-        (setq count (1+ count)
-              pos (match-end 0))))
     (ogent-tools--edit-check-count count replace-all path)
     (if replace-all
         (setq new-content (replace-regexp-in-string
@@ -1090,7 +1102,9 @@ If REPLACE-ALL is non-nil, replace all occurrences."
           (setq new-content (replace-match new-string t t content)
                 count 1)
         (user-error "Old_string not found in file: %s; read_file before retrying" path)))
-    (ogent-tools--write-atomically path new-content)
+    (let ((coding-system-for-write
+           (ogent-tools--edit-coding coding new-string path)))
+      (ogent-tools--write-atomically path new-content))
     (format "Replaced %d occurrence(s) in %s" count path)))
 
 ;;; Default Tool Definitions

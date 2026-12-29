@@ -11,6 +11,7 @@
 (require 'ogent-ui-approval)
 (require 'ogent-ledger)
 (require 'ogent-tool-contract)
+(require 'ogent-gptel)
 (declare-function ogent-tool-spec-get "ogent-models")
 (declare-function ogent-ui--execute-tool "ogent-ui-toolcalls"
                   (name args &optional structured))
@@ -145,8 +146,13 @@ or raw filename bytes that cannot be represented as Unicode."
                                (ogent-tool-execution-copy-data item) copy))
                     value)
            copy))
-        ((consp value) (cons (ogent-tool-execution-copy-data (car value))
-                             (ogent-tool-execution-copy-data (cdr value))))
+        ;; Walk lists iteratively; recursion on the tail limits their length.
+        ((consp value)
+         (let (items)
+           (while (consp value)
+             (push (ogent-tool-execution-copy-data (pop value)) items))
+           (nconc (nreverse items)
+                  (and value (ogent-tool-execution-copy-data value)))))
         ((vectorp value) (vconcat (mapcar #'ogent-tool-execution-copy-data value)))
         (t value)))
 
@@ -164,8 +170,12 @@ or raw filename bytes that cannot be represented as Unicode."
                          left)
                 same)))
         ((and (consp left) (consp right))
-         (and (ogent-tool-execution-snapshot-equal-p (car left) (car right))
-              (ogent-tool-execution-snapshot-equal-p (cdr left) (cdr right))))
+         (while (and (consp left) (consp right)
+                     (ogent-tool-execution-snapshot-equal-p (car left) (car right)))
+           (setq left (cdr left)
+                 right (cdr right)))
+         (and (not (and (consp left) (consp right)))
+              (ogent-tool-execution-snapshot-equal-p left right)))
         ((and (vectorp left) (vectorp right) (= (length left) (length right)))
          (cl-loop for index below (length left)
                   always (ogent-tool-execution-snapshot-equal-p (aref left index) (aref right index))))
@@ -363,6 +373,10 @@ the process for asynchronous tools.  Other tools can complete immediately."
          (let ((result (ogent-tool-execution--failure name "invalid_arguments" err)))
            (if async (deliver result) (serialize result))))))))
 
+(defun ogent-tool-execution--model-text (result)
+  "Return tool RESULT in a form that gptel can serialize for the model."
+  (if (stringp result) (ogent-gptel-safe-text result) result))
+
 (defun ogent-tool-execution-wrapper (spec &optional result-format)
   "Return a gptel function enforcing policy and ledger recording for SPEC.
 Adapt gptel's callback-first convention to ogent's callback-last async specs.
@@ -412,8 +426,9 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
           (when (and async (not (functionp callback)))
             (user-error "Async tool %s requires a callback first; pass the result callback before arguments" name))
           (if async
-              (unless (eq result :async) (funcall callback result))
-            result))))))
+              (unless (eq result :async)
+                (funcall callback (ogent-tool-execution--model-text result)))
+            (ogent-tool-execution--model-text result)))))))
 
 (defun ogent-tool-execution--async (spec args values callback)
   "Execute async SPEC with ARGS, positional VALUES and gptel CALLBACK."
@@ -430,10 +445,11 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
                               (ogent-tool-execution-record-finish
                                call result failure (- (float-time) started) effects ledger-context)))
                          (funcall callback
-                                  (if ledger-error
-                                      (format "%s\n[Ledger warning: %s]" terminal
-                                              (ogent-tool-execution-ledger-warning ledger-error))
-                                    terminal)))))))
+                                  (ogent-tool-execution--model-text
+                                   (if ledger-error
+                                       (format "%s\n[Ledger warning: %s]" terminal
+                                               (ogent-tool-execution-ledger-warning ledger-error))
+                                     terminal))))))))
     (ogent-tool-execution-record-start call effects ledger-context)
     (condition-case err
         (progn

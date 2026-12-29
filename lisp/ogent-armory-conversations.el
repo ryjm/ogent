@@ -270,11 +270,12 @@
 (defun ogent-armory-conversations--write-atomically (file &optional content)
   "Replace FILE with CONTENT or the current buffer and invalidate its cache."
   (make-directory (file-name-directory file) t)
-  (if content
-      (with-temp-buffer
-        (insert content)
-        (ogent-file-write-atomically file))
-    (ogent-file-write-atomically file))
+  (let ((coding-system-for-write 'utf-8-unix))
+    (if content
+        (with-temp-buffer
+          (insert content)
+          (ogent-file-write-atomically file))
+      (ogent-file-write-atomically file)))
   (ogent-armory--invalidate-cache-for-file file))
 
 (defun ogent-armory-conversation-create (directory conversation)
@@ -308,7 +309,7 @@ ID is the fallback conversation id."
   (unless (file-readable-p file)
     (user-error "Armory conversation not found: %s" file))
   (with-temp-buffer
-    (insert-file-contents file)
+    (ogent-armory--insert-file file)
     (ogent-armory--org-mode)
     (let ((title (ogent-armory--first-heading-title)))
       (list
@@ -542,7 +543,7 @@ Use AGENT, STATUS, and TRIGGER to filter conversations."
   (let ((file (ogent-armory-conversation-file directory conversation-id)))
     (when (file-exists-p file)
       (with-temp-buffer
-        (insert-file-contents file)
+        (ogent-armory--insert-file file)
         (goto-char (point-min))
         (unless (re-search-forward "^\\*+[ \t]+.+$" nil t)
           (user-error "No Org heading found in %s" file))
@@ -665,7 +666,7 @@ PROPERTIES is an alist of Org property names to values."
 (defun ogent-armory-conversations--read-turn-file (file fallback)
   "Read turn FILE using FALLBACK metadata."
   (with-temp-buffer
-    (insert-file-contents file)
+    (ogent-armory--insert-file file)
     (ogent-armory--org-mode)
     (let ((fallback-turn (plist-get fallback :turn))
           (fallback-role (plist-get fallback :role)))
@@ -752,7 +753,7 @@ PROPERTIES is an alist of Org property names to values."
          (ts (or ts (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t))))
     (with-temp-buffer
       (if (file-exists-p events-file)
-          (insert-file-contents events-file)
+          (ogent-armory--insert-file events-file)
         (insert "#+title: Events\n\n* Events\n"))
       (goto-char (point-max))
       (unless (bolp)
@@ -778,7 +779,7 @@ PROPERTIES is an alist of Org property names to values."
         events)
     (when (file-readable-p events-file)
       (with-temp-buffer
-        (insert-file-contents events-file)
+        (ogent-armory--insert-file events-file)
         (ogent-armory--org-mode)
         (goto-char (point-min))
         (while (re-search-forward org-heading-regexp nil t)
