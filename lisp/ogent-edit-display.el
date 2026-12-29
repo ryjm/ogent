@@ -124,39 +124,54 @@ If the buffer changed since validation, re-anchor EDIT via
     (user-error "Edit %s is not pending" (ogent-edit-id edit)))
   (unless (ogent-edit-start-pos edit)
     (user-error "Edit %s has not been validated" (ogent-edit-id edit)))
-  (let ((buf (ogent-edit-source-buffer edit))
-        (old-text (ogent-edit-old-text edit))
-        (new-text (ogent-edit-new-text edit)))
+  (let ((buf (ogent-edit-source-buffer edit)))
     (unless (buffer-live-p buf)
       (user-error "Source buffer for edit %s is no longer available"
                   (ogent-edit-id edit)))
     (with-current-buffer buf
       (ogent-edit--re-anchor edit)
-      (let ((start (ogent-edit-start-pos edit)))
-        (save-excursion
-          (goto-char start)
-          (delete-region start (ogent-edit-end-pos edit))
-          (insert (ogent-edit--format-conflict old-text new-text))
-          ;; Store source marker for navigation
-          (setf (ogent-edit-source-marker edit) (copy-marker start)))
-        ;; Enable smerge-mode if not already active
-        (unless (bound-and-true-p smerge-mode)
-          (smerge-mode 1))
-        ;; Update edit status
-        (setf (ogent-edit-status edit) 'applied)
-        ;; Move to the conflict
-        (goto-char start)
-        (smerge-next)))))
+      (ogent-edit--insert-conflict edit (ogent-edit-start-pos edit)
+                                   (ogent-edit-end-pos edit)
+                                   (ogent-edit-new-text edit))
+      (smerge-next))))
 
-(defun ogent-edit--format-conflict (old-text new-text)
-  "Format OLD-TEXT and NEW-TEXT as smerge conflict markers."
-  (concat "<<<<<<< original\n"
-          old-text
-          (unless (string-suffix-p "\n" old-text) "\n")
-          "=======\n"
-          new-text
-          (unless (string-suffix-p "\n" new-text) "\n")
-          ">>>>>>> ogent\n"))
+(defun ogent-edit--insert-conflict (edit start end new-text)
+  "Propose NEW-TEXT of EDIT for the text from START to END as a conflict.
+The conflict replaces every line that holds some of the text, because
+smerge resolves whole lines.  Mark EDIT as applied and go to its start."
+  (let* ((line-start (progn (goto-char start) (line-beginning-position)))
+         (before (buffer-substring-no-properties line-start start))
+         (line-end (progn
+                     (goto-char end)
+                     (if (and (bolp) (> end start)
+                              ;; NEW-TEXT ends its last line itself.
+                              (string-match-p "\\(?:\\`\\|\n\\)\\'"
+                                              (concat before new-text)))
+                         end
+                       (line-beginning-position 2))))
+         (after (buffer-substring-no-properties end line-end))
+         (old-lines (buffer-substring-no-properties line-start line-end)))
+    ;; Delete last, which keeps the marker of a conflict that follows.
+    (goto-char line-start)
+    (insert (ogent-edit--format-conflict
+             old-lines (concat before new-text after)))
+    (delete-region (point) (+ (point) (length old-lines)))
+    (goto-char line-start)
+    (setf (ogent-edit-source-marker edit) (copy-marker line-start)
+          (ogent-edit-status edit) 'applied)
+    (unless (bound-and-true-p smerge-mode)
+      (smerge-mode 1))))
+
+(defun ogent-edit--format-conflict (old-lines new-lines)
+  "Format OLD-LINES and NEW-LINES as smerge conflict markers.
+Complete the last line of each when the file does not."
+  (cl-flet ((complete (lines)
+              (if (string-match-p "[^\n]\\'" lines)
+                  (concat lines "\n")
+                lines)))
+    (concat "<<<<<<< original\n" (complete old-lines)
+            "=======\n" (complete new-lines)
+            ">>>>>>> ogent\n")))
 
 (defun ogent-edit-apply-all-as-smerge (edits)
   "Apply all valid EDITS as smerge conflicts.
@@ -192,19 +207,13 @@ Returns list of successfully applied edits."
 
 (defun ogent-edit--find-edit-at-point ()
   "Find the edit struct for the smerge conflict at point."
-  (when (and ogent-edit--pending-edits
-             (bound-and-true-p smerge-mode))
-    (let ((pos (point)))
-      (cl-find-if
-       (lambda (edit)
-         (and (ogent-edit-start-pos edit)
-              (<= (ogent-edit-start-pos edit) pos)
-              ;; Approximate end based on conflict size
-              (<= pos (+ (ogent-edit-start-pos edit)
-                         (length (ogent-edit-old-text edit))
-                         (length (ogent-edit-new-text edit))
-                         50)))) ; slack for markers
-       ogent-edit--pending-edits))))
+  (when-let* ((edits ogent-edit--pending-edits)
+              ((bound-and-true-p smerge-mode))
+              (start (save-match-data
+                       (ignore-errors
+                         (smerge-match-conflict)
+                         (copy-marker (match-beginning 0))))))
+    (cl-find start edits :key #'ogent-edit-source-marker :test #'equal)))
 
 ;;; Resolution Hooks
 
@@ -723,22 +732,12 @@ Signals error if no overlay found."
   "Convert overlay OV to smerge conflict markers."
   (interactive)
   (let* ((ov (or ov (ogent-edit--overlay-at)))
-         (edit (overlay-get ov 'ogent-edit))
-         (old-text (ogent-edit-old-text edit))
          (new-text (overlay-get ov 'ogent-new-text))
          (start (overlay-start ov))
          (end (overlay-end ov)))
     ;; Remove overlay
     (ogent-edit--overlay-cleanup ov)
-    ;; Insert conflict markers
-    (goto-char start)
-    (delete-region start end)
-    (insert (ogent-edit--format-conflict old-text new-text))
-    ;; Enable smerge
-    (unless (bound-and-true-p smerge-mode)
-      (smerge-mode 1))
-    ;; Update status
-    (setf (ogent-edit-status edit) 'applied)
+    (ogent-edit--insert-conflict (overlay-get ov 'ogent-edit) start end new-text)
     (message "Converted to smerge conflict. Use smerge commands to resolve.")))
 
 (defun ogent-edit--overlay-cleanup (ov)

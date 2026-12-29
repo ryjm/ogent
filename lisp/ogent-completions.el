@@ -6,10 +6,12 @@
 ;; responses, or retry scenarios with multiple attempts at the same prompt.
 ;;
 ;; Key bindings:
-;;   C-c . N - Cycle to next completion
-;;   C-c . P - Cycle to previous completion
-;;   C-c . A - Accept current completion (delete others)
-;;   C-c . X - Reject current completion (delete it, move to next)
+;;   C-c . ] - Cycle to next completion
+;;   C-c . [ - Cycle to previous completion
+;;   C-c . z - Accept current completion (delete others)
+;;   C-c . x - Reject current completion (delete it, move to next)
+;;
+;; The current completion is the one at point or else the one last shown.
 ;;
 ;; Completions are tracked per Question subtree using overlays for visual
 ;; feedback (highlighting current, dimming others).
@@ -20,12 +22,10 @@
 (require 'org)
 
 ;; Forward declarations
-(declare-function ogent-ui-request-marker "ui/ogent-ui" t t)
 (declare-function ogent-zen--transcript-request-heading "ogent-zen-core")
 (declare-function ogent-zen--current-response-heading "ogent-zen-core")
 (declare-function ogent-zen-accept-response "ogent-zen")
 (declare-function ogent-zen-mark-accepted "ogent-zen")
-(defvar ogent-session-buffer-p)
 
 ;;; Customization
 
@@ -46,10 +46,10 @@
 ;;; Completion Registry
 
 (defvar-local ogent-completions--registry nil
-  "Hash table mapping question marker to list of completion structs.")
+  "Hash table mapping question position to list of completion structs.")
 
 (defvar-local ogent-completions--current-index nil
-  "Hash table mapping question marker to current completion index.")
+  "Hash table mapping question position to current completion index.")
 
 (cl-defstruct ogent-completion
   "Structure representing a single completion."
@@ -101,10 +101,10 @@ Returns nil if not in a Question/Response context."
                 (point-marker))
                ;; At Response headline - find sibling Question
                ((and heading-text (string-match-p "\\`[Rr]esponse" heading-text))
-                ;; Go backward to find Question at same level
+                ;; Go backward over the other responses to the Question
                 (while (and (org-get-previous-sibling)
-                            (not (string-match-p "\\`[Qq]uestion\\'"
-                                                 (org-get-heading t t t t)))))
+                            (string-match-p "\\`[Rr]esponse"
+                                            (org-get-heading t t t t))))
                 (when (string-match-p "\\`[Qq]uestion\\'"
                                       (org-get-heading t t t t))
                   (point-marker)))
@@ -112,29 +112,18 @@ Returns nil if not in a Question/Response context."
         (error nil)))))
 
 (defun ogent-completions--find-responses (question-marker)
-  "Find all Response headlines that are siblings of QUESTION-MARKER.
-Returns a list of markers to Response headlines."
+  "Find the Response headlines that answer the one at QUESTION-MARKER.
+They are the siblings after it, up to the next sibling of another kind,
+such as the next Question.  Returns a list of markers."
   (when (ogent-completions--local-marker-p question-marker)
     (with-current-buffer (marker-buffer question-marker)
       (save-excursion
         (goto-char question-marker)
-        (let ((level (org-current-level))
-              (responses nil)
-              (limit (save-excursion
-                       (if (org-up-heading-safe)
-                           (progn (org-end-of-subtree t t) (point))
-                         (point-max)))))
-          ;; Move past the Question headline
-          (org-end-of-subtree t t)
-          ;; Scan forward for Response siblings
-          (while (< (point) limit)
-            (when (and (org-at-heading-p)
-                       (= (org-current-level) level))
-              (let ((heading-text (org-get-heading t t t t)))
-                (when (and heading-text
-                           (string-match-p "\\`[Rr]esponse" heading-text))
-                  (push (point-marker) responses))))
-            (forward-line 1))
+        (let ((responses nil))
+          (while (and (org-get-next-sibling)
+                      (string-match-p "\\`[Rr]esponse"
+                                      (or (org-get-heading t t t t) "")))
+            (push (point-marker) responses))
           (nreverse responses))))))
 
 (defun ogent-completions--response-end-marker (response-marker)
@@ -219,13 +208,34 @@ Returns a string describing the model, or \"unknown\"."
     (puthash (marker-position question-marker) index ogent-completions--current-index)))
 
 (defun ogent-completions--ensure-registry (question-marker &optional destructive)
-  "Get entries for QUESTION-MARKER and guard DESTRUCTIVE actions."
-  (or (ogent-completions--cached question-marker destructive)
-      (when-let* ((entries (ogent-completions--build-registry question-marker)))
+  "Return live entries for QUESTION-MARKER and guard DESTRUCTIVE actions.
+Verify the response markers against the current question on every use.
+Refresh the ends even when only the following headline has changed."
+  (when (ogent-completions--local-marker-p question-marker)
+    (let* ((key (marker-position question-marker))
+           (entries (ogent-completions--cached question-marker destructive)))
+      (if (and entries
+               (equal (mapcar #'ogent-completion-marker entries)
+                      (ogent-completions--find-responses question-marker)))
+          (dolist (entry entries)
+            (setf (ogent-completion-end-marker entry)
+                  (ogent-completions--response-end-marker
+                   (ogent-completion-marker entry))))
+        (ogent-completions--clear-overlays entries)
+        (setq entries (ogent-completions--build-registry question-marker))
         (unless ogent-completions--registry
           (setq-local ogent-completions--registry (make-hash-table :test 'equal)))
         (ogent-completions--set-current-index question-marker 0)
-        (puthash (marker-position question-marker) entries ogent-completions--registry))))
+        (puthash key entries ogent-completions--registry))
+      (when-let* ((index (cl-position-if
+                          (lambda (entry)
+                            (and (>= (point) (ogent-completion-marker entry))
+                                 (or (< (point) (ogent-completion-end-marker entry))
+                                     (and (eobp)
+                                          (= (point) (ogent-completion-end-marker entry))))))
+                          entries)))
+        (ogent-completions--set-current-index question-marker index))
+      entries)))
 
 (defun ogent-completions--for-subtree ()
   "Get all completions for the current Question subtree.
@@ -250,7 +260,10 @@ Returns nil if not in a valid Question/Response context."
         (end (ogent-completion-end-marker completion)))
     (when (ogent-completions--local-p completion)
       (ogent-completions--clear-overlays (list completion))
-      (setf (ogent-completion-overlay completion) (make-overlay start end)))))
+      (remove-overlays start end 'ogent-completion t)
+      (let ((overlay (make-overlay start end)))
+        (overlay-put overlay 'ogent-completion t)
+        (setf (ogent-completion-overlay completion) overlay)))))
 
 (defun ogent-completions--highlight (completion)
   "Highlight COMPLETION as the current one.
@@ -489,9 +502,9 @@ If this is the last completion, leaves point at the Question headline."
         (user-error "Cancelled"))
       ;; Delete the current completion
       (ogent-completions--delete-completion current-completion)
-      ;; Invalidate and rebuild registry
+      ;; Rebuild registry.  Point may now be on the heading after them.
       (ogent-completions--invalidate-registry question-marker)
-      (let ((new-completions (ogent-completions--for-subtree)))
+      (let ((new-completions (ogent-completions--ensure-registry question-marker)))
         (if new-completions
             (progn
               ;; Adjust index if necessary
@@ -504,38 +517,6 @@ If this is the last completion, leaves point at the Question headline."
           ;; No completions left, go to Question
           (goto-char question-marker)
           (message "All completions rejected"))))))
-
-;;; Integration Hook
-
-(defun ogent-completions--on-response-complete (request)
-  "Hook function called when a response completes.
-Invalidates the completion registry so it rebuilds on next access.
-REQUEST is the `ogent-ui-request' struct."
-  ;; Only process if we're in a session buffer with Question/Response structure
-  (when (and (boundp 'ogent-session-buffer-p)
-             ogent-session-buffer-p)
-    ;; Invalidate any cached registry for the relevant Question
-    ;; The next call to ogent-completions--for-subtree will rebuild it
-    (let ((marker (and request
-                       (fboundp 'ogent-ui-request-marker)
-                       (ogent-ui-request-marker request))))
-      (when (ogent-completions--local-marker-p marker)
-        (with-current-buffer (marker-buffer marker)
-          (save-excursion
-            (goto-char marker)
-            (let ((question-marker (ogent-completions--find-question-marker)))
-              (when question-marker
-                (ogent-completions--invalidate-registry question-marker)))))))))
-
-;;; Setup
-
-(defun ogent-completions-setup ()
-  "Set up ogent-completions integration hooks."
-  (add-hook 'ogent-after-completion-hook #'ogent-completions--on-response-complete))
-
-;; Auto-setup when loaded
-(with-eval-after-load 'ogent-core
-  (ogent-completions-setup))
 
 (provide 'ogent-completions)
 

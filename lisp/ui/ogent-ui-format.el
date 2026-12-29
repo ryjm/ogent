@@ -165,6 +165,33 @@ buffer's org hierarchy."
             (replace-match (concat new-stars suffix) t t)))
         (buffer-string)))))
 
+(defun ogent-ui--insert-streamed-text (text &optional response-heading-level)
+  "Insert TEXT at point, nesting its Org headings under the Response heading.
+Headings shift by RESPONSE-HEADING-LEVEL levels, so `* Heading' becomes
+`**** Heading' and cannot break the session buffer's hierarchy.
+
+TEXT may start or end anywhere within a line.  Stars only count as a
+heading once the whitespace after them has arrived, which separates them
+from emphasis such as *bold* split across chunks.  Leave point after TEXT."
+  (if (not ogent-shift-response-headings)
+      (insert text)
+    ;; Match against the preceding stars, which TEXT may turn into a heading,
+    ;; or else one character, which tells that TEXT continues a line.
+    (let* ((before (buffer-substring-no-properties
+                    (save-excursion
+                      (skip-chars-backward "*")
+                      (if (bolp) (point) (1- (point))))
+                    (point)))
+           (extra-stars (make-string (or response-heading-level
+                                         ogent-ui--response-heading-level)
+                                     ?*)))
+      ;; Insert once and already nested.  Org re-parses the document whenever
+      ;; a top-level heading appears in it, even for a moment.
+      (insert (substring (replace-regexp-in-string
+                          "^\\*+[ \t\n]" (concat extra-stars "\\&")
+                          (concat before text) t)
+                         (length before))))))
+
 (defcustom ogent-enable-highlight-mode t
   "When non-nil, enable `gptel-highlight-mode' for response blocks.
 This provides visual highlighting for tool calls, reasoning blocks,

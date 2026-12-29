@@ -1187,6 +1187,30 @@
   ;; inline-diff is not loaded in test environment
   (should (eq (ogent-edit-inline-diff-available-p) (featurep 'inline-diff))))
 
+;;; Whole-line Conflicts
+
+(ert-deftest ogent-edit-display-test-smerge-resolves-without-a-trace ()
+  "Replace only the proposed text or restore the source on rejection."
+  (let ((source "a\nint x = foo(1);\nb\n"))
+    (pcase-dolist (`(,search ,replace ,accepted)
+                   '(("int x = foo(1);" "int x = foo(2);" "a\nint x = foo(2);\nb\n")
+                     ("foo(1)" "foo(2)" "a\nint x = foo(2);\nb\n")
+                     ("a\nint" "a\nlong" "a\nlong x = foo(1);\nb\n")
+                     ("int x = foo(1);\n" "" "a\nb\n")))
+      (dolist (accept '(t nil))
+        (with-temp-buffer
+          (insert source)
+          (let ((edit (ogent-edit-validate
+                       (make-ogent-edit :id "e" :old-text search :new-text replace
+                                        :source-buffer (current-buffer)
+                                        :status 'pending))))
+            (ogent-edit-apply-as-smerge edit)
+            (ogent-edit--track-edits (list edit))
+            (if accept (ogent-edit-accept-all) (ogent-edit-reject-all))
+            (should (equal (buffer-string) (if accept accepted source)))
+            (should (eq (ogent-edit-status edit)
+                        (if accept 'accepted 'rejected)))))))))
+
 ;;; Re-anchor Tests
 
 (ert-deftest ogent-edit-display-test-smerge-unchanged-buffer-applies-at-position ()

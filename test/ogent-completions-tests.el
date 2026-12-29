@@ -551,52 +551,6 @@
       (ogent-completions--invalidate-registry marker)
       (should-not (gethash (marker-position marker) ogent-completions--registry)))))
 
-;;; On Response Complete Hook Tests
-
-(ert-deftest ogent-completions-on-response-complete-invalidates ()
-  "ogent-completions--on-response-complete invalidates the registry."
-  (with-temp-buffer
-    (org-mode)
-    (setq ogent-completions--registry (make-hash-table :test 'equal))
-    (setq ogent-completions--current-index (make-hash-table :test 'equal))
-    ;; Set buffer-local session flag so boundp returns t
-    (setq-local ogent-session-buffer-p t)
-    (insert "** Question\nPrompt\n** Response\nContent\n")
-    ;; Find the actual Question marker position that find-question-marker
-    ;; will return by calling it from the Response heading
-    (goto-char (point-min))
-    (search-forward "** Response")
-    (beginning-of-line)
-    (let* ((response-marker (point-marker))
-           ;; Determine the question key the same way the code does
-           (question-marker (ogent-completions--find-question-marker))
-           (question-pos (and question-marker (marker-position question-marker))))
-      ;; Pre-populate registry with the correct key
-      (puthash question-pos '(dummy) ogent-completions--registry)
-      (let ((request (make-ogent-ui-request :marker response-marker)))
-        (ogent-completions--on-response-complete request)
-        ;; The registry for this question should now be invalidated
-        (should-not (gethash question-pos ogent-completions--registry))))))
-
-(ert-deftest ogent-completions-on-response-complete-nil-request ()
-  "ogent-completions--on-response-complete handles nil request gracefully."
-  (with-temp-buffer
-    (org-mode)
-    (let ((ogent-session-buffer-p t))
-      ;; Should not error with nil request
-      (ogent-completions--on-response-complete nil))))
-
-(ert-deftest ogent-completions-on-response-complete-non-session-buffer ()
-  "ogent-completions--on-response-complete is a no-op outside session buffers."
-  (with-temp-buffer
-    (org-mode)
-    (setq ogent-completions--registry (make-hash-table :test 'equal))
-    (puthash 1 '(dummy) ogent-completions--registry)
-    ;; ogent-session-buffer-p is unbound or nil
-    (ogent-completions--on-response-complete nil)
-    ;; Registry should be unchanged
-    (should (gethash 1 ogent-completions--registry))))
-
 ;;; Find Question Marker Tests (Additional)
 
 (ert-deftest ogent-completions-find-question-marker-at-question ()
@@ -892,15 +846,84 @@
       (should (< (marker-position (ogent-completion-marker c))
                  (marker-position (ogent-completion-end-marker c)))))))
 
-;;; Completions Setup Tests
+;;; Reviewing the Right Responses
 
-(ert-deftest ogent-completions-setup-adds-hook ()
-  "ogent-completions-setup adds the after-completion hook."
-  (defvar ogent-after-completion-hook nil)
-  (let ((ogent-after-completion-hook nil))
-    (ogent-completions-setup)
-    (should (memq 'ogent-completions--on-response-complete
-                  ogent-after-completion-hook))))
+(defmacro ogent-completions-tests--with-chat (text &rest body)
+  "Run BODY in an Org buffer holding TEXT, confirming every question."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (org-mode)
+     (insert ,text)
+     (goto-char (point-min))
+     (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+       ,@body)))
+
+(ert-deftest ogent-completions-review-one-buffer-only ()
+  "Keep identically positioned responses in other buffers intact."
+  (let ((chat "** Question\nWhat?\n** Response\none\n** Response 2\ntwo\n"))
+    (ogent-completions-tests--with-chat chat
+      (ogent-completion-next)
+      (let ((other (current-buffer)))
+        (ogent-completions-tests--with-chat chat
+          (ogent-completion-accept)
+          (should (equal (buffer-string) "** Question\nWhat?\n** Response\none\n")))
+        (should (equal (with-current-buffer other (buffer-string)) chat))))))
+
+(ert-deftest ogent-completions-accept-keeps-other-questions ()
+  "Preserve answers to later questions on acceptance."
+  (ogent-completions-tests--with-chat
+      "* Chat\n** Question\n1?\n** Response\none\n** Question\n2?\n** Response\ntwo\n"
+    (search-forward "1?")
+    (let ((before (buffer-string)))
+      (ogent-completion-accept)
+      (should (equal (buffer-string) before)))))
+
+(ert-deftest ogent-completions-accept-response-at-point ()
+  "Accept the response at point."
+  (ogent-completions-tests--with-chat
+      "** Question\nWhat?\n** Response\none\n** Response 2\ntwo\n"
+    (search-forward "two")
+    (ogent-completion-accept)
+    (should (equal (buffer-string) "** Question\nWhat?\n** Response 2\ntwo\n"))))
+
+(ert-deftest ogent-completions-notice-new-responses ()
+  "Include responses that arrive during review."
+  (ogent-completions-tests--with-chat
+      "** Question\nWhat?\n** Response\none\n"
+    (should (= (length (ogent-completions--for-subtree)) 1))
+    (save-excursion (goto-char (point-max)) (insert "** Response 2\ntwo\n"))
+    (ogent-completion-next)
+    (should (looking-at-p "\\*\\* Response 2"))))
+
+(ert-deftest ogent-completions-reject-keeps-headlines-added-later ()
+  "Keep a question added after the reviewed responses."
+  (ogent-completions-tests--with-chat
+      "** Question\n1?\n** Response\none\n** Response 2\ntwo\n"
+    (ogent-completion-next)
+    (save-excursion (goto-char (point-max)) (insert "** Question\n2?\n"))
+    (ogent-completion-reject)
+    (should (equal (buffer-string)
+                   "** Question\n1?\n** Response\none\n** Question\n2?\n"))
+    ;; Point moves to the remaining response, which is no longer dimmed.
+    (should (looking-at-p "\\*\\* Response\n"))
+    (should-not (seq-some (lambda (overlay) (overlay-get overlay 'face))
+                          (overlays-in (point-min) (point-max))))))
+
+(ert-deftest ogent-completions-recheck-reused-question-position ()
+  "Keep a cached question intact when another takes its old position."
+  (dolist (command '(ogent-completion-accept
+                     ogent-review-accept
+                     ogent-completion-reject))
+    (let ((original "** Question\nOld?\n** Response\na\n** Response 2\nb\n"))
+      (ogent-completions-tests--with-chat original
+        (ogent-completion-next)
+        (goto-char (point-min))
+        (insert "** Question\nNew?\n** Response\nc\n** Response 2\nd\n")
+        (goto-char (point-min))
+        (search-forward "New?")
+        (funcall command)
+        (should (string-suffix-p original (buffer-string)))
+        (should (= 3 (count-matches "^\\*\\* Response" (point-min) (point-max))))))))
 
 ;;; Cycling with Single Completion
 

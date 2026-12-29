@@ -379,7 +379,7 @@ completion, [[file:../lisp/ogent-core.el::290][ogent-notify-completion]] runs
 [[file:../lisp/ogent-core.el::615][ogent-session--ctrl-c-ctrl-c-handler]] →
 [[file:../lisp/ogent-core.el::539][ogent-session-prompt-from-question]] →
 [[file:../lisp/ogent-core.el::502][ogent-session--create-response-headline]] → =gptel-request= with the
-marker-based [[file:../lisp/ogent-core.el::584][ogent-session--stream-callback]].
+marker-based [[file:../lisp/ogent-core.el::732][ogent-session--make-callback]].
 
 Key definitions: defcustoms [[file:../lisp/ogent-core.el::58][ogent-after-request-hook]],
 [[file:../lisp/ogent-core.el::64][ogent-validate-before-send]] (default nil),
@@ -903,10 +903,11 @@ between sibling "Response" subtrees, highlight the current one, accept
 dispatches to Zen acceptance when point is inside a Zen transcript.
 
 Design: Buffer-local hashes map a Question headline's position to
-[[file:../lisp/ogent-completions.el::50][ogent-completion]] structs (id from =RESPONSE-INDEX=, model from
-properties, start/end markers, overlay). The registry builds lazily by
-scanning sibling =Response= headlines and is invalidated after mutations
-or when a new response completes.
+[[file:../lisp/ogent-completions.el::57][ogent-completion]] structs (id from =RESPONSE-INDEX=, model from
+properties, start/end markers, overlay). Every command compares the
+registry with the =Response= headlines between the question and the next
+sibling of another kind, and builds it anew when they differ. The response
+at point is the current one.
 
 Intuition: A photo contact sheet for AI answers; arrow keys flip
 between shots (others greyed and folded); "accept" keeps one print and
@@ -916,11 +917,8 @@ Trace: [[file:../lisp/ogent-completions.el::274][ogent-completion-next]] →
 [[file:../lisp/ogent-completions.el::73][ogent-completions--find-question-marker]] →
 [[file:../lisp/ogent-completions.el::163][ogent-completions--build-registry]] →
 [[file:../lisp/ogent-completions.el::256][ogent-completions--update-visual-state]]. Accept:
-[[file:../lisp/ogent-completions.el::358][ogent-completion-accept]] →
-[[file:../lisp/ogent-completions.el::333][ogent-completions--delete-completion]] per sibling. Auto-wiring: the
-=with-eval-after-load 'ogent-core= at
-[[file:../lisp/ogent-completions.el::518][lisp/ogent-completions.el:518]] adds
-[[file:../lisp/ogent-completions.el::491][ogent-completions--on-response-complete]] to the completion hook.
+[[file:../lisp/ogent-completions.el::365][ogent-completion-accept]] →
+[[file:../lisp/ogent-completions.el::340][ogent-completions--delete-completion]] per sibling.
 
 *** [[file:../lisp/ob-ogent.el::1][ob-ogent.el]]: Org Babel backend
 :PROPERTIES:
@@ -2326,10 +2324,9 @@ What realistically breaks, and where it is detected.
   =ogent-anthropic-oauth-debug=.
 
 - *Edits applied against a changed buffer.* Validation pins positions at
-  parse time; the magit-style review buffer applies without
-  re-validating ([[file:../lisp/ogent-edit-diff.el::462][ogent-edit-diff--apply-edit]]), so editing the
-  source between display and accept can replace the wrong region. The
-  smerge path is safer (markers are physical). Repeated edit IDs across
+  parse time. Every review path looks for the original text again before
+  it applies an edit ([[file:../lisp/ogent-edit-display.el::69][ogent-edit--re-anchor]]) and refuses when that text
+  is gone or no longer unique. Repeated edit IDs across
   responses (counter reset at
   [[file:../lisp/ogent-edit-format.el::65][ogent-edit--reset-counter]]) can stamp the wrong companion log
   entry.

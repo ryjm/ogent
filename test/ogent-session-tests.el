@@ -1034,6 +1034,105 @@
             (should-not save-called)))
       (kill-buffer buffer))))
 
+(defun ogent-session-tests--save (content &optional narrow-to)
+  "Save CONTENT narrowed to NARROW-TO and return its session file."
+  (with-temp-buffer
+    (org-mode)
+    (insert content)
+    (when narrow-to
+      (goto-char (point-min))
+      (search-forward narrow-to)
+      (narrow-to-region (match-beginning 0) (match-end 0)))
+    (ogent-session-save
+     (expand-file-name "session.org" ogent-session-directory))))
+
+(defun ogent-session-tests--text (file)
+  "Return the decoded text of FILE."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
+    (buffer-string)))
+
+(ert-deftest ogent-persist-interrupted-save-keeps-session ()
+  "Keep the last saved conversation and unsaved edits on write failure."
+  (let ((ogent-session-directory (ogent-test--provision-store-directory 'session)))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* Chat\nfirst\n")
+      (let ((file (ogent-session-save)))
+        (insert "second\n")
+        (ogent-test--check-interrupted-write
+         file (lambda () (should-error (ogent-session-save) :type 'file-error)))
+        (should (buffer-modified-p))
+        (should (equal (buffer-string) "* Chat\nfirst\nsecond\n"))))))
+
+(ert-deftest ogent-persist-save-load-cycles-are-stable ()
+  "Keep session text stable across repeated saves and loads."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (file (ogent-session-tests--save
+                "#+title: Kept\n#+author: me\n\n* Chat\nhello\n"))
+         (first (ogent-session-tests--text file)))
+    (save-window-excursion
+      (dotimes (_ 2)
+        (let ((buffer (ogent-session-load file)))
+          (unwind-protect
+              (with-current-buffer buffer (ogent-session-save))
+            (kill-buffer buffer)))))
+    (should (equal (ogent-session-tests--text file) first))))
+
+(ert-deftest ogent-persist-save-keeps-keywords-inside-blocks ()
+  "Preserve keywords inside a leading example block."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (body "#+begin_src org\n#+title: example\n#+end_src\n"))
+    (should (string-suffix-p
+             body (ogent-session-tests--text
+                   (ogent-session-tests--save body))))))
+
+(ert-deftest ogent-persist-save-ignores-narrowing ()
+  "Save the entire narrowed buffer with its own title."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (text (ogent-session-tests--text
+                (ogent-session-tests--save
+                 "#+title: Whole\n\n* One\nfirst\n* Two\nsecond\n" "second"))))
+    (should (string-prefix-p "#+title: Whole\n" text))
+    (should (string-search "* One\nfirst\n* Two\nsecond\n" text))))
+
+(ert-deftest ogent-persist-round-trips-binary-tool-output ()
+  "Preserve text around NULs and undecodable bytes without prompting."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (body (format "* Chat\nnul \0 raw %c café 語\n"
+                       (unibyte-char-to-multibyte 255)))
+         (file (ogent-session-tests--save body)))
+    (save-window-excursion
+      (let ((buffer (ogent-session-load file)))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (string-suffix-p body (buffer-string))))
+          (kill-buffer buffer))))))
+
+(ert-deftest ogent-session-load-keeps-unsaved-and-unrelated-buffers ()
+  "Preserve unsaved edits and unrelated session buffers on load."
+  (let* ((root (ogent-test--provision-store-directory 'session))
+         (other (file-name-as-directory (expand-file-name "other" root)))
+         (ogent-session-directory root)
+         (file (ogent-session-tests--save "* Chat\none\n"))
+         (other-file (let ((ogent-session-directory other))
+                       (ogent-session-tests--save "* Chat\ntwo\n")))
+         buffers)
+    (save-window-excursion
+      (unwind-protect
+          (let ((buffer (ogent-session-load file)))
+            (push buffer buffers)
+            (with-current-buffer buffer (insert "unsaved\n"))
+            (should (eq (ogent-session-load file) buffer))
+            (push (ogent-session-load other-file) buffers)
+            (should-not (eq (car buffers) buffer))
+            (with-current-buffer buffer
+              (should (string-suffix-p "one\nunsaved\n" (buffer-string)))
+              (ogent-session-save)
+              (should (string-suffix-p "one\nunsaved\n"
+                                       (ogent-session-tests--text file)))))
+        (mapc #'kill-buffer (delete-dups buffers))))))
+
 (provide 'ogent-session-tests)
 
 ;;; ogent-session-tests.el ends here
