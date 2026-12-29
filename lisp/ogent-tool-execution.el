@@ -244,15 +244,18 @@ Adapt native callback-last tools to the result contract."
          (effects (plist-get spec :effects))
          (function (or (plist-get spec :result-async-function) (plist-get spec :function)))
          (ledger-context (ogent-tool-execution-ledger-context))
+         ;; Keep the implementation that accepts this context across reloads.
+         (finish (symbol-function 'ogent-tool-execution-record-finish))
          (started (float-time)) finished
          (complete (lambda (data &optional failure)
                      (unless finished
                        (setq finished t)
                        (let* ((result (ogent-tool-execution--terminal-result spec args data failure))
                               (ledger-error
-                               (ogent-tool-execution-record-finish
-                                call data (unless (eq (plist-get result :error) :json-null)
-                                            (plist-get (plist-get result :error) :message))
+                               (funcall
+                                finish call data
+                                (unless (eq (plist-get result :error) :json-null)
+                                  (plist-get (plist-get result :error) :message))
                                 (- (float-time) started) effects ledger-context)))
                          (funcall callback (if ledger-error
                                                (ogent-tool-execution--ledger-failure result ledger-error)
@@ -467,6 +470,7 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
   (let* ((call (list :name (symbol-name (plist-get spec :name)) :args args))
          (effects (plist-get spec :effects))
          (ledger-context (ogent-tool-execution-ledger-context))
+         (finish (symbol-function 'ogent-tool-execution-record-finish))
          (started (float-time))
          (finished nil)
          (complete (lambda (result &optional failure)
@@ -474,8 +478,8 @@ Capture RESULT-FORMAT, defaulting to `ogent-tools-result-format'."
                        (setq finished t)
                        (let ((terminal (or result (concat "Tool error: " failure)))
                              (ledger-error
-                              (ogent-tool-execution-record-finish
-                               call result failure (- (float-time) started) effects ledger-context)))
+                              (funcall finish call result failure
+                                       (- (float-time) started) effects ledger-context)))
                          (funcall callback
                                   (ogent-tool-execution--model-text
                                    (if ledger-error

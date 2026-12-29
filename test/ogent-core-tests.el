@@ -409,7 +409,7 @@
               (should (string-match-p "Test response content"
                                       (buffer-string)))
               (should buffer-read-only))))
-      (when-let ((buf (get-buffer ogent-ask--buffer-name)))
+      (when-let* ((buf (get-buffer ogent-ask--buffer-name)))
         (kill-buffer buf)))))
 
 (ert-deftest ogent-ask-display-message-truncates ()
@@ -624,6 +624,22 @@
     (funcall callback 'abort info)
     (should (equal displayed '("one two")))
     (should (equal ogent-ask--streaming-response ""))))
+
+(ert-deftest ogent-ask-interleaved-answers-stay-separate ()
+  "Deliver each quick answer to its own display function."
+  (let* ((ogent-ask--is-streaming t)
+         (ogent-ask--streaming-response "")
+         first second
+         (a (let ((ogent-ask-display-function (lambda (text) (setq first text))))
+              (ogent-ask--make-callback)))
+         (b (let ((ogent-ask-display-function (lambda (text) (setq second text))))
+              (ogent-ask--make-callback))))
+    (funcall a "one" nil)
+    (funcall b "two" nil)
+    (funcall a "!" '(:done t))
+    (funcall b t nil)
+    (should (equal first "one!"))
+    (should (equal second "two"))))
 
 (ert-deftest ogent-ask-callback-handles-error ()
   "ogent-ask callback should handle error gracefully."
@@ -921,6 +937,27 @@
       (search-forward ":END:\n")
       (should (equal (buffer-substring (point) (point-max))
                      "Intro\n*** Part\ntext\n* Later\n")))))
+
+(ert-deftest ogent-session-empty-forks-keep-independent-streams ()
+  "Isolate interleaved forks at buffer end and retire both markers."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Question\nWhat?\n")
+    (goto-char (point-min))
+    (let* ((first (ogent-session--create-response-headline))
+           (a (ogent-session--make-callback first 1 "a"))
+           (second (ogent-session--create-response-headline))
+           (b (ogent-session--make-callback second 1 "b")))
+      (funcall b "two" '(:stream t))
+      (funcall a "on" '(:stream t))
+      (funcall b t nil)
+      (funcall a "e" '(:stream t :done t))
+      (funcall a "late" nil)
+      (should-not (marker-buffer first))
+      (should-not (marker-buffer second))
+      (should (search-forward ":END:\none\n* Response 2\n" nil t))
+      (should (search-forward ":END:\ntwo\n" nil t))
+      (should (eobp)))))
 
 (ert-deftest ogent-session-response-notifies-once ()
   "Report the end of a response, however it ends, exactly once."

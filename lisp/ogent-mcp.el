@@ -118,7 +118,8 @@ servers you fully trust."
   prompts          ; List of available prompts
   status           ; 'connecting | 'ready | 'error | 'closed
   error            ; Error message if status is 'error
-  buffer)          ; Output accumulator buffer
+  buffer           ; Output accumulator buffer
+  pending-ids)     ; Outstanding requests owned by this connection
 
 ;;; JSON-RPC Protocol
 
@@ -184,10 +185,17 @@ servers you fully trust."
                   (unless (string-blank-p line)
                     (ogent-mcp--handle-message conn line))))))
 
+(defun ogent-mcp--discard-pending (conn)
+  "Drop outstanding callbacks owned by CONN."
+  (dolist (id (ogent-mcp-connection-pending-ids conn))
+    (remhash id ogent-mcp--pending-requests))
+  (setf (ogent-mcp-connection-pending-ids conn) nil))
+
 (defun ogent-mcp--make-process-sentinel (conn)
   "Create a process sentinel for MCP connection CONN."
   (lambda (_process event)
     (let ((name (ogent-mcp-connection-name conn)))
+      (ogent-mcp--discard-pending conn)
       (cond
        ((string-match-p "finished\\|exited" event)
         (setf (ogent-mcp-connection-status conn) 'closed)
@@ -205,6 +213,12 @@ servers you fully trust."
   (when-let* ((msg (ogent-mcp--parse-message json-str)))
     (ogent-mcp--dispatch-message conn msg)))
 
+(defun ogent-mcp--forget-request (conn id)
+  "Remove the callback for request ID on CONN."
+  (setf (ogent-mcp-connection-pending-ids conn)
+        (delq id (ogent-mcp-connection-pending-ids conn)))
+  (remhash id ogent-mcp--pending-requests))
+
 (defun ogent-mcp--dispatch-message (conn msg)
   "Dispatch a parsed JSON-RPC message MSG for connection CONN."
   (let ((id (alist-get 'id msg))
@@ -214,13 +228,14 @@ servers you fully trust."
     (cond
      ;; Response to a request we made
      (id
-      (when-let* ((callback (gethash id ogent-mcp--pending-requests)))
-        (remhash id ogent-mcp--pending-requests)
+      (when-let* (((memq id (ogent-mcp-connection-pending-ids conn)))
+                  (callback (gethash id ogent-mcp--pending-requests)))
+        (ogent-mcp--forget-request conn id)
         (if error-obj
             (funcall callback nil error-obj)
           (funcall callback result nil))))
      ;; Notification from server
-     (method
+     ((and method (not (eq (ogent-mcp-connection-status conn) 'closed)))
       (ogent-mcp--handle-notification conn method (alist-get 'params msg))))))
 
 (defun ogent-mcp--handle-notification (conn method _params)
@@ -547,10 +562,15 @@ may not support explicit session termination."
   "Send a request to CONN with METHOD and PARAMS, calling CALLBACK with result.
 CALLBACK is called with (RESULT ERROR) where one is nil."
   (let* ((req (ogent-mcp--make-request method params))
-         (id (alist-get 'id req)))
-    (puthash id callback ogent-mcp--pending-requests)
-    (ogent-mcp--send conn req)
-    id))
+         (id (alist-get 'id req))
+         sent)
+    (unwind-protect
+        (progn
+          (push id (ogent-mcp-connection-pending-ids conn))
+          (puthash id callback ogent-mcp--pending-requests)
+          (ogent-mcp--send conn req)
+          (setq sent id))
+      (unless sent (ogent-mcp--forget-request conn id)))))
 
 (defun ogent-mcp--request-sync (conn method params &optional timeout)
   "Send a synchronous request to CONN with METHOD and PARAMS.
@@ -560,20 +580,36 @@ Return (RESULT . ERROR) cons cell.  Block for up to TIMEOUT seconds."
         (result nil)
         (error-result nil)
         request-id)
-    (setq request-id
-          (ogent-mcp--request conn method params
-                              (lambda (res err)
-                                (setq result res error-result err done t))))
-    ;; Wait for response
-    (let ((start-time (current-time)))
-      (while (and (not done)
-                  (< (float-time (time-subtract (current-time) start-time))
-                     timeout))
-        (accept-process-output nil 0.1)))
-    (if done
-        (cons result error-result)
-      (remhash request-id ogent-mcp--pending-requests)
-      (cons nil `((code . -32000) (message . "Request timeout"))))))
+    (unwind-protect
+        (progn
+          (setq request-id
+                (ogent-mcp--request conn method params
+                                    (lambda (res err)
+                                      (setq result res error-result err done t))))
+          (let ((deadline (+ (float-time) timeout)))
+            (while (and (not done) (gethash request-id ogent-mcp--pending-requests)
+                        (< (float-time) deadline))
+              (accept-process-output nil 0.1)))
+          (if done
+              (cons result error-result)
+            (let ((reason (if (gethash request-id ogent-mcp--pending-requests)
+                              "Request timeout" "Disconnected")))
+              (when (equal method "tools/call")
+                (setq reason
+                      (format (concat "%s for %s (request %d).  "
+                                      "Remote outcome unknown.  "
+                                      "Check the server before retrying")
+                              reason (alist-get 'name params) request-id)))
+              (cons nil `((code . -32000) (message . ,reason))))))
+      (when request-id
+        (ogent-mcp--forget-request conn request-id)
+        ;; Cancellation is advisory.  Never treat it as proof of rollback.
+        (unless (or done (equal method "initialize")
+                    (memq (ogent-mcp-connection-status conn) '(closed error)))
+          (ignore-errors
+            (ogent-mcp--send conn (ogent-mcp--make-notification
+                                   "notifications/cancelled"
+                                   `((requestId . ,request-id))))))))))
 
 (defun ogent-mcp--initialize (conn callback)
   "Send initialization handshake to CONN, calling CALLBACK when complete."
@@ -903,6 +939,8 @@ connection object; no request is sent until initialization."
                           (hash-table-keys ogent-mcp--connections)
                           nil t)))
   (when-let* ((conn (gethash server-name ogent-mcp--connections)))
+    (setf (ogent-mcp-connection-status conn) 'closed)
+    (ogent-mcp--discard-pending conn)
     (let ((proc (ogent-mcp-connection-process conn)))
       (when (and proc (process-live-p proc))
         (delete-process proc)))

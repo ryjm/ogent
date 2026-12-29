@@ -16,6 +16,7 @@
 (require 'ogent-armory-evil)
 (require 'ogent-armory-adapter)
 (require 'ogent-armory-data)
+(require 'ogent-file)
 
 (defgroup ogent-armory-settings nil
   "Armory settings, onboarding, registry import, and help."
@@ -282,24 +283,28 @@ Missing settings files return defaults without writing a file."
       (ogent-armory-settings-write directory nil :merge t))))
 
 ;;;###autoload
-(cl-defun ogent-armory-settings-write (directory settings &key merge)
+(cl-defun ogent-armory-settings-write (directory settings &key merge expected)
   "Write SETTINGS for DIRECTORY and return the settings file.
-When MERGE is non-nil, existing settings and defaults fill missing keys."
+With MERGE, fill missing keys from the latest settings and defaults.
+If EXPECTED is a (KEY VALUE) pair, reject changes to that setting."
   (let* ((root (ogent-armory-settings--root directory))
-         (file (ogent-armory-settings-file root))
-         (base (if merge
-                   (ogent-armory-settings-read root)
-                 (ogent-armory-settings-defaults root)))
-         (settings (ogent-armory-settings--plist-merge base settings))
-         (created (or (plist-get settings :created-at)
-                      (plist-get base :created-at)
-                      (ogent-armory-settings--now))))
-    (setq settings (plist-put settings :created-at created))
-    (setq settings (plist-put settings :updated-at
-                              (ogent-armory-settings--now)))
-    (setq settings (plist-put settings :path file))
-    (make-directory (file-name-directory file) t)
-    (ogent-armory--write-file file (ogent-armory-settings--format settings))
+         (file (ogent-armory-settings-file root)))
+    (ogent-file-call-with-lock
+     file
+     (lambda ()
+       (let* ((base (if (and (or merge expected) (file-exists-p file))
+                        (ogent-armory-settings--read-file file root)
+                      (ogent-armory-settings-defaults root)))
+              (merged (ogent-armory-settings--plist-merge base settings)))
+         (when (and expected
+                    (not (equal (plist-get base (car expected)) (cadr expected))))
+           (user-error "Setting changed during editing: %s" (car expected)))
+         (setf (plist-get merged :created-at) (or (plist-get merged :created-at)
+                                                  (plist-get base :created-at)
+                                                  (ogent-armory-settings--now))
+               (plist-get merged :updated-at) (ogent-armory-settings--now)
+               (plist-get merged :path) file)
+         (ogent-armory--write-file file (ogent-armory-settings--format merged)))))
     file))
 
 (defun ogent-armory-settings-update (directory &rest change)
@@ -328,8 +333,12 @@ When MERGE is non-nil, existing settings and defaults fill missing keys."
                    (read-directory-name "Armory root: "))))
      (list root (read-file-name "Import settings from: "))))
   (let ((target (ogent-armory-settings-file directory)))
-    (make-directory (file-name-directory target) t)
-    (copy-file source target t)
+    (ogent-file-call-with-lock
+     target
+     (lambda ()
+       (with-temp-buffer
+         (insert-file-contents source)
+         (ogent-file-write-atomically target))))
     (ogent-armory-settings-read directory)))
 
 (defvar ogent-armory-settings-mode-map
@@ -416,7 +425,8 @@ When MERGE is non-nil, existing settings and defaults fill missing keys."
 (defun ogent-armory-settings-edit ()
   "Edit one Armory setting in the current settings buffer."
   (interactive)
-  (let* ((settings (ogent-armory-settings-read ogent-armory-settings--root))
+  (let* ((root ogent-armory-settings--root)
+         (settings (ogent-armory-settings-read root))
          (choices (mapcar (lambda (field)
                             (cons (plist-get field :label) field))
                           ogent-armory-settings--fields))
@@ -448,7 +458,8 @@ When MERGE is non-nil, existing settings and defaults fill missing keys."
                     (_ (read-string
                         (format "%s: " (plist-get field :label))
                         (format "%s" (or current "")))))))))
-    (ogent-armory-settings-update ogent-armory-settings--root key value)
+    (ogent-armory-settings-write root (list key value) :merge t
+                                 :expected (list key current))
     (ogent-armory-settings-refresh)))
 
 (defun ogent-armory-settings-export-current ()
@@ -872,13 +883,20 @@ metadata, derived search indexes, process state, and prior backups."
                             ogent-armory-backup-directory-name root)))))
     (when (file-exists-p destination)
       (user-error "Backup destination already exists: %s" destination))
-    (make-directory destination t)
-    (dolist (entry (directory-files root t directory-files-no-dot-files-regexp))
-      (ogent-armory-backup--copy-tree
-       root
-       entry
-       (expand-file-name (file-name-nondirectory entry) destination)
-       destination))
+    (let ((parent (file-name-directory (directory-file-name
+                                        (expand-file-name destination)))))
+      (make-directory parent t)
+      (let ((stage (make-temp-file (expand-file-name ".ogent-backup-" parent) t)))
+        (unwind-protect
+            (progn
+              (dolist (entry (directory-files root t directory-files-no-dot-files-regexp))
+                (ogent-armory-backup--copy-tree
+                 root entry (expand-file-name (file-name-nondirectory entry) stage)
+                 stage))
+              (when (file-exists-p destination)
+                (user-error "Backup destination already exists: %s" destination))
+              (rename-file stage (directory-file-name destination)))
+          (when (file-directory-p stage) (delete-directory stage t)))))
     destination))
 
 ;;;###autoload

@@ -29,6 +29,45 @@ Retry brief contention, leaving an existing lock intact on timeout."
           (funcall function))
       (when acquired (delete-directory lock)))))
 
+(defun ogent-file--checkpoint (file)
+  "Return a temporary copy of FILE, or nil for a new file."
+  (when (file-exists-p file)
+    (let ((backup (make-nearby-temp-file (concat file ".ogent-"))) copied)
+      (unwind-protect
+          (progn
+            (copy-file file backup t t nil t)
+            (setq copied backup))
+        (unless copied (delete-file backup))))))
+
+(defun ogent-file-call-with-rollback (function &optional commit)
+  "Call FUNCTION with a function to checkpoint a file before each write.
+Restore the originals on error or quit.  Call COMMIT, if supplied,
+as the last step with quitting inhibited.  Return FUNCTION's result."
+  (let (backups committed)
+    (unwind-protect
+        (prog1
+            (funcall function
+                     (lambda (path)
+                       (let ((file (file-truename path)))
+                         (unless (assoc file backups)
+                           (let ((inhibit-quit t))
+                             (push (cons file (ogent-file--checkpoint file)) backups))))))
+          (let ((inhibit-quit t))
+            (when commit (funcall commit))
+            (setq committed t)))
+      (let ((inhibit-quit t))
+        (dolist (entry backups)
+          (let ((file (car entry)) (backup (cdr entry)))
+            (condition-case err
+                (cond
+                 (committed (when backup (delete-file backup)))
+                 (backup (rename-file backup file t))
+                 ((file-exists-p file) (delete-file file)))
+              (file-error
+               (display-warning 'ogent
+                                (format "Check %s and backup %s: %s"
+                                        file backup (error-message-string err)))))))))))
+
 (defun ogent-file-write-atomically (file &optional modes)
   "Replace FILE with the current buffer, using MODES when supplied.
 Follow symbolic links.  Preserve existing permissions by default and

@@ -87,6 +87,22 @@ CAPTURE is set to the prompt string the executor sent."
                      "MODEL REPLY"))
       (should (equal sent "Say hi")))))
 
+(ert-deftest ob-ogent-quit-cancels-the-pending-request ()
+  "Cancel the Babel request exactly once when the wait is interrupted."
+  (let (sent cancelled)
+    (ob-ogent-tests--with-stub-request sent
+      (cl-letf (((symbol-function 'ogent-gptel-request)
+                 (lambda (prompt &rest _) (setq sent prompt) 'request))
+                ((symbol-function 'accept-process-output)
+                 (lambda (&rest _) (signal 'quit nil)))
+                ((symbol-function 'ogent-gptel-cancel)
+                 (lambda (handle buffer) (push (cons handle buffer) cancelled))))
+        (should (eq 'quit (condition-case nil
+                              (ob-ogent--request-sync "gpt-5.5" nil "hi")
+                            (quit 'quit))))
+        (should (equal sent "hi"))
+        (should (equal cancelled (list (cons 'request (current-buffer)))))))))
+
 (ert-deftest ob-ogent-execute-waits-past-reasoning ()
   "Wait for the reply after an intermediate reasoning payload."
   (let ((prompt nil))

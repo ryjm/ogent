@@ -108,6 +108,7 @@ timeout or an error response."
   (let* ((model (ogent-models-ensure model-id))
          (backend (ogent-gptel-resolve-backend model))
          (done nil) (result nil) (failure nil) (handle nil)
+         (buffer (current-buffer))
          (gptel-backend backend)
          (gptel-model model-id)
          (gptel-stream nil)
@@ -135,15 +136,15 @@ timeout or an error response."
 						  (or (plist-get info :error)
 						      (plist-get info :status)
 						      "no response")))))))
-    (let ((deadline (+ (float-time) ob-ogent-timeout)))
-      (while (and (not done) (< (float-time) deadline))
-        (accept-process-output nil 0.1)))
-    (cond
-     ((not done)
-      (ogent-gptel-cancel handle (current-buffer))
-      (user-error "Ob-ogent: request timed out after %ds" ob-ogent-timeout))
-     (failure (user-error "Ob-ogent: %s" failure))
-     (t (string-trim (or result ""))))))
+    (unwind-protect
+        (let ((deadline (+ (float-time) ob-ogent-timeout)))
+          (while (and (not done) (< (float-time) deadline))
+            (accept-process-output nil 0.1))
+          (unless done
+            (user-error "Ob-ogent: request timed out after %ds" ob-ogent-timeout)))
+      (unless done (ogent-gptel-cancel handle buffer)))
+    (when failure (user-error "Ob-ogent: %s" failure))
+    (string-trim (or result ""))))
 
 ;;;###autoload
 (defun org-babel-execute:ogent (body params)

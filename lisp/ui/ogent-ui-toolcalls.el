@@ -338,6 +338,7 @@ Uses the :async-function and :async-callback-style from the tool spec."
         (let* ((tool-call (ogent-ui--tool-ledger-call tool-name tool-args))
                (effects (plist-get spec :effects))
                (ledger-context (ogent-tool-execution-ledger-context))
+               (finish (symbol-function 'ogent-tool-execution-record-finish))
                (start (current-time))
                finished
                (callback
@@ -345,8 +346,8 @@ Uses the :async-function and :async-callback-style from the tool spec."
                   (unless finished
                     (when (memq type '(done error))
                       (setq finished t)
-                      (when-let* ((err (ogent-tool-execution-record-finish
-                                        tool-call (and (eq type 'done) data)
+                      (when-let* ((err (funcall
+                                        finish tool-call (and (eq type 'done) data)
                                         (and (eq type 'error) (format "%s" data))
                                         (float-time (time-subtract (current-time) start))
                                         effects ledger-context)))

@@ -327,6 +327,9 @@ never 0, because 0 lies while NULL renders as \"-\"."
 
 ;;; Completion Tracking
 
+(defvar ogent-analytics--stamp-function nil
+  "Function to link a completion to the current transcript before commit.")
+
 (defvar ogent-analytics--pending-completion nil
   "Currently pending completion being tracked.")
 
@@ -351,7 +354,8 @@ never 0, because 0 lies while NULL renders as \"-\"."
   question-preview      ; First 200 chars of question
   response-preview      ; First 200 chars of response
   cost-usd              ; Estimated cost in USD (nil when unpriced)
-  fanout-group)         ; Fan-out group id (nil for plain requests)
+  fanout-group          ; Fan-out group id (nil for plain requests)
+  db)                   ; Connection that owns the row ID
 
 (defun ogent-analytics--truncate (text max-len)
   "Truncate TEXT to MAX-LEN characters."
@@ -407,8 +411,10 @@ completion struct, or nil when `ogent-analytics-enabled' is nil."
                         :cost-usd (ogent-analytics--completion-cost
                                    model prompt-tokens response-tokens)
                         :fanout-group fanout-group)))
-      ;; Save to database
-      (ogent-analytics--save-completion completion)
+      (if ogent-analytics--stamp-function
+          (ogent-analytics--save-linked-completion
+           completion ogent-analytics--stamp-function)
+        (ogent-analytics--save-completion completion))
       ;; Store as pending for rating
       (setq ogent-analytics--pending-completion completion)
       ;; Reset timing
@@ -416,9 +422,26 @@ completion struct, or nil when `ogent-analytics-enabled' is nil."
       (setq ogent-analytics--first-token-time nil)
       completion)))
 
-(defun ogent-analytics--save-completion (completion)
-  "Save COMPLETION to database, updating its ID."
+(defun ogent-analytics--save-linked-completion (completion stamp)
+  "Save COMPLETION and call STAMP in the current transcript before commit."
   (when-let* ((db (ogent-analytics--get-db)))
+    (let ((ogent-analytics--stamp-function nil)
+          (inhibit-quit t)
+          committed)
+      (atomic-change-group
+        (sqlite-execute db "BEGIN IMMEDIATE")
+        (unwind-protect
+            (progn
+              (ogent-analytics--save-completion completion db)
+              (funcall stamp completion)
+              (sqlite-execute db "COMMIT")
+              (setq committed t))
+          (unless committed
+            (sqlite-execute db "ROLLBACK")))))))
+
+(defun ogent-analytics--save-completion (completion &optional connection)
+  "Save COMPLETION using CONNECTION or the current project database."
+  (when-let* ((db (or connection (ogent-analytics--get-db))))
     (sqlite-execute db "
       INSERT INTO completions (
         session_id, model, prompt_template,
@@ -444,11 +467,13 @@ completion struct, or nil when `ogent-analytics-enabled' is nil."
                      (ogent-analytics-completion-cost-usd completion)
                      (ogent-analytics-completion-fanout-group completion)))
     (when-let* ((result (sqlite-select db "SELECT last_insert_rowid()")))
-      (setf (ogent-analytics-completion-id completion) (caar result)))))
+      (setf (ogent-analytics-completion-id completion) (caar result)
+            (ogent-analytics-completion-db completion) db))))
 
 (defun ogent-analytics--update-completion (completion)
   "Update existing COMPLETION in database."
-  (when-let* ((db (ogent-analytics--get-db))
+  (when-let* ((db (and ogent-analytics-enabled
+                       (ogent-analytics-completion-db completion)))
               (id (ogent-analytics-completion-id completion)))
     (sqlite-execute db "
       UPDATE completions SET
@@ -521,12 +546,15 @@ Signal `user-error' when the analytics database is unavailable."
   (let ((db (ogent-analytics--get-db)))
     (unless db
       (user-error "Analytics database unavailable"))
-    (sqlite-execute
-     db "UPDATE completions SET rating = ?, outcome = 'rated' WHERE id = ?"
-     (list rating id))
+    (unless (= 1 (sqlite-execute
+                  db "UPDATE completions SET rating = ?, outcome = 'rated' WHERE id = ?"
+                  (list rating id)))
+      (user-error "No analytics completion with ID %d" id))
     ;; Keep the in-memory pending struct coherent when it covers the
     ;; row just rated.
     (when (and ogent-analytics--pending-completion
+               (eq db (ogent-analytics-completion-db
+                       ogent-analytics--pending-completion))
                (eql (ogent-analytics-completion-id
                      ogent-analytics--pending-completion)
                     id))

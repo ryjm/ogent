@@ -136,7 +136,7 @@ Checks multiple possible locations for Doom/Spacemacs compatibility."
   "Current OAuth tokens plist, or nil if not authenticated.")
 
 (defvar ogent-anthropic-oauth--pending-save nil
-  "Unsaved (TOKENS . PREVIOUS-REFRESH) pair for a conditional retry.")
+  "Unsaved (TOKENS . PREVIOUS-TOKENS) pair for a conditional retry.")
 
 (defvar ogent-anthropic-oauth--mode nil
   "Current auth mode: `max' for bearer tokens, `console' for API key.")
@@ -199,13 +199,25 @@ Return plist (:verifier VERIFIER :challenge CHALLENGE)."
       (ogent-file-write-atomically file #o600))
     tokens))
 
-(defun ogent-anthropic-oauth--save-login (tokens)
-  "Save new login TOKENS under the same lock used for refreshes."
+(defun ogent-anthropic-oauth--store-state ()
+  "Return the token file and both credential records before prompting."
+  (let ((file (ogent-anthropic-oauth--token-file))
+        (disk (ogent-anthropic-oauth--restore-tokens)))
+    (when (and (not disk) (file-exists-p file))
+      (user-error "Cannot read token file"))
+    (list file ogent-anthropic-oauth--tokens disk)))
+
+(defun ogent-anthropic-oauth--update-login (state &optional tokens)
+  "Save TOKENS or log out if the store still matches STATE."
   (ogent-file-call-with-lock
-   (ogent-anthropic-oauth--token-file)
+   (car state)
    (lambda ()
-     (prog1 (ogent-anthropic-oauth--save-tokens tokens)
-       (setq ogent-anthropic-oauth--pending-save nil)))))
+     (unless (equal state (ogent-anthropic-oauth--store-state))
+       (user-error "Credentials changed during authorization"))
+     (if tokens
+         (prog1 (ogent-anthropic-oauth--save-tokens tokens)
+           (setq ogent-anthropic-oauth--pending-save nil))
+       (ogent-anthropic-oauth--clear-tokens)))))
 
 (defun ogent-anthropic-oauth--clear-tokens ()
   "Clear all stored tokens."
@@ -342,10 +354,9 @@ Return API key string."
 
 ;;; Token Management
 
-(defun ogent-anthropic-oauth--sync-refresh (refresh &optional updated)
-  "Reconcile REFRESH with memory and disk after a refresh attempt.
-Save UPDATED only over the previous grant.  Without UPDATED, clear
-only the rejected grant.  Never hold the file lock during HTTP."
+(defun ogent-anthropic-oauth--sync-refresh (previous &optional updated)
+  "Replace PREVIOUS credentials with UPDATED or clear a rejected grant.
+Compare the full record because access tokens can change without rotation."
   (let ((file (ogent-anthropic-oauth--token-file)))
     (condition-case nil
         (ogent-file-call-with-lock
@@ -355,14 +366,13 @@ only the rejected grant.  Never hold the file lock during HTTP."
                  (memory ogent-anthropic-oauth--tokens))
              (cond
               ;; A nested request or login replaced our in-memory grant.
-              ((if updated (not (eq memory updated))
-                 (not (equal refresh (plist-get memory :refresh-token)))))
-              ((and disk (not (equal refresh (plist-get disk :refresh-token))))
+              ((not (eq memory (or updated previous))))
+              ((and (not disk) (file-exists-p file))
+               (error "Cannot read token file"))
+              ((not (equal disk previous))
                (setq ogent-anthropic-oauth--tokens disk
                      ogent-anthropic-oauth--mode (plist-get disk :mode)
                      ogent-anthropic-oauth--pending-save nil))
-              ((and (not disk) (file-exists-p file))
-               (error "Cannot read token file"))
               (updated
                (ogent-anthropic-oauth--save-tokens updated)
                (setq ogent-anthropic-oauth--pending-save nil))
@@ -389,6 +399,10 @@ replacement has also expired.  Keep unsaved rotations in memory."
     (while (and (> attempts 0)
                 (ogent-anthropic-oauth--expired-p ogent-anthropic-oauth--tokens))
       (let* ((tokens ogent-anthropic-oauth--tokens)
+             (previous (if ogent-anthropic-oauth--pending-save
+                           (cdr ogent-anthropic-oauth--pending-save)
+                         (and (file-exists-p (ogent-anthropic-oauth--token-file))
+                              tokens)))
              (refresh (plist-get tokens :refresh-token)))
         (condition-case nil
             (let ((new (ogent-anthropic-oauth--refresh-token refresh))
@@ -398,14 +412,12 @@ replacement has also expired.  Keep unsaved rotations in memory."
                 (setf (plist-get updated :api-key) (plist-get new :access-token)
                       (plist-get updated :refresh-token) (plist-get new :refresh-token)
                       (plist-get updated :expires-at) (plist-get new :expires-at))
-                (let ((previous (or (cdr ogent-anthropic-oauth--pending-save) refresh)))
-                  (setq ogent-anthropic-oauth--tokens updated
-                        ogent-anthropic-oauth--pending-save (cons updated previous))
-                  (ogent-anthropic-oauth--sync-refresh previous updated))))
+                (setq ogent-anthropic-oauth--tokens updated
+                      ogent-anthropic-oauth--pending-save (cons updated previous))
+                (ogent-anthropic-oauth--sync-refresh previous updated)))
           (ogent-anthropic-oauth-refresh-rejected
-           (ogent-anthropic-oauth--sync-refresh refresh)
-           (setq attempts (if (equal refresh (plist-get ogent-anthropic-oauth--tokens
-                                                        :refresh-token))
+           (ogent-anthropic-oauth--sync-refresh tokens)
+           (setq attempts (if (equal tokens ogent-anthropic-oauth--tokens)
                               0
                             (1- attempts))))
           (error
@@ -460,7 +472,8 @@ Opens browser for authorization, then prompts for the authorization code."
                   nil t nil nil "max"))))
   
   ;; Generate OAuth URL
-  (pcase-let* ((`(:url ,url :verifier ,verifier)
+  (pcase-let* ((state (ogent-anthropic-oauth--store-state))
+               (`(:url ,url :verifier ,verifier)
                 (ogent-anthropic-oauth--authorization-url mode)))
     
     ;; Copy URL to clipboard
@@ -488,7 +501,8 @@ Opens browser for authorization, then prompts for the authorization code."
               (let ((api-key (ogent-anthropic-oauth--create-api-key
                               (plist-get token-data :access-token))))
                 (setq ogent-anthropic-oauth--tokens
-                      (ogent-anthropic-oauth--save-login
+                      (ogent-anthropic-oauth--update-login
+                       state
                        (list :mode 'console
                              :type 'auth/token
                              :api-key api-key
@@ -499,7 +513,8 @@ Opens browser for authorization, then prompts for the authorization code."
              ;; Max mode: store refresh token for auto-renewal
              ((eq mode 'max)
               (setq ogent-anthropic-oauth--tokens
-                    (ogent-anthropic-oauth--save-login
+                    (ogent-anthropic-oauth--update-login
+                     state
                      (list :mode 'max
                            :type 'auth/oauth
                            :api-key (plist-get token-data :access-token)
@@ -519,10 +534,10 @@ Opens browser for authorization, then prompts for the authorization code."
   (interactive)
   (if (not ogent-anthropic-oauth--tokens)
       (message "Not logged in to Anthropic OAuth")
-    (when (yes-or-no-p "Clear Anthropic OAuth tokens? ")
-      (ogent-file-call-with-lock
-       (ogent-anthropic-oauth--token-file) #'ogent-anthropic-oauth--clear-tokens)
-      (message "Cleared Anthropic OAuth tokens"))))
+    (let ((state (ogent-anthropic-oauth--store-state)))
+      (when (yes-or-no-p "Clear Anthropic OAuth tokens? ")
+        (ogent-anthropic-oauth--update-login state)
+        (message "Cleared Anthropic OAuth tokens")))))
 
 ;;;###autoload
 (defun ogent-anthropic-status ()

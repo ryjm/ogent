@@ -61,9 +61,12 @@ Signal an error if cancellation fails so callers cannot retry prematurely."
   (if (and handle (boundp 'gptel--request-alist))
       (let ((entries (seq-filter (lambda (entry) (eq (cadr entry) handle))
                                  gptel--request-alist)))
-        (dolist (entry entries)
-          (ogent-gptel--abort-transports (list entry) (cddr entry))
-          (setq gptel--request-alist (delq entry gptel--request-alist)))
+        ;; One abort can unregister every transport for the handle.
+        (ogent-gptel--abort-transports
+         entries (lambda ()
+                   (dolist (entry entries)
+                     (funcall (cddr entry))
+                     (setq gptel--request-alist (delq entry gptel--request-alist)))))
         (when (fboundp 'gptel--fsm-transition)
           (gptel--fsm-transition handle 'ABRT)))
     (when (fboundp 'gptel-abort)

@@ -43,7 +43,7 @@
 (declare-function ogent-analytics-record-completion "ogent-analytics")
 ;; Struct accessors (fileonly: cl-defstruct-generated)
 (declare-function ogent-analytics-completion-id "ogent-analytics" t t)
-(declare-function ogent-analytics-completion-p "ogent-analytics" t t)
+(defvar ogent-analytics--stamp-function)
 
 ;; Provider login offer (autoloaded command).
 (autoload 'ogent-onboard-login-different-provider "ogent-onboard" nil t)
@@ -1219,32 +1219,20 @@ plain request is stamped on its Request headline (the request block
 drawer); a fan-out member is stamped on its own Response headline
 instead, because the group shares one Request headline and per-member
 ids must not overwrite each other."
-  (when-let* ((id (and (fboundp 'ogent-analytics-completion-p)
-                       ;; Test stubs may return non-struct values;
-                       ;; only a real completion carries a row id.
-                       (ogent-analytics-completion-p completion)
-                       (ogent-analytics-completion-id completion)))
-              (marker (ogent-ui-request-request-heading-pos request)))
-    (when (and (ogent-ui--response-owned-p request)
-               (markerp marker)
-               (marker-position marker)
-               (buffer-live-p (marker-buffer marker)))
-      (with-current-buffer (marker-buffer marker)
-        (org-with-wide-buffer
-         (goto-char marker)
-         (if (not (plist-get (ogent-ui-request-context request)
-                             :fanout-group))
-             (org-entry-put (point) "OGENT_COMPLETION_ID"
-                            (number-to-string id))
-           (let ((bound (save-excursion (org-end-of-subtree t t) (point)))
-                 (model-id (plist-get (ogent-ui-request-model request) :id)))
-             (when (and model-id
-                        (re-search-forward
-                         (format "^\\*+ Response (%s)$"
-                                 (regexp-quote model-id))
-                         bound t))
-               (org-entry-put (point) "OGENT_COMPLETION_ID"
-                              (number-to-string id))))))))))
+  (let ((marker (if (plist-get (ogent-ui-request-context request) :fanout-group)
+                    (ogent-ui-request-response-pos request)
+                  (ogent-ui-request-request-heading-pos request)))
+        (id (number-to-string (ogent-analytics-completion-id completion))))
+    (unless (and (ogent-ui--response-owned-p request)
+                 (markerp marker) (eq (marker-buffer marker) (current-buffer)))
+      (error "Lost the analytics heading for this response"))
+    (org-with-wide-buffer
+     (goto-char marker)
+     (unless (org-at-heading-p)
+       (error "Missing analytics heading"))
+     (org-entry-put nil "OGENT_COMPLETION_ID" id)
+     (unless (equal id (org-entry-get nil "OGENT_COMPLETION_ID"))
+       (error "Could not link analytics completion %s" id)))))
 
 (defun ogent-ui--polish-response (request)
   "Fontify REQUEST's finished response and align its Org tables."
@@ -1305,10 +1293,12 @@ Skip provider fallback when NO-RECOVERY is non-nil."
       ;; Analytics is a side channel: never let it break request close.
       (when (fboundp 'ogent-analytics-record-completion)
         (condition-case err
-            (ogent-ui--stamp-completion-id
-             request
-             (apply #'ogent-analytics-record-completion
-                    (ogent-ui--analytics-completion-args request)))
+            (with-current-buffer (ogent-ui-request-buffer request)
+              (let ((ogent-analytics--stamp-function
+                     (when (ogent-ui-request-request-heading-pos request)
+                       (apply-partially #'ogent-ui--stamp-completion-id request))))
+                (apply #'ogent-analytics-record-completion
+                       (ogent-ui--analytics-completion-args request))))
           (error
            (message "ogent-analytics: failed to record completion: %s"
                     (error-message-string err))))))

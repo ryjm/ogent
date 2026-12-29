@@ -452,7 +452,7 @@
                   ;; Content should be identical
                   (with-current-buffer inc-buf
                     (should (string= full-content (buffer-string)))))))))
-      (when-let ((buf (get-buffer "*ogent-codemap-test-inc*")))
+      (when-let* ((buf (get-buffer "*ogent-codemap-test-inc*")))
         (kill-buffer buf)))))
 
 (ert-deftest ogent-codemap-snapshot-updates ()
@@ -465,7 +465,7 @@
           (ogent-codemap--render-full)
           (should ogent-codemap--last-file-snapshot)
           (should (> (length ogent-codemap--last-file-snapshot) 0)))
-      (when-let ((buf (get-buffer "*ogent-codemap-test-snap*")))
+      (when-let* ((buf (get-buffer "*ogent-codemap-test-snap*")))
         (kill-buffer buf))
       (setq ogent-codemap--last-file-snapshot nil))))
 
@@ -918,6 +918,33 @@
                        (and (eq final t) "* Codemap")))
         (should (zerop (hash-table-count ogent-codemap--pending-requests)))))))
 
+(ert-deftest ogent-codemap-interrupted-setup-releases-both-reservations ()
+  "Retry after setup exits and ignore late callbacks from that attempt."
+  (let ((ogent-codemap--task-cache (make-hash-table :test 'equal))
+        (ogent-codemap--task-handles (make-hash-table :test 'equal))
+        (ogent-codemap--pending-requests (make-hash-table :test 'equal))
+        (handle "codemap-task:retry")
+        callbacks)
+    (cl-letf (((symbol-function 'ogent-codemap--cache-key) #'identity)
+              ((symbol-function 'ogent-codemap--send-task)
+               (lambda (_task callback)
+                 (push callback callbacks)
+                 (when (= 1 (length callbacks)) (signal 'quit nil)))))
+      (should (eq 'quit (condition-case nil
+                            (ogent-codemap-resolve-task-handle handle)
+                          (quit 'quit))))
+      (should (hash-table-empty-p ogent-codemap--task-handles))
+      (should (hash-table-empty-p ogent-codemap--pending-requests))
+      (should-not (ogent-codemap-resolve-task-handle handle))
+      (funcall (cadr callbacks) "stale" '(:done t))
+      (should-not (ogent-codemap-resolve-task-handle handle))
+      (should (= 2 (length callbacks)))
+      (funcall (car callbacks) "fresh" '(:done t))
+      (funcall (car callbacks) "duplicate" '(:done t))
+      (should (equal "fresh" (ogent-codemap-resolve-task-handle handle)))
+      (should (hash-table-empty-p ogent-codemap--task-handles))
+      (should (hash-table-empty-p ogent-codemap--pending-requests)))))
+
 (ert-deftest ogent-codemap-display-task-codemap-creates-buffer ()
   "Display task codemap creates org buffer with content."
   (let ((ogent-codemap--task-buffer-name "*ogent-codemap-test-task*"))
@@ -933,7 +960,7 @@
               (should (string-match-p "Codemap: test task" (buffer-string)))
               (should (string= ogent-codemap--current-task "test task"))
               (should buffer-read-only))))
-      (when-let ((buf (get-buffer "*ogent-codemap-test-task*")))
+      (when-let* ((buf (get-buffer "*ogent-codemap-test-task*")))
         (kill-buffer buf)))))
 
 (ert-deftest ogent-codemap-resolve-task-handle-cached ()

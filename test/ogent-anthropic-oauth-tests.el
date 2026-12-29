@@ -717,6 +717,31 @@
     (should (eq ogent-anthropic-oauth--tokens new))
     (should (equal (ogent-anthropic-oauth--restore-tokens) old))))
 
+(ert-deftest ogent-oauth-test-refresh-preserves-unrotated-replacement ()
+  "Keep newer credentials even when both attempts use the same grant."
+  (dolist (location '(memory disk))
+    (dolist (reply '((:error "invalid_grant") (:access_token "late")))
+      (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+             (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+             (ogent-anthropic-oauth--mode 'max)
+             (ogent-anthropic-oauth--pending-save nil)
+             (old '(:type auth/oauth :api-key "old" :refresh-token "same"
+                          :expires-at 0))
+             (new '(:type auth/oauth :api-key "new" :refresh-token "same"
+                          :expires-at 9999999999))
+             (ogent-anthropic-oauth--tokens old))
+        (ogent-anthropic-oauth--save-tokens old)
+        (cl-letf (((symbol-function 'ogent-anthropic-oauth--url-retrieve-sync)
+                   (lambda (&rest _)
+                     (if (eq location 'disk)
+                         (ogent-anthropic-oauth--save-tokens new)
+                       (setq ogent-anthropic-oauth--tokens new))
+                     reply)))
+          (should (equal "new" (ogent-anthropic-oauth--ensure-valid-token))))
+        (should (equal (ogent-anthropic-oauth--restore-tokens)
+                       (if (eq location 'disk) new old)))
+        (should-not ogent-anthropic-oauth--pending-save)))))
+
 (ert-deftest ogent-oauth-test-rejection-bounds-expired-replacements ()
   "Retry an expired replacement once and retain further rotations."
   (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
@@ -769,7 +794,8 @@
          (ogent-anthropic-oauth--mode 'max)
          (ogent-anthropic-oauth--tokens
           '(:type auth/oauth :api-key "unsaved" :refresh-token "second"))
-         (ogent-anthropic-oauth--pending-save (cons ogent-anthropic-oauth--tokens "first"))
+         (ogent-anthropic-oauth--pending-save
+          (cons ogent-anthropic-oauth--tokens '(:refresh-token "first")))
          (new '(:mode max :type auth/oauth :api-key "new" :refresh-token "third")))
     (ogent-anthropic-oauth--save-tokens new)
     (should (equal (ogent-anthropic-oauth--ensure-valid-token) "new"))
@@ -911,10 +937,24 @@
       (should-not ogent-anthropic-oauth--tokens)
       (should-not ogent-anthropic-oauth--mode))))
 
+(ert-deftest ogent-oauth-test-logout-preserves-concurrent-login ()
+  "Reject a stale confirmation after another process replaces credentials."
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--tokens '(:mode max :api-key "old"))
+         (new '(:mode max :api-key "new")))
+    (ogent-anthropic-oauth--save-tokens ogent-anthropic-oauth--tokens)
+    (cl-letf (((symbol-function 'yes-or-no-p)
+               (lambda (_prompt) (ogent-anthropic-oauth--save-tokens new) t)))
+      (should-error (ogent-anthropic-logout) :type 'user-error))
+    (should (equal new (ogent-anthropic-oauth--restore-tokens)))))
+
 (ert-deftest ogent-oauth-test-logout-cancelled ()
   "Test logout does not clear tokens when user declines."
-  (let ((ogent-anthropic-oauth--tokens '(:mode max :api-key "test"))
-        (ogent-anthropic-oauth--mode 'max))
+  (let* ((dir (ogent-test--provision-store-directory 'anthropic-oauth))
+         (ogent-anthropic-oauth--token-file (expand-file-name "tokens.el" dir))
+         (ogent-anthropic-oauth--tokens '(:mode max :api-key "test"))
+         (ogent-anthropic-oauth--mode 'max))
     (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) nil)))
       (ogent-anthropic-logout)
       ;; Tokens should still be there

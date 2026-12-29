@@ -17,6 +17,7 @@
 (require 'browse-url)
 (require 'ogent-armory)
 (require 'ogent-armory-evil)
+(require 'ogent-file)
 
 (defgroup ogent-armory-data nil
   "Armory data browser and page operations."
@@ -195,47 +196,131 @@ Use PATH, KIND, TAGS, and BODY to seed page metadata and content."
                          (org-entry-get nil "OGENT_UPDATED_AT"))
             :body (ogent-armory--heading-body)))))
 
-(defun ogent-armory-page--set-title (file title)
-  "Set FILE title metadata and first Org heading to TITLE."
-  (let ((buffer (find-file-noselect file)))
-    (with-current-buffer buffer
-      (org-mode)
-      (goto-char (point-min))
-      (if (re-search-forward "^#\\+title:.*$" nil t)
-          (replace-match (format "#+title: %s" title) t t)
-        (goto-char (point-min))
-        (insert (format "#+title: %s\n\n" title)))
-      (goto-char (point-min))
-      (unless (re-search-forward org-heading-regexp nil t)
-        (goto-char (point-max))
-        (insert (format "\n* %s\n" title)))
-      (org-back-to-heading t)
-      (org-edit-headline title)
-      (org-entry-put nil "OGENT_TITLE" title)
-      (org-entry-put nil "OGENT_UPDATED_AT" (ogent-armory-page--iso-now))
-      (save-buffer))))
+(defun ogent-armory-page--set-title (title)
+  "Set the current page title and first Org heading to TITLE."
+  (goto-char (point-min))
+  (if (re-search-forward "^#\\+title:.*$" nil t)
+      (replace-match (format "#+title: %s" title) t t)
+    (goto-char (point-min))
+    (insert (format "#+title: %s\n\n" title)))
+  (goto-char (point-min))
+  (unless (re-search-forward org-heading-regexp nil t)
+    (goto-char (point-max))
+    (insert (format "\n* %s\n" title)))
+  (org-back-to-heading t)
+  (org-edit-headline title)
+  (org-entry-put nil "OGENT_TITLE" title))
 
-(defun ogent-armory-page--rewrite-links (root old-file new-file)
-  "Rewrite Org file links from OLD-FILE to NEW-FILE under ROOT."
-  (let ((old-relative (file-relative-name old-file root))
-        (new-relative (file-relative-name new-file root)))
-    (dolist (file (ogent-armory-org-files root))
-      (when (file-readable-p file)
-        (let ((buffer (find-file-noselect file)))
-          (with-current-buffer buffer
-            (goto-char (point-min))
-            (org-element-map (org-element-parse-buffer) 'link
-              (lambda (link)
-                (when (and (equal (org-element-property :type link) "file")
-                           (equal (org-element-property :path link)
-                                  old-relative))
-                  (goto-char (org-element-property :begin link))
-                  (let ((end (or (org-element-property :contents-begin link)
-                                 (org-element-property :end link))))
-                    (when (search-forward old-relative end t)
-                      (replace-match new-relative t t))))))
-            (when (buffer-modified-p)
-              (save-buffer))))))))
+(defun ogent-armory-page--rewrite-links (file old new)
+  "Update links in FILE for the move from OLD to NEW.
+Resolve relative links from their containing page, including links
+out of the page being moved.  Edit backwards to preserve parse positions."
+  (let ((from (file-name-directory file))
+        (to (file-name-directory (if (equal file old) new file))))
+    (dolist (link (nreverse (org-element-map (org-element-parse-buffer) 'link
+                              #'identity)))
+      (when-let* (((equal (org-element-property :type link) "file"))
+                  (path (org-element-property :path link))
+                  ((not (string-empty-p path)))
+                  (target (expand-file-name path from))
+                  ((or (equal target old)
+                       (and (not (equal from to))
+                            (not (file-name-absolute-p path))))))
+        (let ((replacement (if (file-name-absolute-p path)
+                               new
+                             (file-relative-name
+                              (if (equal target old) new target) to))))
+          (goto-char (org-element-property :begin link))
+          (when (and (looking-at-p "\\[\\[\\.\\.?/")
+                     (not (string-match-p "\\`\\.\\.?/" replacement)))
+            (setq replacement (concat "./" replacement)))
+          (unless (search-forward path (or (org-element-property :contents-begin link)
+                                           (org-element-property :end link))
+                                  t)
+            (user-error "Cannot rewrite link to %s in %s" path file))
+          (replace-match replacement t t))))))
+
+(defun ogent-armory-page--check-file (file)
+  "Refuse to replace FILE when it is read-only or has unsaved edits."
+  (let ((buffer (find-buffer-visiting file)))
+    (when (or (file-symlink-p file) (not (file-writable-p file))
+              (and buffer (or (buffer-modified-p buffer)
+                              (buffer-local-value 'buffer-read-only buffer)
+                              (not (verify-visited-file-modtime buffer)))))
+      (user-error "Cannot update modified or read-only page: %s" file))
+    buffer))
+
+(defun ogent-armory-page--relocate (root old new &optional title)
+  "Move OLD to NEW under ROOT, optionally renaming its TITLE.
+Prepare all edits in temporary buffers.  Keep original files for rollback
+until the last write and the rename have both succeeded."
+  (unless (file-regular-p old)
+    (user-error "Armory page not found: %s" old))
+  (let ((move (not (equal old new))) changes)
+    (when (and move (or (file-exists-p new) (file-symlink-p new)
+                        (get-file-buffer new)))
+      (user-error "Target page already exists: %s" new))
+    (dolist (file (cons old (and move
+				 (seq-filter #'file-regular-p
+                                             (remove old (ogent-armory-org-files root))))))
+      ;; A draft may be the only place an incoming link exists.
+      (when-let* ((visitor (and move (find-buffer-visiting file)))
+                  ((buffer-modified-p visitor)))
+        (with-temp-buffer
+          (insert (with-current-buffer visitor
+                    (save-restriction
+                      (widen)
+                      (buffer-substring-no-properties (point-min) (point-max)))))
+          (ogent-armory--org-mode)
+          (set-buffer-modified-p nil)
+          (ogent-armory-page--rewrite-links file old new)
+          (when (buffer-modified-p)
+            (user-error "Unsaved links in %s" file))))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (let ((coding last-coding-system-used)
+              (original (buffer-string)))
+          (ogent-armory--org-mode)
+          (when move (ogent-armory-page--rewrite-links file old new))
+          (when (equal file old)
+            (if title
+                (ogent-armory-page--set-title title)
+              (goto-char (point-min))
+              (unless (re-search-forward org-heading-regexp nil t)
+                (user-error "No Org heading found in %s" old))
+              (org-entry-put nil "OGENT_DIR"
+                             (file-relative-name (directory-file-name
+                                                  (file-name-directory new))
+                                                 root)))
+            (org-entry-put nil "OGENT_UPDATED_AT" (ogent-armory-page--iso-now)))
+          (when (or (equal file old) (not (equal original (buffer-string))))
+            (push (list file (ogent-armory-page--check-file file)
+                        coding original (buffer-string))
+                  changes)))))
+    (make-directory (file-name-directory new) t)
+    (ogent-file-call-with-rollback
+     (lambda (checkpoint)
+       (pcase-dolist (`(,file ,_ ,coding ,original ,replacement) changes)
+         (ogent-armory-page--check-file file)
+         (with-temp-buffer
+           (insert-file-contents file)
+           (unless (equal original (buffer-string))
+             (user-error "Page changed during move: %s" file))
+           (erase-buffer)
+           (insert replacement)
+           (funcall checkpoint file)
+           (let ((coding-system-for-write coding))
+             (ogent-file-write-atomically file)))))
+     (lambda () (when move (rename-file old new))))
+    (ogent-armory--invalidate-cache-for-file old)
+    (ogent-armory--invalidate-cache-for-file new)
+    (pcase-dolist (`(,file ,buffer . ,_) changes)
+      (when (and (buffer-live-p buffer) (not (buffer-modified-p buffer)))
+        (with-current-buffer buffer
+          (when (and move (equal file old))
+            (set-visited-file-name new t t))
+          (revert-buffer t t t))))
+    new))
 
 ;;;###autoload
 (cl-defun ogent-armory-page-rename
@@ -254,15 +339,7 @@ When KEEP-FILE-NAME is non-nil, only page title metadata changes."
                      (expand-file-name
                       (concat (ogent-armory--slug title "page") ".org")
                       (file-name-directory old-file)))))
-    (unless (file-exists-p old-file)
-      (user-error "Armory page not found: %s" old-file))
-    (unless (equal old-file new-file)
-      (when (file-exists-p new-file)
-        (user-error "Target page already exists: %s" new-file))
-      (rename-file old-file new-file)
-      (ogent-armory-page--rewrite-links root old-file new-file))
-    (ogent-armory-page--set-title new-file title)
-    new-file))
+    (ogent-armory-page--relocate root old-file new-file title)))
 
 ;;;###autoload
 (defun ogent-armory-page-move (directory file target-directory)
@@ -279,22 +356,9 @@ When KEEP-FILE-NAME is non-nil, only page title metadata changes."
                        (expand-file-name target-directory root)))
          (new-file (expand-file-name (file-name-nondirectory old-file)
                                      target-dir)))
-    (unless (file-exists-p old-file)
-      (user-error "Armory page not found: %s" old-file))
-    (make-directory target-dir t)
-    (when (file-exists-p new-file)
+    (when (equal old-file new-file)
       (user-error "Target page already exists: %s" new-file))
-    (rename-file old-file new-file)
-    (ogent-armory-page--rewrite-links root old-file new-file)
-    (ogent-armory--update-first-heading-property
-     new-file
-     "OGENT_DIR"
-     (file-relative-name target-dir root))
-    (ogent-armory--update-first-heading-property
-     new-file
-     "OGENT_UPDATED_AT"
-     (ogent-armory-page--iso-now))
-    new-file))
+    (ogent-armory-page--relocate root old-file new-file)))
 
 ;;;###autoload
 (cl-defun ogent-armory-page-delete (directory file &key hard)

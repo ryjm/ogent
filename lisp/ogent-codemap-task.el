@@ -172,60 +172,67 @@ Generate a task-focused codemap identifying the most relevant files and function
 
 ;;; LLM Request
 
+(defun ogent-codemap--send-task (task callback)
+  "Send the prompt for TASK and stream responses to CALLBACK."
+  (let* ((prompt (ogent-codemap--build-prompt task))
+         (model (if ogent-codemap-llm-model
+                    (ogent-models-ensure ogent-codemap-llm-model)
+                  (ogent-models-effective-model 'codemap)))
+         (backend (ogent-gptel-resolve-backend model))
+         (gptel-backend (or backend gptel-backend))
+         (gptel-model (plist-get model :id))
+         (gptel--request-params (bound-and-true-p gptel--request-params)))
+    (when backend
+      (ogent-gptel-ensure-model-on-backend model backend)
+      (ogent-models-apply-gptel-props model))
+    (ogent-gptel-request prompt :ogent-model model
+                         :system ogent-codemap--system-prompt
+                         :stream t :callback callback)))
+
+(defun ogent-codemap--task-callback (key owner callback)
+  "Return a callback collecting chunks for KEY for OWNER and notifying CALLBACK."
+  (let ((pending ogent-codemap--pending-requests)
+        (content ""))
+    (lambda (text info)
+      (when (eq owner (gethash key pending))
+        (let ((failure (or (plist-get info :error)
+                           (and (eq text 'abort) "Request aborted"))))
+          (when (stringp text)
+            (setq content (concat content text)))
+          (cond
+           (failure
+            (remhash key pending)
+            (funcall callback nil failure))
+           ((or (ogent-gptel-intermediate-response-p text)
+                (plist-get info :tool-use)))
+           ((or (eq text t) (and (not (stringp text)) info) (plist-get info :done)
+                (plist-get info :final) (equal (plist-get info :status) "success"))
+            (remhash key pending)
+            (unless (string-empty-p content)
+              (ogent-codemap--cache-put key content))
+            (funcall callback content nil))))))))
+
 (defun ogent-codemap--generate-async (task callback)
-  "Generate codemap for TASK asynchronously, calling CALLBACK with result.
-CALLBACK receives (content error) where error is nil on success."
+  "Generate a codemap for TASK and call CALLBACK with content and error."
   (if (not (require 'gptel nil 'noerror))
       (funcall callback nil "gptel is required for LLM codemap generation")
-    (let* ((cache-key (ogent-codemap--cache-key task))
-           (cached (ogent-codemap--cache-get cache-key)))
-      (if cached
-          (funcall callback cached nil)
-        (if (gethash cache-key ogent-codemap--pending-requests)
-            (funcall callback nil "Request already pending for this task")
-          (puthash cache-key t ogent-codemap--pending-requests)
-          (let* ((prompt (ogent-codemap--build-prompt task))
-                 (accumulated "")
-                 ;; Resolve the codemap model: explicit override first,
-                 ;; then the `codemap' role (Org property aware).
-                 (model (if ogent-codemap-llm-model
-                            (ogent-models-ensure ogent-codemap-llm-model)
-                          (ogent-models-effective-model 'codemap)))
-                 (backend (ogent-gptel-resolve-backend model))
-                 (gptel-backend (or backend gptel-backend))
-                 (gptel-model (plist-get model :id))
-                 ;; gpt-5.6 rejects function tools unless
-                 ;; reasoning_effort is "none".
-                 (gptel--request-params
-                  (and (boundp 'gptel--request-params) gptel--request-params)))
-            (when backend
-              (ogent-gptel-ensure-model-on-backend model backend)
-              (ogent-models-apply-gptel-props model))
-            (ogent-gptel-request prompt
-                                 :ogent-model model
-				 :system ogent-codemap--system-prompt
-				 :stream t
-				 :callback
-				 (lambda (text info)
-				   (cond
-				    ((and (listp info) (plist-get info :error))
-				     (remhash cache-key ogent-codemap--pending-requests)
-				     (funcall callback nil (plist-get info :error)))
-				    ((ogent-gptel-intermediate-response-p text))
-				    ((eq text 'abort)
-				     (remhash cache-key ogent-codemap--pending-requests)
-				     (funcall callback nil "Request aborted"))
-				    ((stringp text)
-				     (setq accumulated (concat accumulated text)))
-				    ((or (and (listp info)
-                                              (or (plist-get info :done)
-						  (plist-get info :final)
-						  (equal (plist-get info :status) "success")))
-					 (and (not (stringp text)) (listp info) info))
-				     (remhash cache-key ogent-codemap--pending-requests)
-				     (when (> (length accumulated) 0)
-                                       (ogent-codemap--cache-put cache-key accumulated))
-				     (funcall callback accumulated nil)))))))))))
+    (let* ((key (ogent-codemap--cache-key task))
+           (cached (ogent-codemap--cache-get key))
+           (pending ogent-codemap--pending-requests))
+      (cond
+       (cached (funcall callback cached nil))
+       ((gethash key pending)
+        (funcall callback nil "Request already pending for this task"))
+       (t
+        (let ((owner (make-symbol "codemap")) sent)
+          (unwind-protect
+              (progn
+                (puthash key owner pending)
+                (ogent-codemap--send-task
+                 task (ogent-codemap--task-callback key owner callback))
+                (setq sent t))
+            (when (and (not sent) (eq owner (gethash key pending)))
+              (remhash key pending)))))))))
 
 ;;; Interactive Commands
 
@@ -260,12 +267,13 @@ Interactively, prompts for the task description."
   (let ((buf (get-buffer-create ogent-codemap--task-buffer-name)))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert content)
-        (goto-char (point-min))
-        (org-mode)
+        (unless (derived-mode-p 'org-mode) (org-mode))
+        (atomic-change-group
+          (erase-buffer)
+          (insert content)
+          (goto-char (point-min)))
         (setq-local ogent-codemap--current-task task)
-        (setq buffer-read-only t)))
+        (setq-local buffer-read-only t)))
     (display-buffer buf '((display-buffer-in-side-window)
                           (side . right)
                           (window-width . 0.4)))
@@ -310,14 +318,15 @@ sending placeholder text to the model."
        (cached)
        ((not (eq known :ogent-missing)) nil)
        (task
-        (puthash handle nil ogent-codemap--task-handles)
-        (ogent-codemap--generate-async
-         task
-         (lambda (content _error)
-           (remhash handle ogent-codemap--task-handles)
-           (when (and content cache-key)
-             (ogent-codemap--cache-put cache-key content))))
-        nil)))))
+        (let ((handles ogent-codemap--task-handles) sent)
+          (unwind-protect
+              (progn
+                (puthash handle nil handles)
+                (ogent-codemap--generate-async
+                 task (lambda (_content _error) (remhash handle handles)))
+                (setq sent t))
+            (unless sent (remhash handle handles)))
+          nil))))))
 
 ;;; Enhanced Handle Resolution
 
