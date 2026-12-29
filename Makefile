@@ -117,10 +117,10 @@ interactive:
 sandbox-test:
 	@$(MAKEM) -v --sandbox --install-deps test
 
-# Run benchmarks
-bench:
-	@$(EMACS) -Q --batch \
-		-L lisp -L lisp/ui -L test -L test/ui \
+# Run benchmarks on freshly compiled code.  Options: see test/ogent-bench.el.
+bench: compile
+	@$(EMACS) -Q --batch -L lisp -L lisp/ui \
+		--eval "(setq load-prefer-newer t)" \
 		-l test/ogent-bench.el \
 		-f ogent-run-benchmarks
 
@@ -152,7 +152,7 @@ help:
 	@echo "  make compile      - Byte-compile source files"
 	@echo "  make recompile    - Clean and compile; failures remain nonzero"
 	@echo "  make clean        - Remove generated lisp/ and test/ bytecode"
-	@echo "  make bench        - Run performance benchmarks"
+	@echo "  make bench        - Compile and run performance benchmarks"
 	@echo "  make batch        - Run Emacs in batch mode with project loaded"
 	@echo "  make interactive  - Run Emacs interactively with project loaded"
 	@echo "  make sandbox      - Run interactive Emacs in clean sandbox"

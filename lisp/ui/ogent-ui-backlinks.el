@@ -108,18 +108,10 @@ of plists with :line, :pos, and :context."
     (nreverse results)))
 
 (defun ogent-backlinks--handle-at-point ()
-  "Return the @handle at point or the handle for the current heading.
-First tries to find a handle in the heading's OGENT_ID property,
-then the heading title."
+  "Return the handle for the current heading."
   (save-excursion
     (org-back-to-heading t)
-    (let* ((element (org-element-at-point))
-           (props (ogent-context--element-properties element (current-buffer)))
-           (ogent-id (cdr (assoc "OGENT_ID" props)))
-           (title (org-element-property :raw-value element)))
-      (or ogent-id
-          (when title
-            (ogent-context--slug title))))))
+    (ogent-context--element-handle (org-element-at-point) (current-buffer))))
 
 (defun ogent-backlinks-at-point ()
   "Return backlinks for the handle of the current heading.

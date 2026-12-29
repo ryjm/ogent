@@ -518,36 +518,6 @@
     (should (= (length handles) 1))
     (should (string-match-p "codemap-task:" (car handles)))))
 
-;;; Match handle tests
-
-(ert-deftest ogent-context-match-handle-by-slug ()
-  "Handle matches by slug derived from title."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* My Test Heading\nContent here.\n")
-    (goto-char (point-min))
-    (let ((element (org-element-at-point)))
-      (should (ogent-context--match-handle element (current-buffer) "my-test-heading")))))
-
-(ert-deftest ogent-context-match-handle-case-insensitive ()
-  "Handle matching is case-insensitive."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* Alpha Beta\nContent.\n")
-    (goto-char (point-min))
-    (let ((element (org-element-at-point)))
-      (should (ogent-context--match-handle element (current-buffer) "Alpha-Beta"))
-      (should (ogent-context--match-handle element (current-buffer) "alpha-beta")))))
-
-(ert-deftest ogent-context-match-handle-no-match ()
-  "Non-matching handle returns nil."
-  (with-temp-buffer
-    (org-mode)
-    (insert "* Foo Bar\nContent.\n")
-    (goto-char (point-min))
-    (let ((element (org-element-at-point)))
-      (should-not (ogent-context--match-handle element (current-buffer) "baz-quux")))))
-
 ;;; Format source context tests
 
 (ert-deftest ogent-context-format-source-basic ()
@@ -958,19 +928,25 @@
           (should (eq (ogent-pinned-item-type (car ogent-pinned-context)) 'buffer)))
       (kill-buffer buf))))
 
-;;; Element properties tests
+;;; Handle and annotation tests
 
-(ert-deftest ogent-context-element-properties-returns-alist ()
-  "Element properties returns an alist for a heading."
+(ert-deftest ogent-context-completion-offers-one-handle-per-heading ()
+  "Offer OGENT_ID, else ID, else the title, with the first line of text."
   (with-temp-buffer
     (org-mode)
-    (insert "* Test Heading\n:PROPERTIES:\n:OGENT_ID: test-id\n:END:\nContent.\n")
-    (goto-char (point-min))
-    (let* ((element (org-element-at-point))
-           (props (ogent-context--element-properties element (current-buffer))))
-      (should (listp props))
-      (should (assoc "OGENT_ID" props))
-      (should (string= (cdr (assoc "OGENT_ID" props)) "test-id")))))
+    (insert "* Named\n:PROPERTIES:\n:ID: plain\n:OGENT_ID: chosen\n:END:\n\n  First.\nSecond.\n"
+            "* Identified\n:PROPERTIES:\n:ID: 0f5c\n:END:\n"
+            "* Blank ID\n:PROPERTIES:\n:ID:\n:END:\n" (make-string 60 ?x) "\n"
+            "* ---\nNo handle.\n"
+            "* Last\nSee @")
+    (insert "l")
+    (pcase-let ((`(,_ ,_ ,handles . ,properties)
+                 (ogent-context-completion-at-point)))
+      (should (equal handles '("chosen" "0f5c" "blank-id" "last")))
+      (should (equal (mapcar (plist-get properties :annotation-function) handles)
+                     (list ": First." ""
+                           (concat ": " (make-string 50 ?x) "…")
+                           ": See @l"))))))
 
 ;;; Ancestor elements tests
 
@@ -1040,6 +1016,39 @@
     (let ((result (ogent-context--find-in-buffer "my-heading" (current-buffer))))
       (should result)
       (should (string= (org-element-property :raw-value result) "My Heading")))))
+
+(ert-deftest ogent-context-find-in-buffer-is-case-insensitive ()
+  "Match titles and identifiers in any letter case."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Alpha Beta\n* Other\n:PROPERTIES:\n:OGENT_ID: Custom-ID\n:END:\n")
+    (dolist (case '(("Alpha-Beta" . "Alpha Beta") ("alpha-beta" . "Alpha Beta")
+                    ("custom-id" . "Other") ("CUSTOM-ID" . "Other")))
+      (should (equal (org-element-property
+                      :raw-value (ogent-context--find-in-buffer
+                                  (car case) (current-buffer)))
+                     (cdr case))))))
+
+(ert-deftest ogent-context-find-in-buffer-follows-edits ()
+  "Refresh the index after adding, renaming, moving or removing headings."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* One\n* Two\n")
+    (let ((position (lambda (handle)
+                      (when-let ((element (ogent-context--find-in-buffer
+                                           handle (current-buffer))))
+                        (org-element-property :begin element)))))
+      (should (= (funcall position "two") 7))
+      (goto-char (point-min))
+      (insert "* Zero\n")
+      (should (= (funcall position "two") 14))
+      (should (= (funcall position "zero") 1))
+      (re-search-forward "One")
+      (replace-match "Two")
+      (should (= (funcall position "two") 8))
+      (should-not (funcall position "one"))
+      (erase-buffer)
+      (should-not (funcall position "two")))))
 
 (ert-deftest ogent-context-find-in-buffer-not-found ()
   "Find in buffer returns nil when handle is not present."
