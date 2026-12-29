@@ -45,9 +45,7 @@
 ;; Tool execution helpers from sibling subsystems.
 (declare-function ogent-tool-spec-get "ogent-models" (name))
 (declare-function ogent-debug-log-tool-call "ogent-debug")
-(declare-function ogent-tool--bash-async "ogent-tools")
 (declare-function ogent-tools--resolve-path "ogent-tools")
-(declare-function ogent-tools--project-root "ogent-tools")
 (declare-function gptel-tool-name "ext:gptel-request" t t)
 (declare-function gptel-tool-function "ext:gptel-request" t t)
 (declare-function gptel-tool-async "ext:gptel-request" t t)
@@ -319,7 +317,7 @@ Returns the streaming drawer struct.  Output is streamed to the drawer.
 Uses the :async-function and :async-callback-style from the tool spec."
   (let* ((drawer (ogent-ui--insert-streaming-drawer tool-name tool-args))
          (spec (and (fboundp 'ogent-tool-spec-get)
-                    (when-let ((tool-symbol (ogent-tool--name-symbol tool-name)))
+                    (when-let* ((tool-symbol (ogent-tool--name-symbol tool-name)))
                       (ogent-tool-spec-get tool-symbol))))
          (async-func (plist-get spec :async-function))
          (callback-style (or (plist-get spec :async-callback-style) :stream))
@@ -337,11 +335,11 @@ Uses the :async-function and :async-callback-style from the tool spec."
                   (unless finished
                     (when (memq type '(done error))
                       (setq finished t)
-                      (when-let ((err (ogent-tool-execution-record-finish
-                                       tool-call (and (eq type 'done) data)
-                                       (and (eq type 'error) (format "%s" data))
-                                       (float-time (time-subtract (current-time) start))
-                                       effects ledger-context)))
+                      (when-let* ((err (ogent-tool-execution-record-finish
+                                        tool-call (and (eq type 'done) data)
+                                        (and (eq type 'error) (format "%s" data))
+                                        (float-time (time-subtract (current-time) start))
+                                        effects ledger-context)))
                         (ogent-ui--streaming-drawer-append
                          drawer (format "\n[Ledger warning: %s]"
                                         (ogent-tool-execution-ledger-warning err)))))
@@ -395,8 +393,8 @@ Results are displayed in the buffer."
                 (let ((approval
                        (condition-case err
                            (progn
-                             (when-let ((spec (ogent-tool-spec-get
-                                               (ogent-tool--name-symbol tool-name))))
+                             (when-let* ((spec (ogent-tool-spec-get
+                                                (ogent-tool--name-symbol tool-name))))
                                (ogent-tool-contract-values spec tool-args))
                              (prog1 (ogent-tool-approval-check tool-name tool-args)
                                (ogent-ui-approval-check-active)))
@@ -650,17 +648,16 @@ out of band instead of inserting a drawer so the notebook stays small."
 In Zen buffers (unless `ogent-zen-tool-calls-inline'), record the call
 out of band and return a virtual drawer instead of inserting buffer text.
 Returns an `ogent-streaming-drawer' struct for updating the drawer."
-  (if (and (fboundp 'ogent-zen--tool-record-active-p)
-           (ogent-zen--tool-record-active-p))
-      (if-let ((record (ogent-zen-record-tool-call
-                        name args "" 'running
-                        (ogent-ui--tool-context-summary name args))))
-          (make-ogent-streaming-drawer
-           :id (format "tool-%d" (cl-incf ogent-ui--tool-seq))
-           :buffer (current-buffer)
-           :name (if (stringp name) name (symbol-name name))
-           :args args :char-count 0 :record record)
-        (ogent-ui--insert-streaming-drawer-inline name args))
+  (if-let* (((fboundp 'ogent-zen--tool-record-active-p))
+            ((ogent-zen--tool-record-active-p))
+            (record (ogent-zen-record-tool-call
+                     name args "" 'running
+                     (ogent-ui--tool-context-summary name args))))
+      (make-ogent-streaming-drawer
+       :id (format "tool-%d" (cl-incf ogent-ui--tool-seq))
+       :buffer (current-buffer)
+       :name (if (stringp name) name (symbol-name name))
+       :args args :char-count 0 :record record)
     (ogent-ui--insert-streaming-drawer-inline name args)))
 
 (defun ogent-ui--insert-streaming-drawer-inline (name args)
@@ -742,7 +739,7 @@ The line TEXT leaves unfinished stays as is until more output arrives or
 (defun ogent-ui--streaming-drawer-append (drawer chunk)
   "Append CHUNK to streaming DRAWER's result section.
 Returns nil if drawer buffer is dead."
-  (if-let ((record (ogent-streaming-drawer-record drawer)))
+  (if-let* ((record (ogent-streaming-drawer-record drawer)))
       (let ((text (if (stringp chunk) chunk (format "%s" chunk))))
         (ogent-zen-tool-record-append record text)
         (setf (ogent-streaming-drawer-char-count drawer)
@@ -759,7 +756,7 @@ Returns nil if drawer buffer is dead."
 (defun ogent-ui--streaming-drawer-finalize (drawer status &optional exit-code)
   "Finalize streaming DRAWER with STATUS and optional EXIT-CODE.
 STATUS is `success', `error', or other status symbol."
-  (if-let ((record (ogent-streaming-drawer-record drawer)))
+  (if-let* ((record (ogent-streaming-drawer-record drawer)))
       (progn
         (when exit-code
           (ogent-zen-tool-record-append
@@ -814,13 +811,12 @@ STATUS is `success', `error', or other status symbol."
 (defun ogent-tool-at-point ()
   "Return tool info plist if point is within a tool drawer, nil otherwise.
 The plist contains :id, :name, :status, :args, and :result."
-  (let ((tool-id (get-text-property (point) 'ogent-tool-id)))
-    (when tool-id
-      (list :id tool-id
-            :name (get-text-property (point) 'ogent-tool-name)
-            :status (get-text-property (point) 'ogent-tool-status)
-            :args (get-text-property (point) 'ogent-tool-args)
-            :result (get-text-property (point) 'ogent-tool-result)))))
+  (when-let* ((tool-id (get-text-property (point) 'ogent-tool-id)))
+    (list :id tool-id
+          :name (get-text-property (point) 'ogent-tool-name)
+          :status (get-text-property (point) 'ogent-tool-status)
+          :args (get-text-property (point) 'ogent-tool-args)
+          :result (get-text-property (point) 'ogent-tool-result))))
 
 (defun ogent-tool-rerun ()
   "Re-execute the tool at point with its current arguments.
@@ -942,10 +938,10 @@ When set to `inline-diff', display inline diff previews in the source buffer."
 (defun ogent-ui--tool-edits-for-inline-diff (tool-name tool-args buffer)
   "Return list of `ogent-edit' structs for TOOL-NAME/TOOL-ARGS in BUFFER."
   (require 'ogent-edit-format)
-  (when-let ((spec (or (ogent-tool-spec-get (ogent-tool--name-symbol tool-name))
-                       (seq-find (lambda (entry)
-                                   (equal tool-name (symbol-name (plist-get entry :name))))
-                                 ogent-tools-default-registry))))
+  (when-let* ((spec (or (ogent-tool-spec-get (ogent-tool--name-symbol tool-name))
+                        (seq-find (lambda (entry)
+                                    (equal tool-name (symbol-name (plist-get entry :name))))
+                                  ogent-tools-default-registry))))
     (let ((values (ogent-tool-contract-values spec tool-args)))
       (setq tool-args
             (cl-loop for arg in (plist-get spec :args) for value in values
@@ -1247,28 +1243,26 @@ Return a marker that stays at the block as text around it changes."
 (defun ogent-diff-accept ()
   "Accept and apply the diff at point."
   (interactive)
-  (let ((diff-id (ogent-ui--diff-at-point)))
-    (if diff-id
-        (let ((diff-info (gethash diff-id ogent-ui--pending-diffs)))
-          (if (and diff-info (memq (plist-get diff-info :status) '(pending error)))
-              (ogent-ui--apply-diff diff-id diff-info)
-            (message "Diff already processed")))
-      (message "No diff at point"))))
+  (if-let* ((diff-id (ogent-ui--diff-at-point)))
+      (if-let* ((diff-info (gethash diff-id ogent-ui--pending-diffs))
+                ((memq (plist-get diff-info :status) '(pending error))))
+          (ogent-ui--apply-diff diff-id diff-info)
+        (message "Diff already processed"))
+    (message "No diff at point")))
 
 (defun ogent-diff-reject ()
   "Reject the diff at point."
   (interactive)
-  (let ((diff-id (ogent-ui--diff-at-point)))
-    (if diff-id
-        (let ((diff-info (gethash diff-id ogent-ui--pending-diffs)))
-          (if (and diff-info (memq (plist-get diff-info :status) '(pending error)))
-              (progn
-                (plist-put diff-info :status 'rejected)
-                (puthash diff-id diff-info ogent-ui--pending-diffs)
-                (ogent-ui--update-diff-status diff-id 'rejected)
-                (message "Rejected diff for %s" (plist-get diff-info :file-path)))
-            (message "Diff already processed")))
-      (message "No diff at point"))))
+  (if-let* ((diff-id (ogent-ui--diff-at-point)))
+      (if-let* ((diff-info (gethash diff-id ogent-ui--pending-diffs))
+                ((memq (plist-get diff-info :status) '(pending error))))
+          (progn
+            (plist-put diff-info :status 'rejected)
+            (puthash diff-id diff-info ogent-ui--pending-diffs)
+            (ogent-ui--update-diff-status diff-id 'rejected)
+            (message "Rejected diff for %s" (plist-get diff-info :file-path)))
+        (message "Diff already processed"))
+    (message "No diff at point")))
 
 (defun ogent-ui--is-edit-tool-p (tool-name)
   "Return non-nil if TOOL-NAME is a file editing tool."

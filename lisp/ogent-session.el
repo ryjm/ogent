@@ -115,7 +115,7 @@ Returns a plist with :id, :models, :start-time, :title, :project."
   "Detect the project root directory.
 Use `project-root' if available, or `vc-root-dir' as fallback."
   (or (when (fboundp 'project-root)
-        (when-let ((proj (project-current)))
+        (when-let* ((proj (project-current)))
           (project-root proj)))
       (vc-root-dir)
       default-directory))
@@ -371,11 +371,9 @@ Shows session name, date, and models used."
 Returns a plist with :file, :id, :models, :start-time, :title."
   (with-temp-buffer
     (ogent-persist--insert-file filename 2048) ; Read first 2K
-    (let ((metadata (ogent-persist--parse-metadata-from-buffer)))
-      (if metadata
-          (plist-put metadata :file filename)
-        (list :file filename
-              :title (file-name-base filename))))))
+    (if-let* ((metadata (ogent-persist--parse-metadata-from-buffer)))
+        (plist-put metadata :file filename)
+      (list :file filename :title (file-name-base filename)))))
 
 ;;;###autoload
 (defun ogent-session-track-model (model-name)
@@ -506,8 +504,7 @@ Adds to `ogent-persist--models' if not already present."
   (interactive)
   (when-let* ((session (ogent-history--session-at-point))
               (file (plist-get session :file)))
-    (let ((buf (ogent-session-load file)))
-      (switch-to-buffer-other-window buf))))
+    (switch-to-buffer-other-window (ogent-session-load file))))
 
 (defun ogent-history-delete ()
   "Delete the session at point after confirmation."

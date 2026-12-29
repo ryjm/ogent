@@ -23,19 +23,13 @@
 (declare-function gptel-backend-name "ext:gptel-request" t t)
 (declare-function gptel-backend-models "ext:gptel-request" t t)
 (declare-function gptel--model-name "ext:gptel-request")
-(declare-function gptel-backend-p "ext:gptel-request" t t)
 
 ;; Model/preset/template lookups and key help.
 (declare-function ogent-presets-available "ogent-models")
-(declare-function ogent-preset-get "ogent-models")
 (declare-function ogent-prompt-ids "ogent-prompts")
 (declare-function ogent-describe-bindings "ogent-keys")
 
-;; Pinned-context accessors (cl-defstruct generated in ogent-context).
-(declare-function ogent-pinned-item-type "ogent-context" t t)
-(declare-function ogent-pinned-item-label "ogent-context" t t)
-(declare-function ogent-pinned-item-content "ogent-context")
-(declare-function ogent-pinned-context-string "ogent-context")
+;; Pinned context commands and count.
 (declare-function ogent-pin-dwim "ogent-context")
 (declare-function ogent-list-pinned "ogent-context")
 (declare-function ogent-pinned-count "ogent-context")
@@ -395,58 +389,6 @@ fall back to the popup `ogent-ask' path."
   (interactive)
   (transient-setup 'ogent-ask-menu))
 
-(defun ogent--desc-quick-edit ()
-  "Return the description for quick edit."
-  "Quick edit...")
-
-(defun ogent--desc-ai-speed-edit ()
-  "Return the description for AI speed edit."
-  "AI speed edit")
-
-(defun ogent--desc-fix-diagnostic ()
-  "Return the description for diagnostic repair."
-  "Fix diagnostic")
-
-(defun ogent--desc-fix-buffer-diagnostics ()
-  "Return the description for buffer diagnostic repair."
-  "Fix buffer diagnostics")
-
-(defun ogent--desc-preview ()
-  "Return the description for context preview."
-  "Preview...")
-
-(defun ogent--desc-codemap ()
-  "Return the description for codemap."
-  "Codemap...")
-
-(defun ogent--desc-edit-menu ()
-  "Return the description for edit menu."
-  "Edit menu")
-
-(defun ogent--desc-issues ()
-  "Return the description for issues."
-  "Issues")
-
-(defun ogent--desc-save ()
-  "Return the description for saving a session."
-  "Save...")
-
-(defun ogent--desc-load ()
-  "Return the description for loading a session."
-  "Load...")
-
-(defun ogent--desc-history ()
-  "Return the description for session history."
-  "History...")
-
-(defun ogent--desc-debug ()
-  "Return the description for debug mode."
-  "Debug mode")
-
-(defun ogent--desc-quit ()
-  "Return the description for quitting the dispatcher."
-  "Quit")
-
 (transient-define-suffix ogent--suffix-send-action ()
   "Send prompt to LLM with visual feedback."
   :key "RET"
@@ -469,10 +411,9 @@ A polished interface for AI-assisted workflows.
   [:description ogent--format-status-header
                 [:description "Send"
                               (ogent--suffix-send-action)
-                              ("v" ogent-ai-speed-edit :description ogent--desc-ai-speed-edit)
-                              ("f" ogent-fix-diagnostic :description ogent--desc-fix-diagnostic)
-                              ("F" ogent-fix-buffer-diagnostics
-                               :description ogent--desc-fix-buffer-diagnostics)
+                              ("v" "AI speed edit" ogent-ai-speed-edit)
+                              ("f" "Fix diagnostic" ogent-fix-diagnostic)
+                              ("F" "Fix buffer diagnostics" ogent-fix-buffer-diagnostics)
                               ("a" ogent-ask-here :description ogent--desc-ask-here)
                               ("?" "Ask menu" ogent-ask-menu)]
                 [:description "Model"
@@ -486,22 +427,22 @@ A polished interface for AI-assisted workflows.
                  (ogent--infix-templates)
                  (ogent--infix-tools)]
    [:description ogent--format-context-group
-                 ("c" ogent-context-preview-toggle :description ogent--desc-preview :transient t)
-                 ("C" ogent-codemap-buffer :description ogent--desc-codemap)
+                 ("c" "Preview..." ogent-context-preview-toggle :transient t)
+                 ("C" "Codemap..." ogent-codemap-buffer)
                  (ogent--suffix-pin-dwim)
                  (ogent--suffix-unpin)
                  (ogent--suffix-list-pinned)]]
 
   [[:description "Navigate"
-                 ("e" ogent-edit-menu :description ogent--desc-edit-menu)
-                 ("i" ogent-issues :description ogent--desc-issues)]
+                 ("e" "Edit menu" ogent-edit-menu)
+                 ("i" "Issues" ogent-issues)]
    [:description "Session"
-                 ("S" ogent-session-save :description ogent--desc-save)
-                 ("L" ogent-session-load :description ogent--desc-load)
-                 ("H" ogent-session-list :description ogent--desc-history)]
+                 ("S" "Save..." ogent-session-save)
+                 ("L" "Load..." ogent-session-load)
+                 ("H" "History..." ogent-session-list)]
    [""
-    ("D" ogent-debug-mode :description ogent--desc-debug)
-    ("q" transient-quit-one :description ogent--desc-quit)]]
+    ("D" "Debug mode" ogent-debug-mode)
+    ("q" "Quit" transient-quit-one)]]
   (interactive)
   (ogent-ui--ensure-companion-context)
   (transient-setup 'ogent-prompt-dispatch))
@@ -526,10 +467,9 @@ A polished interface for AI-assisted workflows.
   :key "U"
   :description
   (lambda ()
-    (let ((count (ogent-pinned-count)))
-      (if (zerop count)
-          (propertize "Unpin..." 'face 'ogent-theme-muted)
-        "Unpin...")))
+    (if (zerop (ogent-pinned-count))
+        (propertize "Unpin..." 'face 'ogent-theme-muted)
+      "Unpin..."))
   :transient t
   (interactive)
   (if (zerop (ogent-pinned-count))
