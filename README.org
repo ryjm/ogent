@@ -30,8 +30,6 @@
 ╰──────────────────────────────────────╯
 #+end_example
 
-[[https://github.com/ryjm/ogent/actions/workflows/ci.yml][https://github.com/ryjm/ogent/actions/workflows/ci.yml/badge.svg]]
-
 *Use LLMs in structured Org workflows*
 
 ogent brings language models into Org-mode the Emacs way: composable commands with text + org-mode as the universal interface.
