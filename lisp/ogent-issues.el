@@ -13,7 +13,7 @@
 ;; via `ogent-issues--ensure-sibling-loadpath' so that requiring this
 ;; file never mutates global state.
 (defvar ogent-issues--source-directory
-  (when-let ((file (or load-file-name buffer-file-name)))
+  (when-let* ((file (or load-file-name buffer-file-name)))
     (file-name-directory file))
   "Directory containing ogent-issues and sibling .el files.
 Captured at load time so sibling requires remain robust.")
@@ -765,24 +765,23 @@ Customize `ogent-issues-display-buffer-action' to change display behavior."
 (defun ogent-issues--format-filters-for-header ()
   "Format current filters for header line with proper faces."
   (let ((parts nil))
-    (when-let ((status (plist-get ogent-issues--filters :status)))
+    (when-let* ((status (plist-get ogent-issues--filters :status)))
       (push (propertize status 'face 'ogent-issues-header-line-view) parts))
-    (when-let ((type (plist-get ogent-issues--filters :type)))
+    (when-let* ((type (plist-get ogent-issues--filters :type)))
       (push (propertize type 'face 'ogent-issues-header-line-view) parts))
-    (when-let ((priority (plist-get ogent-issues--filters :priority)))
+    (when-let* ((priority (plist-get ogent-issues--filters :priority)))
       (push (propertize (format "P%d" priority) 'face 'ogent-issues-header-line-view) parts))
-    (if parts
-        (mapconcat #'identity (nreverse parts) (propertize " " 'face 'ogent-issues-header-line-stat))
-      "")))
+    (mapconcat #'identity (nreverse parts)
+               (propertize " " 'face 'ogent-issues-header-line-stat))))
 
 (defun ogent-issues--format-filters ()
   "Format current filters for display."
   (let ((parts nil))
-    (when-let ((status (plist-get ogent-issues--filters :status)))
+    (when-let* ((status (plist-get ogent-issues--filters :status)))
       (push (propertize status 'face 'font-lock-keyword-face) parts))
-    (when-let ((type (plist-get ogent-issues--filters :type)))
+    (when-let* ((type (plist-get ogent-issues--filters :type)))
       (push (propertize type 'face 'font-lock-type-face) parts))
-    (when-let ((priority (plist-get ogent-issues--filters :priority)))
+    (when-let* ((priority (plist-get ogent-issues--filters :priority)))
       (push (propertize (format "P%d" priority) 'face (ogent-issues--priority-face priority)) parts))
     (when parts
       (string-join (nreverse parts) " "))))
@@ -969,7 +968,7 @@ errors in `magit-section-post-command-hook'."
     (insert "\n")
     (let ((grouped (ogent-issues--group-by-status issues)))
       (dolist (status '("in_progress" "open" "blocked" "closed"))
-        (when-let ((group (alist-get status grouped nil nil #'string=)))
+        (when-let* ((group (alist-get status grouped nil nil #'string=)))
           (ogent-issues--insert-status-section status group))))))
 
 (defun ogent-issues--insert-plain (issues)
@@ -978,7 +977,7 @@ errors in `magit-section-post-command-hook'."
   (insert "\n")
   (let ((grouped (ogent-issues--group-by-status issues)))
     (dolist (status '("in_progress" "open" "blocked" "closed"))
-      (when-let ((group (alist-get status grouped nil nil #'string=)))
+      (when-let* ((group (alist-get status grouped nil nil #'string=)))
         (insert (ogent-issues--compose-status-heading status (length group)))
         (insert "\n")
         (dolist (issue group)
@@ -991,7 +990,6 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues--insert-header-section ()
   "Insert buffer header with quick help."
   (let ((view-name (pcase ogent-issues--current-view
-                     ('list "Issues")
                      ('ready "Ready Work")
                      ('kanban "Kanban")
                      (_ "Issues"))))
@@ -1028,7 +1026,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues--current-issue ()
   "Return the issue at point, or nil."
   (if ogent-issues--magit-section-available
-      (when-let ((section (magit-current-section)))
+      (when-let* ((section (magit-current-section)))
         ;; Use eq on class name to avoid cl-typep compile-time type resolution
         (when (eq (eieio-object-class-name section) 'ogent-issues-issue-section)
           ;; The `value' slot belongs to magit-section, a soft dependency
@@ -1038,8 +1036,7 @@ errors in `magit-section-post-command-hook'."
 
 (defun ogent-issues--current-issue-id ()
   "Return the ID of the issue at point, or nil."
-  (when-let ((issue (ogent-issues--current-issue)))
-    (plist-get issue :id)))
+  (plist-get (ogent-issues--current-issue) :id))
 
 (defun ogent-issues-next-issue ()
   "Move to the next issue."
@@ -1055,9 +1052,8 @@ errors in `magit-section-post-command-hook'."
                       (setq prev-pos cur-pos)))
           (magit-section-forward)))
     ;; Fallback: search for next issue property
-    (let ((pos (next-single-property-change (point) 'ogent-issue)))
-      (when pos
-        (goto-char pos)))))
+    (when-let* ((pos (next-single-property-change (point) 'ogent-issue)))
+      (goto-char pos))))
 
 (defun ogent-issues-prev-issue ()
   "Move to the previous issue."
@@ -1073,9 +1069,8 @@ errors in `magit-section-post-command-hook'."
                       (setq prev-pos cur-pos)))
           (magit-section-backward)))
     ;; Fallback: search for previous issue property
-    (let ((pos (previous-single-property-change (point) 'ogent-issue)))
-      (when pos
-        (goto-char pos)))))
+    (when-let* ((pos (previous-single-property-change (point) 'ogent-issue)))
+      (goto-char pos))))
 
 (defun ogent-issues-next-ready ()
   "Move to the next ready (unblocked, actionable) issue."
@@ -1090,7 +1085,7 @@ errors in `magit-section-post-command-hook'."
                   (not (eq cur-pos prev-pos))
                   (setq prev-pos cur-pos)))
       (ogent-issues-next-issue)
-      (when-let ((issue (ogent-issues--current-issue)))
+      (when-let* ((issue (ogent-issues--current-issue)))
         (when (ogent-issues--issue-ready-p issue)
           (setq found t))))
     (if found
@@ -1105,7 +1100,7 @@ errors in `magit-section-post-command-hook'."
                     (not (eq cur-pos prev-pos))
                     (setq prev-pos cur-pos)))
         (ogent-issues-next-issue)
-        (when-let ((issue (ogent-issues--current-issue)))
+        (when-let* ((issue (ogent-issues--current-issue)))
           (when (ogent-issues--issue-ready-p issue)
             (setq found t))))
       (unless found
@@ -1134,7 +1129,7 @@ errors in `magit-section-post-command-hook'."
   "Toggle the current section."
   (interactive)
   (if ogent-issues--magit-section-available
-      (if-let ((section (magit-current-section)))
+      (if-let* ((section (magit-current-section)))
           (magit-section-toggle section)
         (message "No section at point"))
     (message "Section toggling requires magit-section")))
@@ -1149,7 +1144,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-visit ()
   "Visit the issue at point (show details)."
   (interactive)
-  (if-let ((issue (ogent-issues--current-issue)))
+  (if-let* ((issue (ogent-issues--current-issue)))
       (ogent-issues--show-detail issue)
     (user-error "No issue at point")))
 
@@ -1175,10 +1170,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-refresh (&optional _ignore-auto _noconfirm)
   "Refresh the issues buffer."
   (interactive)
-  ;; Save position
-  (setq ogent-issues--last-position
-        (when-let ((issue (ogent-issues--current-issue)))
-          (plist-get issue :id)))
+  (setq ogent-issues--last-position (ogent-issues--current-issue-id))
   ;; Capture buffer for async callback
   (let ((buf (current-buffer)))
     ;; Start loading animation
@@ -1305,7 +1297,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-close ()
   "Close the issue at point."
   (interactive)
-  (if-let ((issue (ogent-issues--current-issue)))
+  (if-let* ((issue (ogent-issues--current-issue)))
       (let* ((id (plist-get issue :id))
              (reason (read-string (format "Close %s with reason: " id))))
         (when (yes-or-no-p (format "Close issue %s? " id))
@@ -1320,7 +1312,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-reopen ()
   "Reopen the issue at point."
   (interactive)
-  (if-let ((issue (ogent-issues--current-issue)))
+  (if-let* ((issue (ogent-issues--current-issue)))
       (let ((id (plist-get issue :id)))
         (ogent-issues-br-reopen id
                                 (lambda ()
@@ -1333,7 +1325,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-start ()
   "Start working on the issue at point."
   (interactive)
-  (if-let ((issue (ogent-issues--current-issue)))
+  (if-let* ((issue (ogent-issues--current-issue)))
       (let ((id (plist-get issue :id)))
         (ogent-issues-br-start id
                                (lambda ()
@@ -1346,7 +1338,7 @@ errors in `magit-section-post-command-hook'."
 (defun ogent-issues-comment ()
   "Add a comment to the issue at point."
   (interactive)
-  (if-let ((issue (ogent-issues--current-issue)))
+  (if-let* ((issue (ogent-issues--current-issue)))
       (let* ((id (plist-get issue :id))
              (text (read-string (format "Comment on %s: " id))))
         (when (string-empty-p text)

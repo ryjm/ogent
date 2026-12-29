@@ -33,7 +33,6 @@
 (declare-function ogent-ui-request-model "ogent-ui" t t)
 (declare-function ogent-ui-request-status "ogent-ui" t t)
 (declare-function ogent-ui-request-start-time "ogent-ui" t t)
-(declare-function ogent-ui-request-end-time "ogent-ui" t t)
 (declare-function ogent-ui-request-buffer "ogent-ui" t t)
 (declare-function ogent-ui-request-id "ogent-ui" t t)
 (declare-function ogent-ui-request-marker "ogent-ui" t t)
@@ -56,8 +55,7 @@
     ('wait 'ogent-theme-muted)
     ('type 'ogent-theme-warning)
     ('done 'ogent-theme-success)
-    ('error 'ogent-theme-error)
-    ('aborted 'ogent-theme-error)
+    ((or 'error 'aborted) 'ogent-theme-error)
     (_ 'default)))
 
 ;; Legacy alists kept for compatibility but prefer theme functions
@@ -90,9 +88,6 @@ Keys are request IDs (strings), values are plists with:
   :overlay - the overlay object
   :animation-frame - current animation frame index (for streaming)
   :animation-timer - timer for animating streaming indicator")
-
-(defvar-local ogent-status--animation-frame 0
-  "Current frame index for streaming animation.")
 
 ;;; Formatting
 
@@ -162,8 +157,7 @@ Searches backward for the enclosing headline."
     (with-current-buffer (marker-buffer marker)
       (save-excursion
         (goto-char marker)
-        (when (re-search-backward "^\\*+ Request:" nil t)
-          (point))))))
+        (re-search-backward "^\\*+ Request:" nil t)))))
 
 (defun ogent-status--get-margin-icon (status &optional animation-frame)
   "Return the margin icon string for STATUS.
@@ -197,7 +191,7 @@ Returns a plist with :overlay, :animation-frame, :animation-timer."
   "Update OVERLAY-INFO to show STATUS.
 OVERLAY-INFO is a plist with :overlay, :animation-frame, :animation-timer.
 Uses theme faces for consistent styling."
-  (when-let ((ov (plist-get overlay-info :overlay)))
+  (when-let* ((ov (plist-get overlay-info :overlay)))
     (when (overlay-buffer ov)
       (let* ((frame (plist-get overlay-info :animation-frame))
              (icon (pcase status
@@ -222,7 +216,7 @@ Uses shared ops streaming interval for consistent timing."
   (let* ((interval (or (ogent-ops-streaming-interval) 0.25))
          (timer (run-at-time interval interval
                              (lambda (info)
-                               (when-let ((ov (plist-get info :overlay)))
+                               (when-let* ((ov (plist-get info :overlay)))
                                  (when (overlay-buffer ov)
                                    (let* ((ogent-ops-use-unicode ogent-theme-use-unicode)
                                           (frame-count (max 1 (length (ogent-ops-streaming-frames))))
@@ -235,14 +229,14 @@ Uses shared ops streaming interval for consistent timing."
 
 (defun ogent-status--stop-animation (overlay-info)
   "Stop animation timer for OVERLAY-INFO."
-  (when-let ((timer (plist-get overlay-info :animation-timer)))
+  (when-let* ((timer (plist-get overlay-info :animation-timer)))
     (cancel-timer timer)
     (plist-put overlay-info :animation-timer nil)))
 
 (defun ogent-status--remove-margin-overlay (overlay-info)
   "Remove the margin overlay from OVERLAY-INFO."
   (ogent-status--stop-animation overlay-info)
-  (when-let ((ov (plist-get overlay-info :overlay)))
+  (when-let* ((ov (plist-get overlay-info :overlay)))
     (delete-overlay ov)))
 
 ;;; Public API
@@ -253,36 +247,31 @@ REQUEST should be an `ogent-ui-request' struct."
   (setq ogent-status--current-request request)
   (ogent-status--start-timer)
   (force-mode-line-update)
-  ;; Create margin indicator
-  (when-let ((buf (and request (ogent-ui-request-buffer request))))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-	(unless ogent-status--margin-overlays
-          (setq ogent-status--margin-overlays (make-hash-table :test 'equal)))
-	(when-let* ((request-id (ogent-ui-request-id request))
-                    (overlay-info (ogent-status--create-margin-overlay request)))
-          (puthash request-id overlay-info ogent-status--margin-overlays)
-          ;; Set initial status
-          (ogent-status--update-margin-overlay overlay-info 'wait))))))
+  (when-let* ((buf (and request (ogent-ui-request-buffer request)))
+              ((buffer-live-p buf)))
+    (with-current-buffer buf
+      (unless ogent-status--margin-overlays
+        (setq ogent-status--margin-overlays (make-hash-table :test 'equal)))
+      (when-let* ((request-id (ogent-ui-request-id request))
+                  (overlay-info (ogent-status--create-margin-overlay request)))
+        (puthash request-id overlay-info ogent-status--margin-overlays)
+        (ogent-status--update-margin-overlay overlay-info 'wait)))))
 
 (defun ogent-status-update-indicator (request new-status)
   "Update margin indicator for REQUEST to show NEW-STATUS.
 NEW-STATUS should be one of: wait, type, done, error, aborted, paused."
-  (when-let ((buf (and request (ogent-ui-request-buffer request))))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-	(when ogent-status--margin-overlays
-          (when-let* ((request-id (ogent-ui-request-id request))
-                      (overlay-info (gethash request-id ogent-status--margin-overlays)))
-            (cond
-             ;; Start animation for streaming
-             ((eq new-status 'type)
-              (ogent-status--start-animation overlay-info))
-             ;; Stop animation for terminal/paused states
-             ((memq new-status '(done error aborted paused))
-              (ogent-status--stop-animation overlay-info)))
-            ;; Update icon
-            (ogent-status--update-margin-overlay overlay-info new-status)))))))
+  (when-let* ((buf (and request (ogent-ui-request-buffer request)))
+              ((buffer-live-p buf)))
+    (with-current-buffer buf
+      (when-let* ((overlays ogent-status--margin-overlays)
+                  (request-id (ogent-ui-request-id request))
+                  (overlay-info (gethash request-id overlays)))
+        (cond
+         ((eq new-status 'type)
+          (ogent-status--start-animation overlay-info))
+         ((memq new-status '(done error aborted paused))
+          (ogent-status--stop-animation overlay-info)))
+        (ogent-status--update-margin-overlay overlay-info new-status)))))
 
 (defun ogent-status-clear-request (&optional request)
   "Clear the active request and stop timer.
@@ -290,16 +279,14 @@ If REQUEST is provided, remove its margin indicator specifically."
   (setq ogent-status--current-request nil)
   (ogent-status--stop-timer)
   (force-mode-line-update)
-  ;; Remove margin indicator for specific request or all
-  (when request
-    (when (and (ogent-ui-request-buffer request)
-               (buffer-live-p (ogent-ui-request-buffer request)))
-      (with-current-buffer (ogent-ui-request-buffer request)
-        (when ogent-status--margin-overlays
-          (when-let* ((request-id (ogent-ui-request-id request))
-                      (overlay-info (gethash request-id ogent-status--margin-overlays)))
-            (ogent-status--remove-margin-overlay overlay-info)
-            (remhash request-id ogent-status--margin-overlays)))))))
+  (when-let* ((buf (and request (ogent-ui-request-buffer request)))
+              ((buffer-live-p buf)))
+    (with-current-buffer buf
+      (when-let* ((overlays ogent-status--margin-overlays)
+                  (request-id (ogent-ui-request-id request))
+                  (overlay-info (gethash request-id overlays)))
+        (ogent-status--remove-margin-overlay overlay-info)
+        (remhash request-id overlays)))))
 
 ;;; Minor Mode
 
