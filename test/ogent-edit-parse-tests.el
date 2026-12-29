@@ -317,6 +317,19 @@ d
                          (car (ogent-edit-parse-response response (current-buffer)))))
                        start))))))
 
+(ert-deftest ogent-edit-parse/validate-rejects-case-folded-match ()
+  "Reject an uppercase search when only lowercase text exists."
+  (with-temp-buffer
+    (insert "foo")
+    (let ((case-fold-search t)
+          (edit (make-ogent-edit :source-buffer (current-buffer)
+                                 :old-text "FOO" :new-text "bar"
+                                 :status 'pending)))
+      (ogent-edit-validate edit)
+      (should (ogent-edit-error-p edit))
+      (should-not (ogent-edit-start-pos edit))
+      (should-not (ogent-edit-end-pos edit)))))
+
 (ert-deftest ogent-edit-parse/validate-counts-overlapping-matches ()
   "Reject overlapping matches for two closing braces among three."
   (with-temp-buffer

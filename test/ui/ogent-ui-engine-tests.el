@@ -110,6 +110,51 @@ Point starts on the first heading, which becomes the request's parent."
      (goto-char (ogent-ui-request-block-start request))
      (should (looking-at-p "#\\+begin_src text .*:status done")))))
 
+(ert-deftest ogent-ui-engine-finalizes-outside-narrowed-subtree ()
+  "Keep streamed text and Zen metadata under the original heading."
+  (ogent-ui-engine-tests--call
+   "* Topic\nalpha\n* Other\nbeta\n"
+   (lambda (request)
+     (setf (ogent-ui-request-context request) '(:zen-run t))
+     (goto-char (point-min))
+     (search-forward "* Other")
+     (org-narrow-to-subtree)
+     (let ((other (buffer-string)))
+       (cl-letf (((symbol-function 'ogent-zen-store-result-title)
+                  (lambda (pos)
+                    (goto-char pos)
+                    (org-entry-put (point) "OGENT_RESULT" "finished"))))
+         (ogent-ui--append-response request "new answer")
+         (ogent-ui--close-response request))
+       (should (buffer-narrowed-p))
+       (should (equal other (buffer-string))))
+     (widen)
+     (should (equal (ogent-ui--response-body-text request) "new answer"))
+     (goto-char (ogent-ui-request-request-heading-pos request))
+     (should (equal (org-entry-get (point) "OGENT_RESULT") "finished")))))
+
+(ert-deftest ogent-ui-engine-close-survives-ledger-error ()
+  "Finish bookkeeping and run hooks once even when the ledger fails."
+  (ogent-ui-engine-tests--call
+   "* Topic\n"
+   (lambda (request)
+     (let* ((attempts 0)
+            (closed 0)
+            (ogent-after-request-hook (list (lambda (_) (cl-incf closed)))))
+       (cl-letf (((symbol-function 'ogent-ledger-record-request-finish)
+                  (lambda (&rest _)
+                    (cl-incf attempts)
+                    (error "Ledger unavailable"))))
+         (ogent-ui--close-response request)
+         (ogent-ui--close-response request))
+       (should (= attempts 1))
+       (should (= closed 1))
+       (should (ogent-ui-request-closed request))
+       (should (eq (ogent-ui-request-status request) 'done))
+       (should (equal ogent-ui--request-history (list request)))
+       (should-not (gethash (ogent-ui-request-id request)
+                            ogent-ui--request-table))))))
+
 (ert-deftest ogent-ui-engine-heading-markers-survive-adjacent-insertion ()
   "Keep markers with their request when a sibling precedes it."
   (ogent-ui-engine-tests--call

@@ -954,6 +954,9 @@ All handles will be included in future context builds."
   "Return the current list of excluded handles."
   (copy-sequence ogent-context-excluded-handles))
 
+(defvar ogent-context--root-content-filter nil
+  "Function to filter root text before collecting and resolving handles.")
+
 ;;;###autoload
 (defun ogent-context-build (&optional point)
   "Build a structured context payload for the subtree at POINT.
@@ -969,8 +972,13 @@ Ancestors are included even when the buffer is narrowed to the subtree."
          (ancestors (mapcar (lambda (el)
                               (ogent-context--node-from-element el (current-buffer)))
                             (ogent-context--ancestor-elements element)))
-         (handles (ogent-context--collect-handles (ogent-context-node-content node)))
+         (content (ogent-context-node-content node))
+         (filtered (if ogent-context--root-content-filter
+                       (funcall ogent-context--root-content-filter content)
+                     content))
+         (handles (ogent-context--collect-handles filtered))
          (dependencies (mapcar #'ogent-context--dependency handles)))
+    (setf (ogent-context-node-content node) filtered)
     (list :root node
           :ancestors ancestors
           :handles handles

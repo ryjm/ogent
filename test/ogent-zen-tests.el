@@ -90,6 +90,44 @@
       (should (eq (plist-get transformed :pinned) pinned)))))
 
 
+(ert-deftest ogent-zen-ignore-generated-workspaces-and-handles ()
+  "Resolve only user handles and ignore old directives at every level."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Parent\n** Request: earlier\nContext: /\n"
+            "** Current\nLook in " default-directory "\n"
+            "*** Old result\n:PROPERTIES:\n:OGENT_KIND: response\n:END:\n"
+            "Context: /\n@stale\n*** User child\n@keep\n"
+            "*** Request: prior\n**** Response (m)\n@injected\n")
+    (goto-char (point-min))
+    (search-forward "Current")
+    (org-back-to-heading t)
+    (let ((ogent-zen-workspace-brief-directories nil)
+          (ogent-zen-infer-workspace-from-prose t)
+          (resolved nil))
+      (cl-letf (((symbol-function 'ogent-context--dependency)
+                 (lambda (handle)
+                   (push handle resolved)
+                   (list :handle handle)))
+                ((symbol-function 'ogent-ui--dispatch-request)
+                 (lambda (&rest args)
+                   (funcall (car (last args)) (ogent-context-build)))))
+        (let ((next (ogent-run-subtree '("m"))))
+          (should (equal resolved '("keep")))
+          (should (eq (plist-get next :workspace-source) 'natural))
+          (should (equal (plist-get next :workspace-root)
+                         (file-truename default-directory)))
+          (should (equal (plist-get next :handles) '("keep")))
+          (should (equal (plist-get next :dependencies)
+                         '((:handle "keep")))))
+        (let* ((raw (ogent-context-build))
+               (next (ogent-zen--context-transform raw (point))))
+          (should (member "stale" (plist-get raw :handles)))
+          (should (eq (plist-get next :workspace-source) 'natural))
+          (should (equal (plist-get next :handles) '("keep")))
+          (should (equal (plist-get next :dependencies)
+                         '((:handle "keep")))))))))
+
 (ert-deftest ogent-zen-context-transform-adds-workspace-directive ()
   "A parent `Context:' line becomes an operational workspace root."
   (let ((ogent-zen-workspace-brief-directories '("lisp"))

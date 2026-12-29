@@ -1181,27 +1181,6 @@ untouched."
 
 ;;; Prompt extraction
 
-(defun ogent-zen--delete-generated-subtrees ()
-  "Delete generated ogent child subtrees from the current temp Org buffer."
-  (let (positions)
-    (save-excursion
-      (goto-char (point-min))
-      (while (re-search-forward org-heading-regexp nil t)
-        (beginning-of-line)
-        (unless (= (point) (point-min))
-          (when (ogent-zen--generated-heading-p)
-            (push (copy-marker (point)) positions)))
-        (forward-line 1)))
-    (dolist (marker positions)
-      (when (marker-position marker)
-        (goto-char marker)
-        (let ((start (point))
-              (end (save-excursion
-                     (org-end-of-subtree t t)
-                     (point))))
-          (delete-region start end)))
-      (set-marker marker nil))))
-
 (defun ogent-zen--delete-property-drawers ()
   "Delete Org property drawers from the current buffer."
   (save-excursion
@@ -2448,7 +2427,8 @@ MODELS, PRESET, and TEMPLATES are forwarded to request dispatch unchanged."
          (region-start (ogent-zen--marker-position start-marker))
          (region-end (ogent-zen--marker-position end-marker))
          (heading-point (ogent-zen-scope-heading-point scope))
-         (prompt (ogent-zen--scope-prompt scope)))
+         (prompt (ogent-zen--scope-prompt scope))
+         (ogent-context--root-content-filter #'ogent-zen--user-content))
     (ogent-ui--dispatch-request
      (current-buffer) region-start region-end prompt models preset templates
      heading-point
