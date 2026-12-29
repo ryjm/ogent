@@ -151,28 +151,54 @@ Backslashes are doubled, then newlines become literal backslash-n, so
     (when (re-search-forward (format "^\\*\\{1,%d\\} " level) bound t)
       (match-beginning 0))))
 
+(defun ogent-ui--history-response-done-p (model header)
+  "Check the Response at point for MODEL against its request HEADER.
+Prefer per-member outcomes over the aggregate fan-out status.
+Accept legacy transcripts without status metadata."
+  (let ((status (org-entry-get nil "OGENT_STATUS")))
+    (and (or (null status) (equal status "done"))
+         (cond
+          ((null header) t)
+          ((string-match " :members \\([^ \n]+\\)" header)
+           (member (concat model "=done") (split-string (match-string 1 header) ",")))
+          ((string-match " :status \\([^ \n]+\\)" header)
+           (equal (match-string 1 header) "done"))
+          (t t)))))
+
+(defun ogent-ui--history-answer (level end)
+  "Return the answer under the LEVEL heading at point before END.
+Skip Org metadata and legacy error or cancellation reports."
+  (save-excursion
+    (org-end-of-meta-data)
+    (when (< (point) end)
+      (let* ((limit (or (ogent-ui--next-heading-at-or-above level end) end))
+             (body (string-trim (buffer-substring-no-properties (point) limit))))
+        (unless (or (string-empty-p body)
+                    (string-match-p
+                     "^#\\+begin_quote ogent-\\(?:error\\|cancelled\\)$" body))
+          body)))))
+
 (defun ogent-ui--response-body-in-region (start end model-id)
-  "Return the preferred Response body between START and END.
-Prefer the \"Response (MODEL-ID)\" child when several models fanned
-out under one request; otherwise return the first response
-body.  Return nil when the region contains no Response heading."
+  "Return a completed, unarchived Response body between START and END.
+Prefer MODEL-ID, falling back to the first eligible answer."
   (save-excursion
     (goto-char start)
-    (let (preferred first)
+    (let ((header (save-excursion
+                    ;; Only inspect the prompt block before the first child.
+                    (when (and (zerop (forward-line 1)) (< (point) end)
+                               (re-search-forward
+                                "^\\(?:\\*+ \\|\\(#\\+begin_src text .*\\)\\)" end t))
+                      (match-string-no-properties 1))))
+          preferred first)
       (while (and (not preferred)
                   (re-search-forward "^\\(\\*+\\) Response (\\([^)]*\\))" end t))
-        (let* ((response-level (length (match-string 1)))
-               (this-model (match-string-no-properties 2))
-               (body-start (min end (1+ (line-end-position))))
-               (body-end (or (save-excursion
-                               (goto-char body-start)
-                               (ogent-ui--next-heading-at-or-above
-                                response-level end))
-                             end))
-               (body (string-trim (buffer-substring-no-properties
-                                   body-start (max body-start body-end)))))
+        (when-let* ((level (length (match-string 1)))
+                    (model (match-string-no-properties 2))
+                    ((not (org-in-archived-heading-p)))
+                    ((ogent-ui--history-response-done-p model header))
+                    (body (ogent-ui--history-answer level end)))
           (unless first (setq first body))
-          (when (and model-id (string= this-model model-id))
+          (when (equal model model-id)
             (setq preferred body))))
       (or preferred first))))
 
@@ -184,8 +210,7 @@ user turn comes from the request headline's OGENT_PROMPT property when
 present, falling back to the headline summary for transcripts written
 before the property existed.  When a request has several Response
 children (multi-model fan-out), prefer the one matching MODEL-ID.
-Exchanges whose response body is empty (in-flight, aborted, or
-errored) are skipped so the user/assistant alternation stays intact."
+Skip archived, unfinished, failed and empty answers."
   (with-current-buffer buffer
     (save-excursion
       (save-match-data
@@ -208,12 +233,7 @@ errored) are skipped so the user/assistant alternation stays intact."
                                   summary))
                      (response (ogent-ui--response-body-in-region
                                 request-pos request-end model-id)))
-                (when (and response (not (string-empty-p response))
-                           ;; A failure report is not an assistant turn.
-                           (not (string-match-p
-                                 "^#\\+begin_quote ogent-\\(?:error\\|cancelled\\)$"
-                                 response))
-                           (not (string-empty-p user-turn)))
+                (when (and response (not (string-empty-p user-turn)))
                   (push user-turn history)
                   (push response history))
                 (goto-char request-end)))
@@ -719,7 +739,12 @@ See `ogent-ui--fanout-maybe-finish-group'."
   (puthash (ogent-ui-request-id request) request ogent-ui--request-table)
   ;; A fan-out member binds its response marker into its group entry.
   (ogent-ui--fanout-attach request)
-  (ogent-ledger-record-request-start request)
+  (condition-case err
+      (ogent-ledger-record-request-start request)
+    (error
+     (display-warning 'ogent
+                      (format "Failed to record request start: %s"
+                              (error-message-string err)))))
   (when (fboundp 'ogent-analytics-start-request)
     (ogent-analytics-start-request))
   ;; Create margin indicator
@@ -1005,6 +1030,10 @@ CONTEXT's :attempt and :tried counters into the new request via
     (lambda (model-id context)
       (when (buffer-live-p (ogent-ui-request-buffer request))
         (with-current-buffer (ogent-ui-request-buffer request)
+          (when manual
+            (dolist (entry ogent-ui--pending-retries)
+              (when (eq (car entry) request)
+                (cancel-timer (cdr entry)))))
           (setq-local ogent-ui--pending-retries
                       (assq-delete-all request ogent-ui--pending-retries))))
       (let ((dispatched nil))
@@ -1016,12 +1045,17 @@ CONTEXT's :attempt and :tried counters into the new request via
 
 (defun ogent-ui--send-snapshot (request prompt context model wire)
   "Send PROMPT and CONTEXT to MODEL with REQUEST's options and WIRE payload."
-  (let ((next (funcall ogent-response-function prompt context model)))
+  (let ((next (funcall ogent-response-function prompt context model))
+        (args (copy-tree (ogent-ui-request-send-args request))))
+    (when (and args
+               (not (equal (plist-get model :id)
+                           (plist-get (ogent-ui-request-model request) :id))))
+      (setq args (plist-put args :stream (plist-get model :stream?))))
     (setf (ogent-ui-request-source-buffer next) (ogent-ui-request-source-buffer request)
           (ogent-ui-request-tool-settings next) (ogent-ui-request-tool-settings request)
           (ogent-ui-request-preset next) (ogent-ui-request-preset request)
           (ogent-ui-request-wire-prompt next) (copy-tree wire)
-          (ogent-ui-request-send-args next) (copy-tree (ogent-ui-request-send-args request)))
+          (ogent-ui-request-send-args next) args)
     (ogent-ui--send-request next)
     next))
 
@@ -1231,27 +1265,22 @@ ids must not overwrite each other."
                  (goto-char (org-table-end)))
              (forward-line 1))))))))
 
-(defun ogent-ui--close-response (request &optional error-message final-status no-recovery)
-  "Finalize REQUEST, optionally including ERROR-MESSAGE.
-FINAL-STATUS overrides the default terminal status.
-Skip provider fallback for local errors when NO-RECOVERY is non-nil.
-The src block is already closed; this just updates status and folds.
-Provides visual feedback via mode-line flash."
-  ;; A finishing request is no longer stalled: stop its watchdog.
-  (ogent-ui--cancel-watchdog request)
-  (if (ogent-ui-request-closed request)
-      (remhash (ogent-ui-request-id request) ogent-ui--request-table)
+(defun ogent-ui--render-closed-response (request error-message final-status no-recovery)
+  "Render REQUEST with ERROR-MESSAGE and FINAL-STATUS.
+Skip provider fallback when NO-RECOVERY is non-nil."
+  (let ((status (or final-status (if error-message 'error 'done))))
+    ;; Settle the fan-out member before any transcript edits can fail.
+    (ogent-ui--update-status request status)
     (when-let* ((message (and error-message
                               (ogent-ui--error-message-string error-message))))
-      (if (eq final-status 'aborted)
+      (if (eq status 'aborted)
           (ogent-ui--insert-error-block request message t)
         (ogent-ui--insert-error-block
          request (if-let* ((warning (ogent-ui--replay-warning request)))
                      (concat message "\n" warning)
                    message)))
-      (ogent-ui--update-status request (or final-status 'error))
       ;; Flash error
-      (if (eq final-status 'aborted)
+      (if (eq status 'aborted)
           (ogent-theme-flash 'info "Request cancelled; partial response preserved")
         (ogent-theme-flash 'error
                            (format "Request failed: %s"
@@ -1259,11 +1288,10 @@ Provides visual feedback via mode-line flash."
                                     message 50 nil nil "..."))))
       ;; Aborts are deliberate; only genuine failures enter the
       ;; headless retry/failover pipeline.
-      (unless (or no-recovery (eq final-status 'aborted)
+      (unless (or no-recovery (eq status 'aborted)
                   (plist-get (ogent-ui-request-context request) :transport-cleanup-error))
         (ogent-ui--handle-provider-error request message)))
     (unless error-message
-      (ogent-ui--update-status request (or final-status 'done))
       (when (ogent-ui--response-owned-p request)
         (ogent-ui--maybe-store-zen-result-title request)
         (ogent-ui--maybe-preview-zen-edit request))
@@ -1284,25 +1312,42 @@ Provides visual feedback via mode-line flash."
           (error
            (message "ogent-analytics: failed to record completion: %s"
                     (error-message-string err))))))
+    (ogent-ui--fold-prompt-block request)
+    (when (ogent-ui--response-owned-p request)
+      (with-current-buffer (ogent-ui-request-buffer request)
+        (ogent-ui--polish-response request)))))
+
+(defun ogent-ui--close-response (request &optional error-message final-status no-recovery)
+  "Finalize REQUEST, optionally including ERROR-MESSAGE.
+FINAL-STATUS overrides the default terminal status.
+Skip provider fallback for local errors when NO-RECOVERY is non-nil.
+The src block is already closed; this just updates status and folds.
+Provides visual feedback via mode-line flash."
+  (ogent-ui--cancel-watchdog request)
+  (remhash (ogent-ui-request-id request) ogent-ui--request-table)
+  (unless (ogent-ui-request-closed request)
+    ;; Transcript edits can synchronously invoke another close.
+    (setf (ogent-ui-request-closed request) t)
+    (condition-case err
+        (ogent-ui--render-closed-response request error-message final-status no-recovery)
+      (error
+       (display-warning 'ogent
+                        (format "Response close rendering failed: %s"
+                                (error-message-string err))
+                        :warning)))
     (condition-case err
         (ogent-ledger-record-request-finish request error-message)
       (error
        (message "ogent-ledger: failed to record request finish: %s"
                 (error-message-string err))))
-    ;; Fold the prompt/context src block
-    (ogent-ui--fold-prompt-block request)
-    (setf (ogent-ui-request-closed request) t)
     ;; Save to history for retry
     (push request ogent-ui--request-history)
     (when (> (length ogent-ui--request-history) ogent-ui-request-history-max)
       (setq ogent-ui--request-history
             (seq-take ogent-ui--request-history ogent-ui-request-history-max)))
-    (remhash (ogent-ui-request-id request) ogent-ui--request-table)
     ;; The user may kill the transcript while its request is running.
     (when (buffer-live-p (ogent-ui-request-buffer request))
       (with-current-buffer (ogent-ui-request-buffer request)
-        (when (ogent-ui--response-owned-p request)
-          (ogent-ui--polish-response request))
         ;; Clean up auto-scroll hook if no more active requests in buffer
         (unless (cl-some (lambda (r)
                            (eq (ogent-ui-request-buffer r)
@@ -1317,8 +1362,8 @@ Provides visual feedback via mode-line flash."
 
 (defun ogent-ui--notify-finished (request)
   "Notify completion listeners for REQUEST."
-  (run-hook-with-args 'ogent-after-request-hook
-                      (ogent-ui-request-context request))
+  (ogent--run-request-observers 'ogent-after-request-hook
+                                (ogent-ui-request-context request))
   ;; Settle the fan-out group before notifying completion listeners.
   (ogent-ui--fanout-maybe-finish request)
   (ogent-notify-completion
