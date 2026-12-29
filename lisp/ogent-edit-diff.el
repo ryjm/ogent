@@ -394,21 +394,18 @@ _FILE is unused but kept for future per-file staging state."
 (defun ogent-edit-diff--current-edit ()
   "Get the edit at point."
   (or (get-text-property (point) 'ogent-edit)
-      (when (bound-and-true-p ogent-edit-diff--magit-available)
-	(when-let ((section (magit-current-section)))
-	  ;; The hunk section class is defclass'd at runtime only (see above),
-	  ;; so EIEIO's compile-time slot validation cannot know its `edit'
-	  ;; slot.  Bind the slot name to keep `eieio-oref' from
-	  ;; constant-folding into that check.
-	  (let ((slot 'edit))
-            (when (and (eieio-object-p section)
-                       (slot-exists-p section slot))
-              (eieio-oref section slot)))))))
+      (when-let* (((bound-and-true-p ogent-edit-diff--magit-available))
+                  (section (magit-current-section))
+                  ;; Keep the runtime class slot indirect for EIEIO.
+                  (slot 'edit)
+                  ((eieio-object-p section))
+                  ((slot-exists-p section slot)))
+        (eieio-oref section slot))))
 
 (defun ogent-edit-diff-stage ()
   "Stage the edit at point for acceptance."
   (interactive)
-  (if-let ((edit (ogent-edit-diff--current-edit)))
+  (if-let* ((edit (ogent-edit-diff--current-edit)))
       (progn
         (puthash (ogent-edit-id edit) t ogent-edit-diff--staged)
         (ogent-edit-diff-refresh)
@@ -418,7 +415,7 @@ _FILE is unused but kept for future per-file staging state."
 (defun ogent-edit-diff-unstage ()
   "Unstage the edit at point."
   (interactive)
-  (if-let ((edit (ogent-edit-diff--current-edit)))
+  (if-let* ((edit (ogent-edit-diff--current-edit)))
       (progn
         (remhash (ogent-edit-id edit) ogent-edit-diff--staged)
         (ogent-edit-diff-refresh)
@@ -445,7 +442,7 @@ _FILE is unused but kept for future per-file staging state."
 (defun ogent-edit-diff-accept-at-point ()
   "Accept the edit at point."
   (interactive)
-  (if-let ((edit (ogent-edit-diff--current-edit)))
+  (if-let* ((edit (ogent-edit-diff--current-edit)))
       (progn
         (ogent-edit-diff--apply-edit edit)
         (message "Accepted edit"))
@@ -454,7 +451,7 @@ _FILE is unused but kept for future per-file staging state."
 (defun ogent-edit-diff-reject-at-point ()
   "Reject the edit at point."
   (interactive)
-  (if-let ((edit (ogent-edit-diff--current-edit)))
+  (if-let* ((edit (ogent-edit-diff--current-edit)))
       (progn
         (ogent-edit-diff--resolve edit 'rejected)
         (message "Rejected edit"))
@@ -574,7 +571,7 @@ Reject overlapping ranges before committing newly anchored positions."
 (defun ogent-edit-diff-goto-source ()
   "Go to source location for edit at point."
   (interactive)
-  (if-let ((edit (ogent-edit-diff--current-edit)))
+  (if-let* ((edit (ogent-edit-diff--current-edit)))
       (let ((buf (ogent-edit-source-buffer edit))
             (pos (ogent-edit-start-pos edit)))
         (if (and buf (buffer-live-p buf) pos)

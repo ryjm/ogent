@@ -38,11 +38,6 @@
 (declare-function ogent-zen-preview-edit-from-request
                   "ogent-zen-edit" (context request-pos))
 
-;; gptel integration (soft dependency).
-(declare-function gptel-request "ext:gptel-request")
-(declare-function gptel-abort "ext:gptel-request")
-(declare-function gptel-backend-name "ext:gptel-request" t t)
-
 ;; Analytics (optional; loaded lazily).
 (declare-function ogent-analytics-start-request "ogent-analytics")
 (declare-function ogent-analytics-estimate-tokens "ogent-analytics")
@@ -322,7 +317,7 @@ Returns a plist containing a streaming marker and block-start marker."
                      (substring-no-properties prompt))))
     ;; Tag fan-out members with their group id so later tooling can
     ;; find every sibling response of the same fan-out run.
-    (when-let ((group (plist-get context :fanout-group)))
+    (when-let* ((group (plist-get context :fanout-group)))
       (insert (format ":OGENT_FANOUT_GROUP: %s\n" group)))
     (when (plist-get context :zen-run)
       (let ((selection (plist-get context :zen-selection))
@@ -342,23 +337,23 @@ Returns a plist containing a streaming marker and block-start marker."
         (when edit-p
           (insert ":OGENT_EDIT_STATUS: waiting\n"))
         (when selection
-          (when-let ((begin (plist-get selection :begin)))
+          (when-let* ((begin (plist-get selection :begin)))
             (insert (format ":OGENT_TARGET_BEGIN: %s\n" begin)))
-          (when-let ((end (plist-get selection :end)))
+          (when-let* ((end (plist-get selection :end)))
             (insert (format ":OGENT_TARGET_END: %s\n" end)))
-          (when-let ((length (plist-get selection :length)))
+          (when-let* ((length (plist-get selection :length)))
             (insert (format ":OGENT_TARGET_LENGTH: %s\n" length)))
-          (when-let ((sha256 (plist-get selection :sha256)))
+          (when-let* ((sha256 (plist-get selection :sha256)))
             (insert (format ":OGENT_TARGET_SHA256: %s\n" sha256))))
-        (when-let ((workspace-root (plist-get context :workspace-root)))
+        (when-let* ((workspace-root (plist-get context :workspace-root)))
           (insert (format ":OGENT_WORKSPACE: %s\n"
                           (file-name-nondirectory
                            (directory-file-name workspace-root)))
                   (format ":OGENT_WORKSPACE_ROOT: %s\n" workspace-root))
-          (when-let ((workspace-target (plist-get context :workspace-target)))
+          (when-let* ((workspace-target (plist-get context :workspace-target)))
             (insert (format ":OGENT_WORKSPACE_TARGET: %s\n"
                             workspace-target)))
-          (when-let ((workspace-source (plist-get context :workspace-source)))
+          (when-let* ((workspace-source (plist-get context :workspace-source)))
             (insert (format ":OGENT_WORKSPACE_SOURCE: %s\n"
                             workspace-source)))
           (when (plist-get context :workspace-tool-intent)
@@ -474,7 +469,7 @@ global default."
 
 (defun ogent-ui--cancel-watchdog (request)
   "Cancel REQUEST's inactivity watchdog timer, if any."
-  (when-let ((timer (ogent-ui-request-watchdog request)))
+  (when-let* ((timer (ogent-ui-request-watchdog request)))
     (cancel-timer timer)
     (setf (ogent-ui-request-watchdog request) nil)))
 
@@ -497,7 +492,7 @@ REQUEST-ID is looked up fresh in `ogent-ui--request-table' so a request
 that already finished (or was removed) is left untouched.  A still-active
 request has its gptel call aborted and is closed with a timeout error so
 its transcript leaves the running state."
-  (when-let ((request (gethash request-id ogent-ui--request-table)))
+  (when-let* ((request (gethash request-id ogent-ui--request-table)))
     (setf (ogent-ui-request-watchdog request) nil)
     (unless (or (ogent-ui-request-closed request)
                 (memq (ogent-ui-request-status request)
@@ -514,8 +509,8 @@ its transcript leaves the running state."
         (if (buffer-live-p buffer)
             (ogent-ui--close-response
              request
-             (if-let ((failure (plist-get (ogent-ui-request-context request)
-                                          :transport-cleanup-error)))
+             (if-let* ((failure (plist-get (ogent-ui-request-context request)
+                                           :transport-cleanup-error)))
                  (format "Transport cleanup failed: %s. Recovery is blocked until cleanup succeeds"
                          failure)
                (format "Request timed out after %ss of inactivity"
@@ -595,7 +590,7 @@ before reaching them.  When no member dispatched, drop GROUP so
 each undispatched member terminal `failed' and finish the group when
 that settles its last outstanding member.  A no-op for fully
 dispatched or already finished groups."
-  (when-let ((members (gethash group ogent-ui--fanout-groups)))
+  (when-let* ((members (gethash group ogent-ui--fanout-groups)))
     (if (seq-every-p (lambda (entry) (null (cddr entry))) members)
         (remhash group ogent-ui--fanout-groups)
       (let (settled)
@@ -615,7 +610,7 @@ dispatched or already finished groups."
 
 (defun ogent-ui--fanout-attach (request)
   "Bind REQUEST's response marker into its fan-out member entry."
-  (when-let ((entry (ogent-ui--fanout-member-entry request)))
+  (when-let* ((entry (ogent-ui--fanout-member-entry request)))
     (setcdr (cdr entry) (ogent-ui-request-marker request))))
 
 (defun ogent-ui--fanout-chip-status (status)
@@ -628,7 +623,7 @@ dispatched or already finished groups."
 
 (defun ogent-ui--fanout-note-status (request status)
   "Record STATUS on REQUEST's fan-out member entry, when it has one."
-  (when-let ((entry (ogent-ui--fanout-member-entry request)))
+  (when-let* ((entry (ogent-ui--fanout-member-entry request)))
     (setcar (cdr entry) (ogent-ui--fanout-chip-status status))))
 
 (defun ogent-ui--fanout-group-status (members)
@@ -658,7 +653,7 @@ group id and the member RESULTS.  The group entry is removed before
 the hook runs, so the hook fires exactly once per group and a
 throwing hook (demoted to a message) can never block the
 bookkeeping."
-  (when-let ((members (gethash group ogent-ui--fanout-groups)))
+  (when-let* ((members (gethash group ogent-ui--fanout-groups)))
     (when (seq-every-p (lambda (entry)
                          (memq (cadr entry) '(done failed aborted)))
                        members)
@@ -676,8 +671,8 @@ bookkeeping."
 (defun ogent-ui--fanout-maybe-finish (request)
   "Finish REQUEST's fan-out group when it was the last member out.
 See `ogent-ui--fanout-maybe-finish-group'."
-  (when-let ((group (plist-get (ogent-ui-request-context request)
-                               :fanout-group)))
+  (when-let* ((group (plist-get (ogent-ui-request-context request)
+                                :fanout-group)))
     (ogent-ui--fanout-maybe-finish-group group)))
 
 (defvar-local ogent-ui--pending-retries nil
@@ -744,8 +739,8 @@ See `ogent-ui--fanout-maybe-finish-group'."
   request)
 
 (defun ogent-ui-prepare-response-block (prompt context model &optional block)
-  "Default `ogent-response-function' implementation.
-Creates an `ogent-ui-request' struct and registers it for streaming.
+  "Create and register an `ogent-ui-request' for streaming.
+This is the default `ogent-response-function'.
 PROMPT, CONTEXT, and MODEL are forwarded to
 `ogent-ui--create-response-block'.  With BLOCK, an existing request
 block plist (see `ogent-ui--request-block'), reuse that Request block
@@ -1044,7 +1039,7 @@ Allow replay of tool effects only for a MANUAL retry."
                  (list :attempt (or (plist-get context :attempt) 0)
                        :tried (plist-get context :tried))))
             (save-excursion
-              (when-let ((marker (ogent-ui-request-request-heading-pos request)))
+              (when-let* ((marker (ogent-ui-request-request-heading-pos request)))
                 (when (marker-position marker) (goto-char marker)))
               (let* ((original (ogent-ui-request-model request))
                      (model (if (equal model-id (plist-get original :id))
@@ -1248,8 +1243,8 @@ Provides visual feedback via mode-line flash."
   (ogent-ui--cancel-watchdog request)
   (if (ogent-ui-request-closed request)
       (remhash (ogent-ui-request-id request) ogent-ui--request-table)
-    (when-let ((message (and error-message
-                             (ogent-ui--error-message-string error-message))))
+    (when-let* ((message (and error-message
+                              (ogent-ui--error-message-string error-message))))
       (if (eq final-status 'aborted)
           (ogent-ui--insert-error-block request message t)
         (ogent-ui--insert-error-block
@@ -1568,15 +1563,14 @@ Records the error and displays it in the *ogent-errors* buffer."
   (interactive)
   (when (yes-or-no-p "Clear all error history? ")
     (setq ogent-ui--error-history nil)
-    (let ((buffer (get-buffer ogent-errors-buffer-name)))
-      (when buffer
-        (with-current-buffer buffer
-          (let ((inhibit-read-only t))
-            (erase-buffer)
-            (org-mode)
-            (insert "#+title: ogent Errors\n\n")
-            (insert "* Error History\n\nNo errors recorded.\n")
-            (goto-char (point-min))))))
+    (when-let* ((buffer (get-buffer ogent-errors-buffer-name)))
+      (with-current-buffer buffer
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (org-mode)
+          (insert "#+title: ogent Errors\n\n")
+          (insert "* Error History\n\nNo errors recorded.\n")
+          (goto-char (point-min)))))
     (when (and ogent-ui--error-window
                (window-live-p ogent-ui--error-window))
       (delete-window ogent-ui--error-window)
@@ -1648,14 +1642,12 @@ Creates a new request with the partial response as context."
 When called interactively with a prefix arg, abort all active requests."
   (interactive)
   (if current-prefix-arg
-      ;; Abort all
-      (let ((requests (ogent-ui-active-requests)))
-        (if requests
-            (progn
-              (dolist (request requests)
-                (ogent-ui--abort-request request))
-              (message "Aborted %d request(s)" (length requests)))
-          (message "No active requests")))
+      (if-let* ((requests (ogent-ui-active-requests)))
+          (progn
+            (dolist (request requests)
+              (ogent-ui--abort-request request))
+            (message "Aborted %d request(s)" (length requests)))
+        (message "No active requests"))
     ;; Abort single request
     (let* ((requests (ogent-ui-active-requests))
            (id (or request-id

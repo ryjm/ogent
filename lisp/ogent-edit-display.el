@@ -26,7 +26,6 @@
 (defvar ediff-split-window-function)
 
 ;; Optional: inline-diff for word-level change highlighting
-(declare-function inline-diff-mode "inline-diff" (&optional arg))
 (declare-function inline-diff-check-available "inline-diff" (&optional append))
 (declare-function inline-diff-words-region "inline-diff" (beg end old-text &optional append))
 (defvar inline-diff-before-accept-hook)
@@ -267,13 +266,9 @@ Returns list of successfully applied edits."
       (mapc #'ogent-edit--notify-resolution pending))))
 
 (defun ogent-edit--smerge-resolved-hook ()
-  "Called when a smerge conflict is resolved.
-Updates the edit status based on which version was kept."
-  (let ((edit (ogent-edit--find-edit-at-point)))
-    (when edit
-      ;; We can't easily detect which was kept from smerge,
-      ;; so we mark as resolved and let logging handle details
-      (ogent-edit--resolve (list edit) 'resolved))))
+  "Mark the edit at point as resolved when smerge settles a conflict."
+  (when-let* ((edit (ogent-edit--find-edit-at-point)))
+    (ogent-edit--resolve (list edit) 'resolved)))
 
 (defvar ogent-edit-resolved-hook nil
   "Hook run when an edit is resolved (accepted or rejected).
@@ -308,9 +303,9 @@ Each function receives the `ogent-edit' struct.")
   (save-excursion
     (save-match-data
       (let ((case-fold-search nil))
-        (when-let ((start (ignore-errors
-                            (smerge-match-conflict)
-                            (match-beginning 0))))
+        (when-let* ((start (ignore-errors
+                             (smerge-match-conflict)
+                             (match-beginning 0))))
           (goto-char start)
           (and (looking-at-p "<<<<<<< original$")
                (zerop (forward-line 1))
@@ -371,40 +366,34 @@ Each function receives the `ogent-edit' struct.")
 When in a companion buffer, find the edit at point and jump to
 its location in the source buffer."
   (interactive)
-  (let ((edit (ogent-edit--find-edit-in-companion)))
-    (if edit
-        (let ((marker (ogent-edit-source-marker edit)))
-          (if (and marker (marker-buffer marker))
-              (progn
-                (pop-to-buffer (marker-buffer marker))
-                (goto-char marker)
-                (message "Jumped to edit %s in source" (ogent-edit-id edit)))
-            (user-error "Source marker not available for edit %s"
-                        (ogent-edit-id edit))))
-      (user-error "No edit found at point"))))
+  (let* ((edit (or (ogent-edit--find-edit-in-companion)
+                   (user-error "No edit found at point")))
+         (marker (ogent-edit-source-marker edit)))
+    (unless (and marker (marker-buffer marker))
+      (user-error "Source marker not available for edit %s" (ogent-edit-id edit)))
+    (pop-to-buffer (marker-buffer marker))
+    (goto-char marker)
+    (message "Jumped to edit %s in source" (ogent-edit-id edit))))
 
 (defun ogent-edit-goto-companion ()
   "Jump from source buffer to corresponding companion log entry.
 When in a source buffer with pending edits, find the edit at point
 and jump to its log entry in the companion buffer."
   (interactive)
-  (let ((edit (ogent-edit--find-edit-at-point)))
-    (if edit
-        (let ((marker (ogent-edit-companion-marker edit)))
-          (if (and marker (marker-buffer marker))
-              (progn
-                (pop-to-buffer (marker-buffer marker))
-                (goto-char marker)
-                (org-back-to-heading t)
-                (if (fboundp 'org-fold-show-subtree)
-                    (org-fold-show-subtree)
-                  ;; Fallback for older Org versions; use funcall to avoid
-                  ;; byte-compile warning about obsolete function
-                  (funcall 'org-show-subtree))
-                (message "Jumped to edit %s in companion" (ogent-edit-id edit)))
-            (user-error "Companion marker not available for edit %s"
-                        (ogent-edit-id edit))))
-      (user-error "No edit found at point"))))
+  (let* ((edit (or (ogent-edit--find-edit-at-point)
+                   (user-error "No edit found at point")))
+         (marker (ogent-edit-companion-marker edit)))
+    (unless (and marker (marker-buffer marker))
+      (user-error "Companion marker not available for edit %s" (ogent-edit-id edit)))
+    (pop-to-buffer (marker-buffer marker))
+    (goto-char marker)
+    (org-back-to-heading t)
+    (if (fboundp 'org-fold-show-subtree)
+        (org-fold-show-subtree)
+      ;; Fallback for older Org versions; use funcall to avoid
+      ;; byte-compile warning about obsolete function
+      (funcall 'org-show-subtree))
+    (message "Jumped to edit %s in companion" (ogent-edit-id edit))))
 
 (defun ogent-edit--find-edit-in-companion ()
   "Find the edit struct for the log entry at point in companion buffer.
@@ -412,10 +401,8 @@ Returns the edit struct or nil if not found."
   (when (derived-mode-p 'org-mode)
     (save-excursion
       (org-back-to-heading t)
-      (let ((edit-id (org-entry-get nil "OGENT_EDIT_ID")))
-        (when edit-id
-          ;; Search through all tracked edits to find matching ID
-          (ogent-edit--find-edit-by-id edit-id))))))
+      (when-let* ((edit-id (org-entry-get nil "OGENT_EDIT_ID")))
+        (ogent-edit--find-edit-by-id edit-id)))))
 
 (defun ogent-edit--find-edit-by-id (id)
   "Find an edit struct by its ID across all buffers."
