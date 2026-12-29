@@ -921,6 +921,41 @@ Update the implementation and source fixture when the provider reprices."
 
 ;;; Fan-out Group Tests (bead ogent-z0k.3, moved from ogent-pje.1)
 
+(ert-deftest ogent-analytics-failed-stamp-rolls-back-row-and-buffer ()
+  "Undo a partial stamp and keep the prior completion available for rating."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (ogent-test-with-real-store 'analytics
+    (with-temp-buffer
+      (let* ((ogent-analytics--pending-completion nil)
+             (prior (ogent-analytics-record-completion "first" "p" "r"))
+             (ogent-analytics--stamp-function
+              (lambda (_completion)
+                (insert "partial")
+                (error "Stamp interrupted"))))
+        (should-error (ogent-analytics-record-completion "second" "p" "r"))
+        (should (zerop (buffer-size)))
+        (should (eq prior ogent-analytics--pending-completion))
+        (should (equal '(("first"))
+                       (sqlite-select (ogent-analytics--get-db)
+                                      "SELECT model FROM completions")))))))
+
+(ert-deftest ogent-analytics-pending-rating-stays-in-its-project ()
+  "Keep equal row identifiers in separate databases independent."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (ogent-test-with-real-store 'analytics
+    (let* ((ogent-analytics--pending-completion nil)
+           (first (ogent-analytics-record-completion "first" "p" "r")))
+      (ogent-test-with-real-store 'analytics
+        (let ((ogent-analytics--pending-completion nil))
+          (ogent-analytics-record-completion "second" "p" "r"))
+        (ogent-analytics-rate-completion 1 5)
+        (should (zerop (ogent-analytics-completion-rating first)))
+        (ogent-analytics-rate-up)
+        (should (equal '((5)) (sqlite-select (ogent-analytics--get-db)
+                                             "SELECT rating FROM completions"))))
+      (should (equal '((1)) (sqlite-select (ogent-analytics--get-db)
+                                           "SELECT rating FROM completions"))))))
+
 (ert-deftest ogent-analytics-test-fanout-group-round-trip ()
   "A :fanout-group keyword lands in the fanout_group column; plain is NULL."
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))

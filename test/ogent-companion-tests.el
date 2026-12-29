@@ -211,6 +211,24 @@ footprint."
       (should (equal (ogent-companion--read-link-registry)
                      (list (cons (file-truename target) "*ogent:old*")))))))
 
+(ert-deftest ogent-companion-registry-survives-failed-updates ()
+  "Preserve the previous links on write failure and refuse corrupt input."
+  (ogent-test-with-real-store 'companion
+    (let ((file ogent-companion-link-registry-file))
+      (ogent-companion--write-link-registry '(("a" . "first")))
+      (with-temp-buffer
+        (setq-local buffer-file-name (expand-file-name "b" (file-name-directory file)))
+        (let ((source (current-buffer)))
+          (ogent-test--check-interrupted-write
+           file (lambda ()
+                  (should-error (ogent-companion--save-persistent-link source source)
+                                :type 'file-error)))
+          (with-temp-file file (insert "((\"broken\""))
+          (should-error (ogent-companion--save-persistent-link source source))
+          (with-temp-buffer
+            (insert-file-contents file)
+            (should (equal (buffer-string) "((\"broken\""))))))))
+
 (ert-deftest ogent-companion-saves-link-to-file-local ()
   "Companion link is saved to buffer-local variable.
 Fake file-backed buffer (bound `buffer-file-name'); registry writes

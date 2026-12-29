@@ -8,6 +8,7 @@
 
 (require 'cl-lib)
 (require 'org)
+(require 'ogent-file)
 (require 'ogent-session)
 
 (defgroup ogent-companion nil
@@ -208,55 +209,69 @@ Returns file path if BUFFER is file-backed, otherwise buffer name."
     (file-truename file)))
 
 (defun ogent-companion--read-link-registry ()
-  "Read the persistent companion link registry."
-  (condition-case nil
-      (when (file-readable-p ogent-companion-link-registry-file)
-        (with-temp-buffer
-          (insert-file-contents ogent-companion-link-registry-file)
-          (goto-char (point-min))
-          (let ((data (read (current-buffer))))
-            (when (listp data)
-              data))))
-    (error nil)))
+  "Read the companion registry, rejecting incomplete or malformed data."
+  (when (file-exists-p ogent-companion-link-registry-file)
+    (with-temp-buffer
+      (insert-file-contents ogent-companion-link-registry-file)
+      (let ((links (read (current-buffer))))
+        (skip-chars-forward " \t\r\n")
+        (unless (and (eobp) (proper-list-p links)
+                     (cl-every (lambda (link)
+                                 (and (stringp (car-safe link))
+                                      (stringp (cdr link))))
+                               links))
+          (user-error "Invalid companion link registry"))
+        links))))
 
 (defun ogent-companion--write-link-registry (registry)
   "Write REGISTRY to `ogent-companion-link-registry-file'."
   (when-let* ((dir (file-name-directory ogent-companion-link-registry-file)))
     (make-directory dir t))
-  (with-temp-file ogent-companion-link-registry-file
+  (with-temp-buffer
     (insert ";; ogent companion links\n")
-    (prin1 registry (current-buffer))
-    (insert "\n")))
+    (let ((print-length nil) (print-level nil))
+      (prin1 registry (current-buffer)))
+    (insert "\n")
+    (ogent-file-write-atomically ogent-companion-link-registry-file)))
+
+(defun ogent-companion--update-link-registry (function)
+  "Apply FUNCTION to the latest links and return the resulting registry."
+  (ogent-file-call-with-lock
+   ogent-companion-link-registry-file
+   (lambda ()
+     (let* ((links (ogent-companion--read-link-registry))
+            (updated (funcall function (copy-tree links))))
+       (unless (equal updated links)
+         (ogent-companion--write-link-registry updated))
+       updated))))
 
 (defun ogent-companion--save-persistent-link (source-buffer companion-buffer)
   "Persist the link between SOURCE-BUFFER and COMPANION-BUFFER."
   (when-let* ((source-id (ogent-companion--get-source-identifier source-buffer))
               (companion-id (ogent-companion--get-companion-identifier companion-buffer)))
-    (let ((registry (assoc-delete-all
-                     source-id
-                     (copy-sequence (ogent-companion--read-link-registry)))))
-      (push (cons source-id companion-id) registry)
-      (ogent-companion--write-link-registry registry))))
+    (ogent-companion--update-link-registry
+     (lambda (links)
+       (cons (cons source-id companion-id) (assoc-delete-all source-id links))))))
 
 (defun ogent-companion--lookup-persistent-link (source-buffer)
   "Return the persisted companion identifier for SOURCE-BUFFER."
-  (when-let* ((source-id (ogent-companion--get-source-identifier source-buffer)))
-    (let ((registry (ogent-companion--read-link-registry)))
-      (or (cdr (assoc source-id registry))
-          (when-let* ((old (expand-file-name (buffer-file-name source-buffer)))
-                      ((not (equal old source-id)))
-                      (link (assoc old registry)))
-            (setcar link source-id)
-            (ogent-companion--write-link-registry registry)
-            (cdr link))))))
+  (when-let* ((source-id (ogent-companion--get-source-identifier source-buffer))
+              (old (expand-file-name (buffer-file-name source-buffer))))
+    (cdr (assoc source-id
+                (if (equal old source-id)
+                    (ogent-companion--read-link-registry)
+                  (ogent-companion--update-link-registry
+                   (lambda (links)
+                     (when-let* (((not (assoc source-id links)))
+                                 (link (assoc old links)))
+                       (setcar link source-id))
+                     links)))))))
 
 (defun ogent-companion--delete-persistent-link (source-buffer)
   "Remove SOURCE-BUFFER from the persistent companion link registry."
   (when-let* ((source-id (ogent-companion--get-source-identifier source-buffer)))
-    (let ((registry (assoc-delete-all
-                     source-id
-                     (copy-sequence (ogent-companion--read-link-registry)))))
-      (ogent-companion--write-link-registry registry))))
+    (ogent-companion--update-link-registry
+     (lambda (links) (assoc-delete-all source-id links)))))
 
 (defun ogent-companion--find-or-create-from-identifier (identifier)
   "Find or create a companion buffer from IDENTIFIER.
@@ -278,8 +293,8 @@ Saves either the companion's file path or buffer name."
     (with-current-buffer source-buffer
       (when-let* ((identifier (ogent-companion--get-companion-identifier
                                companion-buffer)))
-        (setq-local ogent-companion-file identifier)
-        (ogent-companion--save-persistent-link source-buffer companion-buffer)))))
+        (ogent-companion--save-persistent-link source-buffer companion-buffer)
+        (setq-local ogent-companion-file identifier)))))
 
 (defun ogent-companion--restorable-p (companion source)
   "Return non-nil if COMPANION can safely be restored for SOURCE."

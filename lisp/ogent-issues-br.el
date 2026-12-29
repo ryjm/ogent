@@ -11,6 +11,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
+(require 'ogent-file)
 
 (defgroup ogent-issues-br nil
   "Beads CLI integration for ogent-issues."
@@ -191,6 +192,16 @@ Report parsing failures to ERROR-CALLBACK.  Skip decoding for RAW-OUTPUT."
                           (format "br succeeded but its callback failed: %s"
                                   (error-message-string err))))))))
 
+(defun ogent-issues-br--owned-callback (callback root)
+  "Run CALLBACK in the initiating buffer while it still belongs to ROOT."
+  (when callback
+    (let ((owner (current-buffer)))
+      (lambda (result)
+        (when (buffer-live-p owner)
+          (with-current-buffer owner
+            (when (equal root (ogent-issues-br-project-root))
+              (funcall callback result))))))))
+
 (defun ogent-issues-br--run-async (args callback &optional error-callback raw-output)
   "Run br with ARGS asynchronously, call CALLBACK with result.
 ARGS is a list of command-line arguments (without \"br\").
@@ -202,7 +213,9 @@ The process runs from the beads project root directory.
 Returns the process object, or nil if no project root found."
   (let ((project-root (ogent-issues-br-project-root)))
     ;; Run from project root if found, otherwise current directory
-    (let* ((default-directory (or project-root default-directory))
+    (let* ((callback (ogent-issues-br--owned-callback callback project-root))
+           (error-callback (ogent-issues-br--owned-callback error-callback project-root))
+           (default-directory (or project-root default-directory))
            (buffer (generate-new-buffer " *ogent-br*"))
            (stderr-buffer (generate-new-buffer " *ogent-br-stderr*"))
            (proc nil)
@@ -735,9 +748,10 @@ command again to refresh from br.  State changes flow through
      (lambda (issues)
        (require 'org-agenda)
        (make-directory (file-name-directory file) t)
-       (with-temp-file file
+       (with-temp-buffer
          (insert (ogent-issues-br--org-projection
-                  issues (or root default-directory))))
+                  issues (or root default-directory)))
+         (ogent-file-write-atomically file))
        (let ((org-agenda-files (list file)))
          (org-agenda nil "t"))
        (when-let* ((buf (or (bound-and-true-p org-agenda-buffer)

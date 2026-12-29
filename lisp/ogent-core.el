@@ -385,7 +385,7 @@ line at point, clamped to the buffer boundaries."
   "Buffer name for ogent-ask responses.")
 
 (defvar ogent-ask--streaming-response ""
-  "Accumulated response text during streaming.")
+  "Most recent partial answer, for inspection during streaming.")
 
 (defvar ogent-ask--is-streaming nil
   "Non-nil when ogent-ask is using streaming mode.")
@@ -486,36 +486,29 @@ line at point, clamped to the buffer boundaries."
     (message "%s" (truncate-string-to-width one-line 200 nil nil "..."))))
 
 (defun ogent-ask--make-callback ()
-  "Return a gptel callback for ogent-ask."
-  (lambda (text info)
-    ;; Accumulate string content
-    (when (stringp text)
-      (setq ogent-ask--streaming-response
-            (concat ogent-ask--streaming-response text)))
-    ;; Check for completion or error
-    (cond
-     ;; Error case
-     ((and (listp info) (plist-get info :error))
-      (message "ogent-ask failed: %s" (plist-get info :error))
-      (setq ogent-ask--streaming-response ""))
-     ((ogent-gptel-intermediate-response-p text))
-     ((eq text 'abort)
-      (message "ogent-ask aborted")
-      (setq ogent-ask--streaming-response ""))
-     ;; Done - various completion markers
-     ((or (and (listp info)
-               (or (plist-get info :done)
-                   (plist-get info :final)
-                   (equal (plist-get info :status) "success")))
-          ;; Non-streaming: text is final response, info is nil
-          ;; Only trigger if we're NOT in streaming mode
-          (and (not ogent-ask--is-streaming)
-               (null info) (stringp text) (> (length text) 0))
-          ;; Streaming complete: text is nil/t, info indicates done
-          (and (not (stringp text)) (listp info) info))
-      (when (> (length ogent-ask--streaming-response) 0)
-        (funcall ogent-ask-display-function ogent-ask--streaming-response)
-        (setq ogent-ask--streaming-response ""))))))
+  "Return a callback that accumulates one answer for `ogent-ask'."
+  (let ((response "")
+        (streaming ogent-ask--is-streaming)
+        (display ogent-ask-display-function))
+    (lambda (text info)
+      (when (stringp text)
+        (setq response (concat response text)))
+      (cond
+       ((plist-get info :error)
+        (message "ogent-ask failed: %s" (plist-get info :error))
+        (setq response ""))
+       ((eq text 'abort)
+        (message "ogent-ask aborted")
+        (setq response ""))
+       ((or (ogent-gptel-intermediate-response-p text)
+            (plist-get info :tool-use)))
+       ((or (plist-get info :done) (plist-get info :final)
+            (equal (plist-get info :status) "success")
+            (and (not streaming) (null info) (stringp text))
+            (eq text t) (and (not (stringp text)) info))
+        (unless (string-empty-p response)
+          (funcall display (prog1 response (setq response ""))))))
+      (setq ogent-ask--streaming-response response))))
 
 (defun ogent-ask--focus-excerpt ()
   "Return (TEXT START-LINE . END-LINE) for the lines around point.
@@ -687,7 +680,9 @@ Returns the marker pointing to the response location."
           (insert (format ":RESPONSE-INDEX: %d\n" response-index))
           (insert (format ":CREATED: %s\n" timestamp))
           (insert ":END:\n"))
-        (copy-marker (point) t)))))
+        ;; Reserve a line even if another fork starts before the first token.
+        (prog1 (point-marker)
+          (insert "\n"))))))
 
 ;;;###autoload
 (defun ogent-session-prompt-from-question ()
@@ -749,34 +744,40 @@ Org headings in the response are nested below its headline of LEVEL."
                       ((eq text 'abort) 'aborted)
                       ((plist-get info :tool-use) nil)
                       ((ogent-gptel-intermediate-response-p text) nil)
+                      ((or (plist-get info :done) (plist-get info :final)) 'done)
                       ;; Without streaming, the text arrives in one call.
                       ((stringp text)
                        (and (plist-get info :http-status)
                             (not (plist-get info :stream))
                             'done))
                       (t 'done))))
-        (when (and (not finished) (or failure (stringp text))
-                   (marker-buffer marker))
-          (with-current-buffer (marker-buffer marker)
-            ;; The user may have narrowed to another part of the buffer.
-            (org-with-wide-buffer
-             (goto-char marker)
-             (if failure
-                 (insert (format "\n#+begin_quote\nError: %s\n#+end_quote\n"
-                                 (org-escape-code-in-string
-                                  (format "%s" failure))))
-               (ogent-ui--insert-streamed-text text level))
-             (set-marker marker (point)))))
-        (when (and status (not finished))
-          (setq finished t)
-          (message (pcase status
-                     ('error "Request failed: %s")
-                     ('aborted "Request aborted")
-                     (_ "Response complete"))
-                   failure)
-          (ogent-notify-completion
-           (list :model model :status status
-                 :start-time start-time :end-time (current-time))))))))
+        (unless finished
+          (setq finished status)
+          (unwind-protect
+              (when (and (or status (stringp text)) (marker-buffer marker))
+                (with-current-buffer (marker-buffer marker)
+                  (org-with-wide-buffer
+                   (goto-char marker)
+                   (cond
+                    (failure
+                     (insert (format "\n#+begin_quote\nError: %s\n#+end_quote\n"
+                                     (org-escape-code-in-string
+                                      (format "%s" failure)))))
+                    ((stringp text) (ogent-ui--insert-streamed-text text level)))
+                   (if status
+                       (when (and (bolp) (eq (char-after) ?\n))
+                         (delete-char 1))
+                     (set-marker marker (point))))))
+            (when status (set-marker marker nil)))
+          (when status
+            (message (pcase status
+                       ('error "Request failed: %s")
+                       ('aborted "Request aborted")
+                       (_ "Response complete"))
+                     failure)
+            (ogent-notify-completion
+             (list :model model :status status
+                   :start-time start-time :end-time (current-time)))))))))
 
 (defun ogent-session--ctrl-c-ctrl-c-handler ()
   "Handle \\[org-ctrl-c-ctrl-c] in ogent session buffers.

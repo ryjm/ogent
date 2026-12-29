@@ -198,6 +198,34 @@
           (should (string-suffix-p "Customized"
                                    (ogent-armory-settings-test--slurp file))))))))
 
+(ert-deftest ogent-armory-settings-edit-preserves-concurrent-change ()
+  "Reject an edit if the chosen field changed during prompting."
+  (ogent-armory-settings-test-with-temp-dir root
+    (ogent-armory-settings-update root :theme "light")
+    (let ((ogent-armory-settings--root root))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Theme"))
+                ((symbol-function 'read-string)
+                 (lambda (&rest _)
+                   (ogent-armory-settings-update root :theme "dark")
+                   "system")))
+        (should-error (ogent-armory-settings-edit) :type 'user-error)))
+    (should (equal "dark" (plist-get (ogent-armory-settings-read root) :theme)))))
+
+(ert-deftest ogent-armory-backup-discards-interrupted-copy ()
+  "Leave the destination free for a retry after a partial copy."
+  (ogent-armory-settings-test-with-temp-dir root
+    (let ((destination (expand-file-name "backup" root)))
+      (make-empty-file (expand-file-name "page.org" root))
+      (cl-letf (((symbol-function 'copy-file)
+                 (lambda (_file target &rest _)
+                   (make-empty-file target)
+                   (error "Interrupted backup"))))
+        (should-error (ogent-armory-backup root destination)))
+      (should-not (file-exists-p destination))
+      (should-not (directory-files root nil "\\`\\.ogent-backup-"))
+      (ogent-armory-backup root destination)
+      (should (file-exists-p (expand-file-name "page.org" destination))))))
+
 (ert-deftest ogent-armory-backup-excludes-transient-state ()
   "Backup copies durable Org state and excludes transient process state."
   (ogent-armory-settings-test-with-temp-dir root

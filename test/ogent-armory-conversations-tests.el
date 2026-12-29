@@ -312,6 +312,31 @@
           (should (equal events (ogent-armory-conversation-read-events dir id)))
           (should (= 2 (length (ogent-armory-conversation-read-turns dir id)))))))))
 
+(ert-deftest ogent-armory-conversation-retries-interrupted-maintenance ()
+  "Retry migration and compaction without orphan or duplicate turns."
+  (ogent-armory-conversations-test-with-temp-dir dir
+    (let ((session (expand-file-name "review.org" dir))
+          (fail (lambda (&rest _) (error "Interrupted event write"))))
+      (ogent-armory--write-file
+       session
+       (concat "* DONE Review\n:PROPERTIES:\n:OGENT_SESSION: t\n"
+               ":OGENT_AGENT: cto\n:OGENT_FINISHED: 2026-05-06T10:03:00Z\n:END:\n"
+               "** Prompt\n#+begin_src text\nReview.\n#+end_src\n"))
+      (cl-letf (((symbol-function 'ogent-armory-conversation-append-event) fail))
+        (should-error (ogent-armory-conversation-migrate-session dir session "cto")))
+      (should-not (file-exists-p (ogent-armory-conversation-file dir "review")))
+      (ogent-armory-conversation-migrate-session dir session "cto")
+      (let ((before (ogent-armory-conversation-read dir "review")))
+        (cl-letf (((symbol-function 'ogent-armory-conversation-append-event) fail))
+          (should-error (ogent-armory-conversation-compact-record dir "review" "Short")))
+        (should (equal before (ogent-armory-conversation-read dir "review"))))
+      (ogent-armory-conversation-compact-record dir "review" "Short")
+      (should (= 1 (length (ogent-armory-conversation-read-turns dir "review"))))
+      (should (= 2 (length (directory-files
+                            (ogent-armory-conversation-turns-directory dir "review")
+                            nil "\\.org\\'"))))
+      (should (= 2 (length (ogent-armory-conversation-read-events dir "review")))))))
+
 (ert-deftest ogent-armory-conversation-preserves-attachment-batches ()
   "Keep both versions of a same-named attachment across staging batches."
   (ogent-armory-conversations-test-with-temp-dir dir

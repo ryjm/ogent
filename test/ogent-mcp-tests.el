@@ -317,7 +317,7 @@
                  (setq callback-result result
                        callback-error error))
              ogent-mcp--pending-requests)
-    (let ((conn (make-ogent-mcp-connection :name "test")))
+    (let ((conn (make-ogent-mcp-connection :name "test" :pending-ids '(1))))
       (ogent-mcp--handle-message conn "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"success\":true}}")
       (should callback-result)
       (should (alist-get 'success callback-result))
@@ -334,7 +334,7 @@
                  (setq callback-result result
                        callback-error error))
              ogent-mcp--pending-requests)
-    (let ((conn (make-ogent-mcp-connection :name "test")))
+    (let ((conn (make-ogent-mcp-connection :name "test" :pending-ids '(2))))
       (ogent-mcp--handle-message conn "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32600,\"message\":\"Invalid Request\"}}")
       (should-not callback-result)
       (should callback-error)
@@ -515,6 +515,27 @@
           (should (cdr response))
           (should (equal "Error" (alist-get 'message (cdr response)))))))))
 
+(ert-deftest ogent-mcp-tool-timeout-reports-uncertain-outcome ()
+  "Cancel the original request and warn even when cancellation fails."
+  (let ((ogent-mcp--pending-requests (make-hash-table :test 'equal))
+        (ogent-mcp-connect-timeout 0)
+        (conn (make-ogent-mcp-connection :name "test" :status 'ready))
+        sent)
+    (cl-letf (((symbol-function 'ogent-mcp--send)
+               (lambda (_conn msg)
+                 (push msg sent)
+                 (unless (alist-get 'id msg) (error "Send failed")))))
+      (let ((err (should-error (ogent-mcp--call-tool conn "publish" nil))))
+        (should (string-search "outcome unknown" (error-message-string err)))
+        (should (string-search "before retrying" (error-message-string err))))
+      (should (= 2 (length sent)))
+      (should (equal "notifications/cancelled" (alist-get 'method (car sent))))
+      (let ((id (alist-get 'id (cadr sent))))
+        (should (eql id (alist-get 'requestId (alist-get 'params (car sent)))))
+        (should-not (gethash id ogent-mcp--pending-requests))
+        (ogent-mcp--dispatch-message conn `((id . ,id) (result . t))))
+      (should-not (ogent-mcp-connection-pending-ids conn)))))
+
 (ert-deftest ogent-mcp--request-sync-returns-timeout ()
   "ogent-mcp--request-sync should return timeout error when no response."
   (let ((ogent-mcp--request-id 0)
@@ -549,6 +570,25 @@
 ;; Ensure ogent-tool-registry is defined for tests
 (defvar ogent-tool-registry nil
   "Test stub for tool registry.")
+
+(ert-deftest ogent-mcp-disconnect-drops-only-owned-requests ()
+  "Ignore late replies without consuming another connection's requests."
+  (let ((ogent-mcp--connections (make-hash-table :test 'equal))
+        (ogent-mcp--pending-requests (make-hash-table :test 'equal))
+        (ogent-tool-registry nil)
+        (a (make-ogent-mcp-connection :name "a"))
+        (b (make-ogent-mcp-connection :name "b"))
+        seen)
+    (puthash "a" a ogent-mcp--connections)
+    (cl-letf (((symbol-function 'ogent-mcp--send) #'ignore))
+      (let* ((callback (lambda (result _error) (push result seen)))
+             (first (ogent-mcp--request a "tools/list" nil callback))
+             (second (ogent-mcp--request b "tools/list" nil callback)))
+        (ogent-mcp-disconnect "a")
+        (should-not (gethash first ogent-mcp--pending-requests))
+        (ogent-mcp--dispatch-message a `((id . ,second) (result . stale)))
+        (ogent-mcp--dispatch-message b `((id . ,second) (result . current)))
+        (should (equal seen '(current)))))))
 
 (ert-deftest ogent-mcp--register-tools-creates-functions ()
   "ogent-mcp--register-tools should create wrapper functions."
@@ -1545,7 +1585,7 @@
   (let ((ogent-mcp--pending-requests (make-hash-table :test 'equal))
         (callback-result nil)
         (conn (make-ogent-mcp-connection
-               :name "web" :transport 'http :status 'ready)))
+               :name "web" :transport 'http :status 'ready :pending-ids '(5))))
     (puthash 5 (lambda (result _err) (setq callback-result result))
              ogent-mcp--pending-requests)
     (let ((buf (generate-new-buffer " *ogent-mcp-http-test*")))
@@ -1567,7 +1607,7 @@
   (let ((ogent-mcp--pending-requests (make-hash-table :test 'equal))
         (callback-result nil)
         (conn (make-ogent-mcp-connection
-               :name "web" :transport 'http :status 'ready)))
+               :name "web" :transport 'http :status 'ready :pending-ids '(6))))
     (puthash 6 (lambda (result _err) (setq callback-result result))
              ogent-mcp--pending-requests)
     (let ((buf (generate-new-buffer " *ogent-mcp-http-test*")))

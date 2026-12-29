@@ -241,8 +241,13 @@
         ("OGENT_ACTIONS_PROPOSED_AT" . ,(plist-get conversation :actions-proposed-at))))
      "\n")))
 
+(defvar ogent-armory-conversations--checkpoint nil
+  "Function to preserve each file touched by a multi-file operation.")
+
 (defun ogent-armory-conversations--write-atomically (file &optional content)
   "Replace FILE with CONTENT or the current buffer and invalidate its cache."
+  (when ogent-armory-conversations--checkpoint
+    (funcall ogent-armory-conversations--checkpoint file))
   (let ((coding-system-for-write 'utf-8-unix))
     (if content
         (with-temp-buffer
@@ -974,9 +979,34 @@ Include INSTRUCTION as the next user request."
          (format "Recent turns:\n%s" turn-summary))))
      "\n\n")))
 
+(defun ogent-armory-conversations--with-rollback
+    (directory id function &optional allow-missing)
+  "Run FUNCTION under the lock for conversation ID in DIRECTORY.
+Restore all changed records on failure.  Pass ALLOW-MISSING to the lock."
+  (let ((root (file-name-as-directory
+               (ogent-armory-conversation-directory directory id))))
+    (ogent-armory-conversations--call-with-lock
+     directory id
+     (lambda ()
+       (ogent-file-call-with-rollback
+        (lambda (checkpoint)
+          (let ((ogent-armory-conversations--checkpoint
+                 (lambda (file)
+                   (when (string-prefix-p root file)
+                     (funcall checkpoint file)))))
+            (funcall function)))))
+     allow-missing)))
+
 (defun ogent-armory-conversation-compact-record
     (directory conversation-id &optional summary)
-  "Store a compact digest for CONVERSATION-ID under DIRECTORY."
+  "Store SUMMARY or a generated digest for CONVERSATION-ID under DIRECTORY."
+  (ogent-armory-conversations--with-rollback
+   directory conversation-id
+   (lambda ()
+     (ogent-armory-conversations--compact directory conversation-id summary))))
+
+(defun ogent-armory-conversations--compact (directory conversation-id summary)
+  "Write SUMMARY, turn and event for CONVERSATION-ID under DIRECTORY."
   (let* ((detail (ogent-armory-conversation-detail directory conversation-id))
          (digest (or (ogent-armory--blank-to-nil summary)
                      (ogent-armory-conversations--compact-summary detail)))
@@ -1003,7 +1033,7 @@ Return the existing index unchanged if the conversation already exists."
   (let* ((detail (ogent-armory-session-detail session-file agent-slug))
          (id (plist-get detail :id))
          (file (ogent-armory-conversation-file directory id)))
-    (ogent-armory-conversations--call-with-lock
+    (ogent-armory-conversations--with-rollback
      directory id
      (lambda ()
        (if (file-exists-p file)

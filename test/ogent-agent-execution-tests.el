@@ -581,6 +581,27 @@
     (should (= (count-matches "^:OGENT_LEDGER_TYPE: tool-start$" (point-min) (point-max)) 1))
     (should (= (count-matches "^:OGENT_LEDGER_TYPE: tool-finish$" (point-min) (point-max)) 1))))
 
+(ert-deftest ogent-agent-execution-pending-tool-survives-ledger-reload ()
+  "Deliver one result and one ledger finish across a five-argument reload."
+  (dolist (format '(json text))
+    (let* ((root (ogent-test--provision-store-directory 'tools))
+           (ogent-ledger-enabled t)
+           (ogent-ledger-file (expand-file-name "ledger.org" root))
+           (ogent-tool-require-approval nil)
+           complete results
+           (spec (list :name 'delayed :async t :args nil
+                       :function (lambda (callback) (setq complete callback))))
+           (ogent-tool-registry (list spec)))
+      (funcall (ogent-tool-execution-wrapper spec format)
+               (lambda (result) (push result results)))
+      (cl-letf (((symbol-function 'ogent-tool-execution-record-finish)
+                 (lambda (_call _data _failure _duration _effects) nil)))
+        (funcall complete "finished")
+        (funcall complete "duplicate"))
+      (should (= 1 (length results)))
+      (should (string-match-p "finished" (car results)))
+      (ogent-agent-execution-tests--assert-ledger-pair ogent-ledger-file))))
+
 (ert-deftest ogent-agent-execution-async-ledger-context-survives-project-switch ()
   "SDK, JSON and legacy async calls keep paired events at their start origin."
   (dolist (format '(plist json gptel-json text))

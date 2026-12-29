@@ -552,6 +552,24 @@ Binds `project-root` to the temp project path and `sub-dir` to a nested path."
         (should-not failure)
         (should (string-match-p "callback failed.*Rendering failed" warning))))))
 
+(ert-deftest ogent-issues-br-output-stays-in-the-originating-project ()
+  "Deliver in the original buffer and ignore a reused or killed buffer."
+  (let (callback owner seen)
+    (cl-letf (((symbol-function 'ogent-issues-br-project-root)
+               (lambda (&optional _) default-directory)))
+      (with-temp-buffer
+        (setq owner (current-buffer)
+              callback (ogent-issues-br--owned-callback
+                        (lambda (_result) (push (current-buffer) seen))
+                        default-directory))
+        (with-temp-buffer
+          (insert "[]")
+          (ogent-issues-br--deliver-output callback nil nil))
+        (setq-local default-directory (expand-file-name "other/" default-directory))
+        (funcall callback nil))
+      (funcall callback nil)
+      (should (equal seen (list owner))))))
+
 (ert-deftest ogent-issues-br-invalid-json-skips-success ()
   "Route malformed output exclusively to the error callback."
   (with-temp-buffer

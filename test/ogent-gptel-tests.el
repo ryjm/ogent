@@ -75,6 +75,29 @@
       (when (process-live-p process)
         (delete-process process)))))
 
+(ert-deftest ogent-gptel-cancel-retains-unvisited-transports ()
+  "Recheck all live siblings after an abort removes the entire handle."
+  (let* ((process (make-pipe-process :name "ogent-sibling" :noquery t))
+         (handle (list 'request))
+         (gptel--request-alist nil)
+         transitioned)
+    (unwind-protect
+        (cl-letf (((symbol-function 'gptel--fsm-transition)
+                   (lambda (&rest _) (setq transitioned t))))
+          (push (cons process (cons handle #'ignore)) gptel--request-alist)
+          (push (cons 'first (cons handle (lambda ()
+                                            (setq gptel--request-alist nil)
+                                            (error "Abort failed"))))
+                gptel--request-alist)
+          (should-error (ogent-gptel-cancel handle (current-buffer)))
+          (should-error (ogent-gptel-cancel handle (current-buffer)))
+          (should-not transitioned)
+          (delete-process process)
+          (ogent-gptel-cancel handle (current-buffer))
+          (should transitioned))
+      (when (process-live-p process)
+        (delete-process process)))))
+
 (ert-deftest ogent-gptel-cancel-checks-buffer-abort ()
   "Retain a live process even when buffer cancellation drops its entry."
   (let* ((process (make-pipe-process :name "ogent-abort-test" :noquery t))

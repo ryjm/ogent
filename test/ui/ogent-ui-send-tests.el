@@ -1385,6 +1385,24 @@ unpicked response is not evidence of badness."
              (ogent-fanout-keep))
            (should (equal rated (list (list winner-id 5))))))))))
 
+(ert-deftest ogent-fanout-keep-rolls-back-tags-on-missing-row ()
+  "Leave the transcript intact if the winner can no longer be rated."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (ogent-test-with-fixture
+   "data/fixture.org"
+   (lambda ()
+     (ogent-ui-send-tests--goto-details)
+     (let ((ogent-model-registry ogent-ui-send-tests--registry)
+           (ogent-analytics--pending-completion nil))
+       (ogent-test-with-real-store 'analytics
+         (ogent-test-with-mock-gptel
+           (ogent-fanout "Fanout prompt" '("test-model-1" "test-model-2")))
+         (ogent-ui-send-tests--goto-response "test-model-1")
+         (sqlite-execute (ogent-analytics--get-db) "DELETE FROM completions")
+         (let ((before (buffer-string)))
+           (should-error (ogent-fanout-keep) :type 'user-error)
+           (should (equal before (buffer-string)))))))))
+
 (ert-deftest ogent-fanout-keep-skips-rating-without-pipeline ()
   "Without the rating pipeline, keep still archives and never errors.
 The soft integration is fboundp-guarded: even with a completion id
