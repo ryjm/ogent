@@ -10,6 +10,7 @@
 (require 'diff-mode)
 (require 'org)
 (require 'org-id)
+(require 'ogent-armory-conversations)
 (require 'ogent-armory-runner)
 (require 'ogent-file)
 (require 'ogent-workbench)
@@ -43,7 +44,7 @@ checks as not run.  Commands execute asynchronously in the task worktree."
 (defconst ogent-task--fields
   '(:id :title :workspace :worktree :baseline :root :agent :model :adapter
         :conversation :run-id :status :check :checks :check-exit :source :source-id
-        :patch-digest)
+        :patch-digest :summary)
   "Durable string-valued task fields stored in Org properties.")
 
 (defun ogent-task--property (key)
@@ -75,6 +76,19 @@ Keep undecodable bytes in patches and check output unchanged."
       (ogent-file-write-atomically file))
     bytes))
 
+(defun ogent-task--source-heading (id &optional marker)
+  "Return the heading matching ID, preferring MARKER when still valid."
+  (when marker (goto-char marker))
+  (if (string-empty-p (or id ""))
+      (and marker (org-at-heading-p) (point))
+    (cl-loop for property in '("ID" "ORG_ID")
+             for pos = (if (and marker (org-at-heading-p)
+                                (equal id (org-entry-get nil property)))
+                           (point)
+                         (org-find-property property id))
+             when (and pos (equal id (org-entry-get pos property)))
+             return pos)))
+
 (defun ogent-task--write (record)
   "Persist RECORD without replacing its instruction or feedback."
   (let ((file (plist-get record :file)))
@@ -89,16 +103,19 @@ Keep undecodable bytes in patches and check output unchanged."
                   "\n** Review\n"
                   "[[file:patch.diff][Proposed changes]]\n"
                   "[[file:checks.log][Check output]]\n"
-                  (when (plist-get record :conversation)
-                    (concat "[[file:"
-                            (org-link-escape
-                             (ogent-armory-conversation-file
-                              (plist-get record :root) (plist-get record :conversation)))
-                            "][Conversation]]\n"))
+                  (if (plist-get record :conversation)
+                      (concat "[[file:"
+                              (org-link-escape
+                               (ogent-armory-conversation-file
+                                (plist-get record :root) (plist-get record :conversation)))
+                              "][Conversation]]\n")
+                    "")
                   (concat "[[id:" (plist-get record :source-id) "][Source TODO]]\n")
                   "\n** Feedback\n"))
         (goto-char (point-min))
         (org-next-visible-heading 1)
+        (org-entry-put nil "OGENT_TASK_ATTEMPT"
+                       (number-to-string (or (plist-get record :attempt) 0)))
         (dolist (key ogent-task--fields)
           (org-entry-put (point) (ogent-task--property key)
                          (or (plist-get record key) "")))
@@ -110,23 +127,26 @@ Keep undecodable bytes in patches and check output unchanged."
   (when-let* ((marker (plist-get record :source-marker))
               (source (marker-buffer marker)))
     (with-current-buffer source
-      (save-excursion
-        (goto-char marker)
-        (when (org-at-heading-p)
-          (org-entry-put (point) "OGENT_TASK_FILE" (plist-get record :file))
-          (org-entry-put (point) "OGENT_TASK_STATUS" (plist-get record :status))
-          (let* ((end (line-end-position))
-                 (overlay (or (cl-find-if
-                               (lambda (ov) (equal (overlay-get ov 'ogent-task)
-                                                   (plist-get record :id)))
-                               (append (car (overlay-lists)) (cdr (overlay-lists))))
-                              (make-overlay end end))))
-            (move-overlay overlay end end)
-            (overlay-put overlay 'ogent-task (plist-get record :id))
-            (overlay-put overlay 'after-string
-                         (propertize (concat "  [" (plist-get record :status)
-                                             "; checks " (or (plist-get record :checks) "not run")
-                                             "]") 'face 'shadow)))))))
+      (org-with-wide-buffer
+       (let ((heading (ogent-task--source-heading (plist-get record :source-id) marker))
+             (overlay (cl-find-if
+                       (lambda (ov) (equal (overlay-get ov 'ogent-task)
+                                           (plist-get record :id)))
+                       (append (car (overlay-lists)) (cdr (overlay-lists))))))
+         (if (not heading)
+             (when overlay (delete-overlay overlay))
+           (goto-char heading)
+           (set-marker marker heading)
+           (org-entry-put nil "OGENT_TASK_FILE" (plist-get record :file))
+           (org-entry-put nil "OGENT_TASK_STATUS" (plist-get record :status))
+           (let ((end (line-end-position)))
+             (if overlay (move-overlay overlay end end)
+               (setq overlay (make-overlay end end)))
+             (overlay-put overlay 'ogent-task (plist-get record :id))
+             (overlay-put overlay 'after-string
+                          (propertize (concat "  [" (plist-get record :status)
+                                              "; checks " (or (plist-get record :checks) "not run")
+                                              "]") 'face 'shadow))))))))
   record)
 
 (defun ogent-task--read (file)
@@ -137,7 +157,8 @@ Keep undecodable bytes in patches and check output unchanged."
       (goto-char (point-min))
       (org-next-visible-heading 1)
       (unless (org-entry-get (point) "OGENT_TASK_ID") (user-error "Not an ogent task"))
-      (let ((record (list :file file)))
+      (let ((record (list :file file :attempt
+                          (string-to-number (or (org-entry-get nil "OGENT_TASK_ATTEMPT") "0")))))
         (dolist (key ogent-task--fields)
           (setq record (plist-put record key
                                   (org-entry-get (point) (ogent-task--property key)))))
@@ -149,9 +170,9 @@ Keep undecodable bytes in patches and check output unchanged."
         (when-let* ((path (plist-get record :source))
                     (source (find-buffer-visiting path)))
           (with-current-buffer source
-            (save-excursion
-              (when-let* ((heading (org-find-property "ID" (plist-get record :source-id))))
-                (plist-put record :source-marker (copy-marker heading))))))
+            (org-with-wide-buffer
+             (when-let* ((heading (ogent-task--source-heading (plist-get record :source-id))))
+               (plist-put record :source-marker (copy-marker heading))))))
         record))))
 
 (defun ogent-task--current-file ()
@@ -162,25 +183,34 @@ Keep undecodable bytes in patches and check output unchanged."
             (when (org-entry-get nil "OGENT_TASK_ID" t) buffer-file-name)))
       (user-error "This heading has no delegated task")))
 
+(defun ogent-task--remove-worktree (workspace worktree)
+  "Remove an uncommitted WORKTREE from WORKSPACE without masking errors."
+  (condition-case err
+      (ogent-task--git workspace "worktree" "remove" "--force" worktree)
+    (error (display-warning 'ogent-task (error-message-string err)))))
+
 (defun ogent-task--snapshot (workspace directory)
   "Create a detached task worktree in DIRECTORY from WORKSPACE.
 Include tracked disk edits; leave the original index and checkout untouched."
   (let* ((worktree (expand-file-name "worktree" directory))
-         (snapshot (expand-file-name "snapshot.diff" directory)))
+         (snapshot (expand-file-name "snapshot.diff" directory))
+         committed)
+    (when (or (file-exists-p worktree) (file-symlink-p worktree))
+      (user-error "Task worktree already exists"))
     (make-directory directory t)
     (ogent-task--write-text
      snapshot (ogent-task--git workspace "diff" "--binary" "HEAD"))
-    (ogent-task--git workspace "worktree" "add" "--detach" worktree "HEAD")
-    (condition-case err
+    (unwind-protect
         (progn
+          (ogent-task--git workspace "worktree" "add" "--detach" worktree "HEAD")
           (unless (zerop (file-attribute-size (file-attributes snapshot)))
             (ogent-task--git worktree "apply" "--binary" snapshot))
           (ogent-task--git worktree "add" "--all")
-          (list :worktree worktree
-                :baseline (string-trim (ogent-task--git worktree "write-tree"))))
-      (error
-       (ogent-task--git workspace "worktree" "remove" "--force" worktree)
-       (signal (car err) (cdr err))))))
+          (setq committed
+                (list :worktree worktree
+                      :baseline (string-trim (ogent-task--git worktree "write-tree")))))
+      (unless committed
+        (ogent-task--remove-worktree workspace worktree)))))
 
 (defun ogent-task--instruction (record &optional feedback)
   "Build the agent instruction from RECORD and optional FEEDBACK."
@@ -196,7 +226,9 @@ Include tracked disk edits; leave the original index and checkout untouched."
 
 (defun ogent-task--start (record &optional feedback)
   "Start RECORD's Armory run, optionally incorporating FEEDBACK."
-  (let ((plan (ogent-armory-runner-plan
+  (let ((file (plist-get record :file))
+        (patch (ogent-task--file record "patch.diff"))
+        (plan (ogent-armory-runner-plan
                (plist-get record :root) (plist-get record :agent)
                :workspace (plist-get record :worktree)
                :instruction (ogent-task--instruction record feedback)
@@ -204,31 +236,54 @@ Include tracked disk edits; leave the original index and checkout untouched."
                :conversation-title (plist-get record :title)
                :model (plist-get record :model)
                :adapter-id (plist-get record :adapter)
-               :trigger "org-todo")))
-    (plist-put record :conversation (plist-get plan :conversation-id))
-    (plist-put record :model (or (plist-get plan :model) ""))
-    (plist-put record :adapter (plist-get plan :adapter-id))
+               :trigger "org-todo"))
+        committed)
+    (unless (ogent-armory-runner--confirm plan)
+      (user-error "Task run cancelled before dispatch"))
+    (plist-put record :attempt (1+ (or (plist-get record :attempt) 0)))
+    (plist-put record :run-id (org-id-new))
     (plist-put record :status "running")
     (plist-put record :checks "not run")
-    (plist-put record :run-id (org-id-new))
-    (plist-put plan :org-task-run-id (plist-get record :run-id))
-    (plist-put plan :org-task-file (plist-get record :file))
-    (ogent-task--write-text (ogent-task--file record "checks.log")
-                            "Checks not run: waiting for the agent result.\n")
-    (unless (ogent-armory-runner--confirm plan)
-      (plist-put record :status "cancelled")
-      (ogent-task--write record)
-      (user-error "Task run cancelled before dispatch"))
-    (ogent-task--write record)
-    (puthash (plist-get record :file) record ogent-task--active)
-    (condition-case err
-        (plist-put record :handle (ogent-armory-runner-start plan))
-      (error
-       (remhash (plist-get record :file) ogent-task--active)
-       (plist-put record :status "failed")
-       (ogent-task--write record)
-       (signal (car err) (cdr err))))
-    record))
+    (dolist (key '(:patch :diff :patch-digest :check-status :check-exit
+                          :check-process :check-buffer :handle :summary))
+      (plist-put record key nil))
+    (unwind-protect
+        (progn
+          (when (file-exists-p patch) (delete-file patch))
+          (ogent-task--write-text (ogent-task--file record "checks.log")
+                                  "Checks not run: waiting for the agent result.\n")
+          (let ((handle (ogent-task--dispatch record plan)))
+            ;; Native dispatch may finalize synchronously and return its
+            ;; state even when the initial request could not be sent.
+            (when (and handle
+                       (not (member (plist-get record :status) '("failed" "cancelled")))
+                       (not (and (listp handle)
+                                 (or (member (plist-get handle :status)
+                                             '("failed" "cancelled" "unstarted"))
+                                     (and (equal (plist-get record :status) "running")
+                                          (plist-get handle :finished))))))
+              (plist-put record :handle handle)
+              (setq committed t)))
+          record)
+      (unless committed
+        (when (eq record (gethash file ogent-task--active))
+          (remhash file ogent-task--active))
+        (unless (equal (plist-get record :status) "cancelled")
+          (plist-put record :status "failed"))
+        (ogent-task--write record)))))
+
+(defun ogent-task--dispatch (record plan)
+  "Register RECORD and start its confirmed PLAN."
+  (plist-put record :conversation (plist-get plan :conversation-id))
+  (plist-put record :model (or (plist-get plan :model) ""))
+  (plist-put record :adapter (plist-get plan :adapter-id))
+  (plist-put plan :org-task-run-id (plist-get record :run-id))
+  (plist-put plan :org-task-attempt (plist-get record :attempt))
+  (plist-put plan :org-task-file (plist-get record :file))
+  (plist-put record :plan plan)
+  (ogent-task--write record)
+  (puthash (plist-get record :file) record ogent-task--active)
+  (ogent-armory-runner-start plan))
 
 ;;;###autoload
 (defun ogent-task-delegate (&optional agent directory)
@@ -280,14 +335,21 @@ properties when present.  With no Armory, use the selected native model."
                   :workspace workspace :active t)
        "Work on the user's task. Preserve unrelated work."))
     (setq record
-          (append (list :id id :file (expand-file-name "task.org" task-dir)
-                        :title title :workspace workspace :root root :agent slug
-                        :instruction (concat title "\n" instruction)
-                        :check (or check "") :source (or buffer-file-name "")
-                        :source-id source-id :source-marker source-marker)
-                  (ogent-task--snapshot workspace task-dir)))
-    (ogent-task--start record)
-    (message "ogent: %s is running; keep working, then review from this heading" title)
+          (list :id id :file (expand-file-name "task.org" task-dir)
+                :title title :workspace workspace :root root :agent slug
+                :instruction (concat title "\n" instruction)
+                :check (or check "") :source (or buffer-file-name "")
+                :source-id source-id :source-marker source-marker))
+    ;; Only the initial delegation owns a disposable worktree.  Revisions
+    ;; must keep the user's existing worktree even when dispatch fails.
+    (unwind-protect
+        (progn
+          (nconc record (ogent-task--snapshot workspace task-dir))
+          (ogent-task--start record))
+      (when (and (plist-get record :worktree) (not (plist-get record :handle)))
+        (ogent-task--remove-worktree workspace (plist-get record :worktree))))
+    (when (equal (plist-get record :status) "running")
+      (message "ogent: %s is running; keep working, then review from this heading" title))
     record))
 
 (defun ogent-task--collect (record)
@@ -315,8 +377,7 @@ properties when present.  With no Armory, use the selected native model."
         (ogent-task--collect record)
         (ogent-task--write record)
         (remhash (plist-get record :file) ogent-task--active)
-        (message "ogent: %s — %s; patch and check output are ready to review"
-                 (plist-get record :title) (plist-get record :checks)))
+        (message "ogent: %s — %s" (plist-get record :title) (plist-get record :status)))
     (error
      (plist-put record :status "failed")
      (ogent-task--write record)
@@ -328,6 +389,8 @@ properties when present.  With no Armory, use the selected native model."
   (let ((file (plist-get record :file))
         (run-id (plist-get plan :org-task-run-id)))
     (and run-id (equal run-id (plist-get record :run-id))
+         (integerp (plist-get record :attempt))
+         (equal (plist-get plan :org-task-attempt) (plist-get record :attempt))
          (eq record (gethash file ogent-task--active))
          (file-readable-p file)
          ;; A visiting buffer can still contain an earlier session's run.
@@ -336,8 +399,39 @@ properties when present.  With no Armory, use the selected native model."
            (delay-mode-hooks (org-mode))
            (goto-char (point-min))
            (org-next-visible-heading 1)
-           (and (equal run-id (org-entry-get nil "OGENT_TASK_RUN-ID"))
+           (and (equal (number-to-string (plist-get record :attempt))
+                       (org-entry-get nil "OGENT_TASK_ATTEMPT"))
+                (equal run-id (org-entry-get nil "OGENT_TASK_RUN-ID"))
                 (equal status (org-entry-get nil "OGENT_TASK_STATUS")))))))
+
+(defun ogent-task--awaiting-input-p (record)
+  "Return non-nil when RECORD's conversation requests clarification."
+  (let ((conversation (ogent-armory-conversation-read
+                       (plist-get record :root) (plist-get record :conversation))))
+    (or (plist-get conversation :awaiting-input)
+        (member (plist-get conversation :status) '("awaiting-input" "needs-clarification")))))
+
+(defun ogent-task--check-finished (record plan process buffer)
+  "Settle RECORD for PLAN when PROCESS exits, then release its output BUFFER."
+  (unwind-protect
+      (when (and (not (plist-get record :cancelling))
+                 (ogent-task--current-run-p record plan "checking"))
+        (let ((exit (process-exit-status process)))
+          (plist-put record :check-exit (number-to-string exit))
+          (condition-case err
+              (progn
+                (ogent-task--write-text
+                 (ogent-task--file record "checks.log")
+                 (concat "$ " (plist-get record :check) "\n\n"
+                         (with-current-buffer buffer (buffer-string))))
+                (plist-put record :checks (if (zerop exit) "passed" "failed"))
+                (plist-put record :status (if (zerop exit) "ready" "check-failed")))
+            ((error quit)
+             (plist-put record :checks "failed")
+             (plist-put record :status "failed")
+             (message "ogent: cannot save check output: %s" (error-message-string err))))
+          (ogent-task--complete record)))
+    (when (buffer-live-p buffer) (kill-buffer buffer))))
 
 (defun ogent-task--finished (plan exit-status)
   "Collect the delegated PLAN after its agent exits with EXIT-STATUS."
@@ -347,7 +441,7 @@ properties when present.  With no Armory, use the selected native model."
     (condition-case err
         (let ((check (plist-get record :check)))
           (cond
-           ((plist-get plan :cancelled)
+           ((or (plist-get record :cancelling) (plist-get plan :cancelled))
             (plist-put record :status "cancelled")
             (ogent-task--write-text (ogent-task--file record "checks.log")
                                     "Checks not run: agent run cancelled.\n")
@@ -357,6 +451,12 @@ properties when present.  With no Armory, use the selected native model."
             (ogent-task--write-text
              (ogent-task--file record "checks.log")
              (format "Checks not run: agent exited with status %d.\n" exit-status))
+            ;; A synchronous dispatch failure has no new work to collect.
+            (when (plist-get record :handle) (ogent-task--complete record)))
+           ((ogent-task--awaiting-input-p record)
+            (plist-put record :status "awaiting-input")
+            (ogent-task--write-text (ogent-task--file record "checks.log")
+                                    "Checks not run: agent needs clarification.\n")
             (ogent-task--complete record))
            ((string-empty-p (or check ""))
             (plist-put record :status "ready")
@@ -381,29 +481,17 @@ properties when present.  With no Armory, use the selected native model."
                 :sentinel
                 (lambda (process _event)
                   (unless (process-live-p process)
-                    (let ((output (with-current-buffer buffer (buffer-string))))
-                      (kill-buffer buffer)
-                      (when (ogent-task--current-run-p record plan "checking")
-                        (ogent-task--write-text
-                         (ogent-task--file record "checks.log")
-                         (concat "$ " check "\n\n" output))
-                        (let ((exit (process-exit-status process)))
-                          (plist-put record :check-exit (number-to-string exit))
-                          (unless (equal (plist-get record :status) "cancelled")
-                            (plist-put record :checks
-                                       (if (zerop exit) "passed" "failed"))
-                            (plist-put record :status
-                                       (if (zerop exit) "ready" "check-failed"))))
-                        (ogent-task--complete record)))))))))))
+                    (ogent-task--check-finished record plan process buffer)))))))))
       (error
        (plist-put record :status "failed")
        (when-let* ((buffer (plist-get record :check-buffer)))
          (when (buffer-live-p buffer) (kill-buffer buffer)))
        (when (equal (plist-get record :checks) "running")
          (plist-put record :checks "not run")
-         (ogent-task--write-text
-          (ogent-task--file record "checks.log")
-          (concat "Checks could not start: " (error-message-string err) "\n")))
+         (ignore-errors
+           (ogent-task--write-text
+            (ogent-task--file record "checks.log")
+            (concat "Checks could not start: " (error-message-string err) "\n"))))
        (ogent-task--write record)
        (remhash file ogent-task--active)
        (message "ogent: task completion failed: %s" (error-message-string err))))))
@@ -463,20 +551,25 @@ properties when present.  With no Armory, use the selected native model."
     (when (and (string-empty-p feedback) (null instruction))
       (setq instruction (read-string "Revision: ")))
     (let ((checks (ogent-task--file record "checks.log")))
-      (ogent-task--start
-       record
-       (concat "\nRevise your current patch using this feedback:\n" feedback
-               (when instruction (concat "\n" instruction))
-               (when (file-readable-p checks)
-                 (concat "\nActual verification output:\n"
-                         (with-temp-buffer
-                           (insert-file-contents checks nil 0 20000) (buffer-string)))))))
-    (with-current-buffer (find-file-noselect file)
-      (org-map-entries
-       (lambda ()
-         (when (equal (org-entry-get (point) "OGENT_FEEDBACK_STATUS") "open")
-           (org-entry-put (point) "OGENT_FEEDBACK_STATUS" "submitted"))) nil 'file)
-      (save-buffer))
+      (setq record
+            (ogent-task--start
+             record
+             (concat "\nRevise your current patch using this feedback:\n" feedback
+                     (when instruction (concat "\n" instruction))
+                     (when (file-readable-p checks)
+                       (concat "\nActual verification output:\n"
+                               (with-temp-buffer
+                                 (insert-file-contents checks nil 0 20000)
+                                 (buffer-string))))))))
+    (when (and (plist-get record :handle)
+               (member (plist-get record :status)
+                       '("running" "checking" "ready" "check-failed" "awaiting-input")))
+      (with-current-buffer (find-file-noselect file)
+        (org-map-entries
+         (lambda ()
+           (when (equal (org-entry-get nil "OGENT_FEEDBACK_STATUS") "open")
+             (org-entry-put nil "OGENT_FEEDBACK_STATUS" "submitted"))) nil 'file)
+        (save-buffer)))
     record))
 
 (defun ogent-task--verified-patch (record expected-digest)
@@ -520,7 +613,7 @@ properties when present.  With no Armory, use the selected native model."
   (interactive)
   (let* ((record (ogent-task--read (ogent-task--current-file)))
          (workspace (plist-get record :workspace))
-         bytes paths buffers)
+         bytes paths buffers skipped)
     (when (member (plist-get record :status) '("running" "checking" "applied" "cancelled" "rejected"))
       (user-error "Task is %s; no patch can be applied" (plist-get record :status)))
     (unless (and workspace (file-name-absolute-p workspace)
@@ -543,10 +636,21 @@ properties when present.  With no Armory, use the selected native model."
     (ogent-task--write record)
     (dolist (buffer buffers)
       (when (buffer-live-p buffer)
-        (when (buffer-modified-p buffer)
-          (user-error "Patch applied on disk, kept unsaved changes in %s"
-                      (buffer-name buffer)))
-        (with-current-buffer buffer (revert-buffer t t))))
+        (if (buffer-modified-p buffer)
+            (progn
+              (push (buffer-name buffer) skipped)
+              (display-warning 'ogent-task
+                               (format "Patch applied, kept unsaved changes in %s"
+                                       (buffer-name buffer))))
+          (condition-case err
+              (with-current-buffer buffer (revert-buffer t t))
+            (error
+             (display-warning 'ogent-task
+                              (format "Patch applied, could not revert %s: %s"
+                                      (buffer-name buffer) (error-message-string err))))))))
+    (when skipped
+      (user-error "Patch applied on disk, kept unsaved changes in %s"
+                  (string-join skipped ", ")))
     (message "ogent: patch applied; review your task before marking it DONE")))
 
 ;;;###autoload
@@ -560,24 +664,54 @@ properties when present.  With no Armory, use the selected native model."
     (ogent-task--write record)
     (message "ogent: patch rejected; the original checkout is unchanged")))
 
+(defun ogent-task--stop (record)
+  "Stop RECORD's local check or agent and return non-nil on success."
+  ;; Both process deletion and runner stop can finish synchronously.
+  (plist-put record :cancelling t)
+  (unwind-protect
+      (if (equal (plist-get record :status) "checking")
+          (let ((process (plist-get record :check-process)))
+            (when (and (processp process) (process-live-p process))
+              (delete-process process)
+              (when (process-live-p process) (user-error "Task check did not stop"))
+              (plist-put record :checks "cancelled")
+              t))
+        (and (plist-get record :handle)
+             (ogent-armory-runner-stop-conversation
+              (plist-get record :root) (plist-get record :conversation))))
+    (plist-put record :cancelling nil)))
+
 ;;;###autoload
-(defun ogent-task-cancel ()
-  "Cancel the heading's active run or check, preserving its artifacts."
-  (interactive)
+(defun ogent-task-cancel (&optional force)
+  "Cancel the heading's active run or check, preserving its artifacts.
+With prefix argument FORCE, mark an orphaned task as failed if no
+local stop can be confirmed.  Its process may still be running."
+  (interactive "P")
   (let* ((file (ogent-task--current-file))
-         (record (or (gethash file ogent-task--active) (ogent-task--read file))))
-    (unless (member (plist-get record :status) '("running" "checking"))
+         (active (gethash file ogent-task--active))
+         (record (or active (ogent-task--read file)))
+         (plan (plist-get record :plan))
+         (status (plist-get record :status)))
+    (unless (member status '("running" "checking"))
       (user-error "Task is not running; reject its patch to leave it unapplied"))
-    (plist-put record :status "cancelled")
-    (if-let* ((process (plist-get record :check-process)))
-        (progn
-          (plist-put record :checks "cancelled")
-          (when (process-live-p process) (delete-process process)))
-      (ogent-armory-runner-stop-conversation (plist-get record :root)
-                                             (plist-get record :conversation)))
-    (ogent-task--write record)
-    (when (eq record (gethash file ogent-task--active))
-      (remhash file ogent-task--active))))
+    (when (and active (not (ogent-task--current-run-p record plan status)))
+      (user-error "This Emacs does not own the current task attempt"))
+    (cond
+     ((and active (ogent-task--stop record))
+      ;; The runner may already have finalized cancellation synchronously.
+      (when (ogent-task--current-run-p record plan status)
+        (plist-put record :status "cancelled")
+        (ogent-task--complete record)))
+     ((not force)
+      (user-error "No confirmed local stop.  Use a prefix argument to abandon the task"))
+     (t
+      (let ((summary "Task abandoned without confirmation that the local process stopped."))
+        (plist-put record :status "failed")
+        (plist-put record :summary summary)
+        (when (equal status "checking") (plist-put record :checks "unknown"))
+        (ogent-task--write record)
+        (remhash file ogent-task--active)
+        (message "ogent: %s" summary))))))
 
 (add-hook 'ogent-armory-runner-finished-hook #'ogent-task--finished)
 
