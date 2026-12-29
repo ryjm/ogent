@@ -49,6 +49,18 @@ Target the request's own FSM so cancellation cannot abort a fan-out sibling."
 (declare-function gptel-backend-p "ext:gptel-request" t t)
 (declare-function ogent-models-get "ogent-models")
 
+(defun ogent-gptel-intermediate-response-p (response)
+  "Return non-nil when more responses follow RESPONSE.
+Besides text, gptel calls back with (reasoning . TEXT), (tool-call . CALLS)
+and (tool-result . RESULTS) while the final answer is still to come."
+  (and (memq (car-safe response) '(reasoning tool-call tool-result)) t))
+
+(defun ogent-gptel-safe-text (text)
+  "Return TEXT with bytes that are not valid Unicode replaced by U+FFFD.
+JSON cannot represent them, and gptel would signal while serializing."
+  (replace-regexp-in-string "[\x3fff80-\x3fffff]" "\uFFFD"
+                            (string-to-multibyte text) t t))
+
 (defcustom ogent-gptel-header-timeout 25
   "Maximum seconds allowed for preparing authentication headers.
 Prepare headers before starting transport, including on older gptel versions
@@ -253,7 +265,8 @@ outside ogent never inherits a silently downgraded reasoning effort."
 (defun ogent-gptel-request (prompt &rest args)
   "Send PROMPT with ARGS after validating the effective gptel configuration.
 Use :ogent-model to retain a verified backend and wire alias across presets.
-Evaluate headers before gptel can spawn a transport child."
+Evaluate headers before gptel can spawn a transport child.  Replace
+undecodable bytes in PROMPT, a string or a list of conversation turns."
   (let* ((id (ogent-gptel-model-display-name (bound-and-true-p gptel-model)))
          (selection (plist-get args :ogent-model))
          (model (or (and (equal id (plist-get selection :id))
@@ -296,7 +309,12 @@ Evaluate headers before gptel can spawn a transport child."
                               (ogent-gptel--tool-fsm
                                (or (plist-get args :buffer) (current-buffer))
                                ogent-gptel--tool-settings))))
-      (apply #'gptel-request prompt args))))
+      (apply #'gptel-request
+             (if (stringp prompt) (ogent-gptel-safe-text prompt)
+               (mapcar (lambda (turn)
+                         (if (stringp turn) (ogent-gptel-safe-text turn) turn))
+                       prompt))
+             args))))
 
 (defun ogent-gptel--merge-params (params overrides)
   "Copy PARAMS and merge OVERRIDES with compatibility values taking precedence."

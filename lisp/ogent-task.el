@@ -11,6 +11,7 @@
 (require 'org)
 (require 'org-id)
 (require 'ogent-armory-runner)
+(require 'ogent-file)
 (require 'ogent-workbench)
 
 (declare-function ogent-task-review "ogent-ui-task")
@@ -52,9 +53,11 @@ checks as not run.  Commands execute asynchronously in the task worktree."
   (concat "OGENT_TASK_" (upcase (substring (symbol-name key) 1))))
 
 (defun ogent-task--git (directory &rest args)
-  "Run Git ARGS in DIRECTORY and return exact output or signal an error."
+  "Run Git ARGS in DIRECTORY and return exact output or signal an error.
+Bytes that are not UTF-8 stay raw; see `ogent-task--write-text'."
   (with-temp-buffer
-    (let ((default-directory (file-name-as-directory directory)))
+    (let ((default-directory (file-name-as-directory directory))
+          (coding-system-for-read 'utf-8-unix))
       (unless (zerop (apply #'process-file "git" nil t nil args))
         (user-error "Task Git operation failed: %s" (string-trim (buffer-string))))
       (buffer-string))))
@@ -62,6 +65,17 @@ checks as not run.  Commands execute asynchronously in the task worktree."
 (defun ogent-task--file (record name)
   "Return the path of artifact NAME beside RECORD."
   (expand-file-name name (file-name-directory (plist-get record :file))))
+
+(defun ogent-task--write-text (file text)
+  "Write TEXT atomically to FILE as UTF-8 and return the exact bytes.
+Keep undecodable bytes in patches and check output unchanged."
+  (let ((bytes (encode-coding-string text 'utf-8-unix))
+        (coding-system-for-write 'no-conversion))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert bytes)
+      (ogent-file-write-atomically file))
+    bytes))
 
 (defun ogent-task--write (record)
   "Persist RECORD without replacing its instruction or feedback."
@@ -156,7 +170,8 @@ Include tracked disk edits; leave the original index and checkout untouched."
   (let* ((worktree (expand-file-name "worktree" directory))
          (snapshot (expand-file-name "snapshot.diff" directory)))
     (make-directory directory t)
-    (with-temp-file snapshot (insert (ogent-task--git workspace "diff" "--binary" "HEAD")))
+    (ogent-task--write-text
+     snapshot (ogent-task--git workspace "diff" "--binary" "HEAD"))
     (ogent-task--git workspace "worktree" "add" "--detach" worktree "HEAD")
     (condition-case err
         (progn
@@ -198,8 +213,8 @@ Include tracked disk edits; leave the original index and checkout untouched."
     (plist-put record :status "running")
     (plist-put record :checks "not run")
     (plist-put plan :org-task-file (plist-get record :file))
-    (with-temp-file (ogent-task--file record "checks.log")
-      (insert "Checks not run: waiting for the agent result.\n"))
+    (ogent-task--write-text (ogent-task--file record "checks.log")
+                            "Checks not run: waiting for the agent result.\n")
     (unless (ogent-armory-runner--confirm plan)
       (plist-put record :status "cancelled")
       (ogent-task--write record)
@@ -281,9 +296,7 @@ properties when present.  With no Armory, use the selected native model."
     (ogent-task--git worktree "add" "--all")
     (let* ((patch (ogent-task--git worktree "diff" "--cached" "--binary"
                                    (plist-get record :baseline)))
-           (bytes (encode-coding-string patch 'utf-8-unix))
-           (coding-system-for-write 'no-conversion))
-      (write-region bytes nil (ogent-task--file record "patch.diff") nil 'silent)
+           (bytes (ogent-task--write-text (ogent-task--file record "patch.diff") patch)))
       (plist-put record :patch-digest (secure-hash 'sha256 bytes)))))
 
 (defun ogent-task--patch-bytes (record)
@@ -319,18 +332,20 @@ properties when present.  With no Armory, use the selected native model."
           (cond
            ((plist-get plan :cancelled)
             (plist-put record :status "cancelled")
-            (with-temp-file (ogent-task--file record "checks.log")
-              (insert "Checks not run: agent run cancelled.\n"))
+            (ogent-task--write-text (ogent-task--file record "checks.log")
+                                    "Checks not run: agent run cancelled.\n")
             (ogent-task--complete record))
            ((not (zerop exit-status))
             (plist-put record :status "failed")
-            (with-temp-file (ogent-task--file record "checks.log")
-              (insert (format "Checks not run: agent exited with status %d.\n" exit-status)))
+            (ogent-task--write-text
+             (ogent-task--file record "checks.log")
+             (format "Checks not run: agent exited with status %d.\n" exit-status))
             (ogent-task--complete record))
            ((string-empty-p (or check ""))
             (plist-put record :status "ready")
-            (with-temp-file (ogent-task--file record "checks.log")
-              (insert "Checks not run: set OGENT_CHECK on the task or its parent.\n"))
+            (ogent-task--write-text
+             (ogent-task--file record "checks.log")
+             "Checks not run: set OGENT_CHECK on the task or its parent.\n")
             (ogent-task--complete record))
            (t
             (plist-put record :status "checking")
@@ -344,13 +359,15 @@ properties when present.  With no Armory, use the selected native model."
                (make-process
                 :name "ogent-task-check" :buffer buffer
                 :command (list shell-file-name shell-command-switch check)
+                :coding 'utf-8-unix
                 :connection-type 'pipe :noquery t
                 :sentinel
                 (lambda (process _event)
                   (unless (process-live-p process)
-                    (with-temp-file (ogent-task--file record "checks.log")
-                      (insert "$ " check "\n\n"
-                              (with-current-buffer buffer (buffer-string))))
+                    (ogent-task--write-text
+                     (ogent-task--file record "checks.log")
+                     (concat "$ " check "\n\n"
+                             (with-current-buffer buffer (buffer-string))))
                     (kill-buffer buffer)
                     (plist-put record :check-exit (number-to-string (process-exit-status process)))
                     (unless (equal (plist-get record :status) "cancelled")
@@ -365,8 +382,9 @@ properties when present.  With no Armory, use the selected native model."
          (when (buffer-live-p buffer) (kill-buffer buffer)))
        (when (equal (plist-get record :checks) "running")
          (plist-put record :checks "not run")
-         (with-temp-file (ogent-task--file record "checks.log")
-           (insert "Checks could not start: " (error-message-string err) "\n")))
+         (ogent-task--write-text
+          (ogent-task--file record "checks.log")
+          (concat "Checks could not start: " (error-message-string err) "\n")))
        (ogent-task--write record)
        (remhash file ogent-task--active)
        (message "ogent: task completion failed: %s" (error-message-string err))))))

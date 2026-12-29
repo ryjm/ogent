@@ -1729,6 +1729,60 @@ pending sentinels, which would starve the loop."
     (should-not (ogent-tool-effects-approval-required-p
                  (plist-get read-file :effects)))))
 
+(ert-deftest ogent-tools-edit-file-preserves-encoding ()
+  "Keep line endings, byte order marks and legacy encodings when editing."
+  (let ((file (expand-file-name
+               "text" (ogent-test--provision-store-directory 'tools))))
+    (cl-flet ((write (bytes)
+                (let ((coding-system-for-write 'no-conversion))
+                  (with-temp-file file
+                    (set-buffer-multibyte nil)
+                    (insert bytes))))
+              (bytes ()
+                (with-temp-buffer
+                  (set-buffer-multibyte nil)
+                  (insert-file-contents-literally file)
+                  (buffer-string))))
+      (dolist (case '(("one\r\ntwo\r\n" "TWO" "one\r\nTWO\r\n")
+                      ("one\r\ntwo\r\n" "é" "one\r\n\303\251\r\n")
+                      ("\357\273\277two\n" "é" "\357\273\277\303\251\n")
+                      ("caf\351 two\n" "é" "caf\351 \351\n")
+                      ("\e(B\e[m two\n" "x" "\e(B\e[m x\n")
+                      ("a\ntwo\r\nb" "x" "a\nx\r\nb")))
+        (write (car case))
+        (ogent-tool--edit-file file "two" (nth 1 case))
+        (should (equal (bytes) (nth 2 case))))
+      (write "caf\351 two\n")
+      (should-error (ogent-tool--edit-file file "two" "語") :type 'user-error)
+      (should (equal (bytes) "caf\351 two\n")))))
+
+(ert-deftest ogent-tools-glob-path-is-literal ()
+  "Treat wildcard characters in the search directory literally."
+  (let* ((root (ogent-test--provision-store-directory 'tools))
+         (dir (expand-file-name "app/[slug]" root))
+         (file (expand-file-name "nested/page.tsx" dir)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (insert "x"))
+    (dolist (pattern '("**/*.tsx" "nested/**/page.*" "./**/*.tsx"))
+      (should (equal (ogent-tool--glob pattern dir) file)))
+    (should (equal (ogent-tool--glob (concat root "/app/**/*.tsx")) file))))
+
+(ert-deftest ogent-tools-edit-file-counts-overlapping-matches ()
+  "Reject overlapping single edits and replace disjoint matches in order."
+  (let ((file (make-temp-file "ogent-edit" nil ".c" "{\n}\n}\n}\n}\n")))
+    (unwind-protect
+        (progn
+          (let ((err (should-error (ogent-tool--edit-file file "}\n}" "}")
+                                   :type 'user-error)))
+            (should (string-match-p "matches 3 occurrences" (cadr err))))
+          (should (string-match-p "Replaced 2 "
+                                  (ogent-tool--edit-file file "}\n}" "]" t)))
+          (should (equal (with-temp-buffer
+                           (insert-file-contents file)
+                           (buffer-string))
+                         "{\n]\n]\n")))
+      (delete-file file))))
+
 (provide 'ogent-tools-tests)
 
 ;;; ogent-tools-tests.el ends here

@@ -12,6 +12,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'ogent-armory-cache)
+(require 'ogent-file)
 
 (defcustom ogent-armory-global-agents-root nil
   "Optional directory containing user-global Armory agents.
@@ -206,11 +207,21 @@ PROPERTIES is an alist of property names to values."
      (file-truename (ogent-armory--directory root)))))
 
 (defun ogent-armory--write-file (file content)
-  "Write CONTENT to FILE, creating parent directories first."
+  "Write CONTENT to FILE as UTF-8, creating parent directories first.
+Bytes in agent output that are not valid text are kept as they are.
+Emacs would ask for another coding system if none were given."
   (make-directory (file-name-directory file) t)
-  (with-temp-file file
-    (insert content))
+  (with-temp-buffer
+    (insert content)
+    (let ((coding-system-for-write 'utf-8-unix))
+      (ogent-file-write-atomically file)))
   (ogent-armory--invalidate-cache-for-file file))
+
+(defun ogent-armory--insert-file (file)
+  "Insert the contents of FILE, written by `ogent-armory--write-file'.
+Left to detect the encoding, Emacs would take one NUL for binary data."
+  (let ((coding-system-for-read 'utf-8-unix))
+    (insert-file-contents file)))
 
 (defun ogent-armory--write-file-if-missing (file content)
   "Write CONTENT to FILE when FILE does not exist."

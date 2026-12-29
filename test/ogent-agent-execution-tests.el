@@ -1163,5 +1163,40 @@
         (should (equal (plist-get (plist-get result :error) :code) "execution_failed"))
         (should (equal recorded "Choose an existing file"))))))
 
+(ert-deftest ogent-agent-execution-long-list-arguments ()
+  "Accept lists longer than the Lisp nesting limit."
+  (let* ((items (number-sequence 1 5000))
+         (ogent-tool-registry
+          (list (list :name 'count-items
+                      :function (lambda (items) (length items))
+                      :example-args (list :items (copy-sequence items))
+                      :args '((:name "items" :type "array"))
+                      :effects '((:kind read))))))
+    (let ((result (ogent-agent-call "count-items" (list :items items))))
+      (should (equal (plist-get result :status) "ok"))
+      (should (equal (plist-get (plist-get result :data) :value) 5000)))
+    (should (equal (ogent-tool-execution-copy-data '(1 (2 . 3) . 4))
+                   '(1 (2 . 3) . 4)))
+    (should (ogent-tool-execution-snapshot-equal-p '(1 (2) . 4) '(1 (2) . 4)))
+    (dolist (other '((1 (2)) (1 (2) . 5) (1 (3) . 4) (1 (2) 4)))
+      (should-not (ogent-tool-execution-snapshot-equal-p '(1 (2) . 4) other)))))
+
+(ert-deftest ogent-agent-execution-text-results-are-serializable ()
+  "Replace undecodable tool output before sending it to the model."
+  (let* ((raw (format "a%cb" (unibyte-char-to-multibyte 255)))
+         (sync '(:name raw-sync :args nil :effects ((:kind read))))
+         (async '(:name raw-async :args nil :async t :effects ((:kind read))))
+         (ogent-tool-registry
+          (list (append sync (list :function (lambda () raw)))
+                (append async (list :function
+                                    (lambda (done) (funcall done raw))))))
+         delivered)
+    (should (equal (funcall (ogent-tool-execution-wrapper
+                             (ogent-tool-spec-get 'raw-sync) 'text))
+                   "a\uFFFDb"))
+    (funcall (ogent-tool-execution-wrapper (ogent-tool-spec-get 'raw-async) 'text)
+             (lambda (result) (setq delivered result)))
+    (should (equal delivered "a\uFFFDb"))))
+
 (provide 'ogent-agent-execution-tests)
 ;;; ogent-agent-execution-tests.el ends here

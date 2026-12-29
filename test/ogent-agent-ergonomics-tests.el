@@ -125,6 +125,18 @@
                           :replace_all :json-false) (current-buffer))
        :type 'user-error))))
 
+(ert-deftest ogent-agent-ergonomics-edit-previews-reject-overlapping-matches ()
+  "Reject the same ambiguous edit in both previews."
+  (let* ((root (ogent-test--provision-store-directory 'tools))
+         (file (ogent-agent-ergonomics-tests--file root "data.txt" "aaa"))
+         (args (list :file_path file :old_string "aa" :new_string "b")))
+    (should-error (ogent-ui--generate-diff file nil "aa" "b") :type 'user-error)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (should-error (ogent-ui--tool-edits-for-inline-diff
+                     "edit-file" args (current-buffer))
+                    :type 'user-error))))
+
 (ert-deftest ogent-agent-ergonomics-argument-contract-write-before-validation ()
   "Invalid content cannot overwrite files or create parent directories."
   (let* ((root (ogent-test--provision-store-directory 'tools))
