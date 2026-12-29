@@ -1109,6 +1109,23 @@
               (should (string-suffix-p body (buffer-string))))
           (kill-buffer buffer))))))
 
+(ert-deftest ogent-session-load-refuses-modified-visiting-buffer ()
+  "Reject a load from another buffer and preserve unsaved file edits."
+  (let* ((ogent-session-directory (ogent-test--provision-store-directory 'session))
+         (file (ogent-session-tests--save "* Chat\n"))
+         (visitor (find-file-noselect file)))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer visitor
+            (goto-char (point-max))
+            (insert "unsaved\n"))
+          (should-error (ogent-session-load file) :type 'user-error)
+          (with-current-buffer visitor
+            (should (buffer-modified-p))
+            (should (string-suffix-p "unsaved\n" (buffer-string)))))
+      (with-current-buffer visitor (set-buffer-modified-p nil))
+      (kill-buffer visitor))))
+
 (ert-deftest ogent-session-load-keeps-unsaved-and-unrelated-buffers ()
   "Preserve unsaved edits and unrelated session buffers on load."
   (let* ((root (ogent-test--provision-store-directory 'session))

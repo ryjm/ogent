@@ -292,6 +292,20 @@
     (should (string-match-p reason (plist-get info :result)))
     (should (search-forward "Status: [ERROR" nil t))))
 
+(ert-deftest ogent-ui-toolcalls-rejects-failed-diff ()
+  "Refuse to register a write after a diff error or signal."
+  (ogent-ui-toolcalls-tests--with-target
+    (dolist (status '(2 "Killed"))
+      (cl-letf (((symbol-function 'call-process)
+                 (lambda (&rest _)
+                   (when (stringp status) (insert "partial output\n"))
+                   status)))
+        (should-error (ogent-ui--show-diff-for-tool
+                       "write-file" (list :file_path file :content "new"))
+                      :type 'user-error))
+      (should (zerop (hash-table-count ogent-ui--pending-diffs)))
+      (should (zerop (buffer-size))))))
+
 (ert-deftest ogent-ui-toolcalls-write-refuses-changed-or-deleted-target ()
   "Reject byte changes and deletion even when retrying the same proposal."
   (ogent-ui-toolcalls-tests--with-target

@@ -92,6 +92,18 @@
                      "running"))
       (should (= 1 (length (ogent-armory-conversation-read-events dir "task")))))))
 
+(ert-deftest ogent-armory-conversation-reads-turns-past-999 ()
+  "Read turns in numeric order and allocate the next turn after 1000."
+  (ogent-armory-conversations-test-with-temp-dir dir
+    (ogent-armory-conversation-create
+     dir '(:id "long" :agent "editor" :title "Draft" :status "idle"))
+    (ogent-armory-conversation-append-turn dir "long" "user" "First" :turn 999)
+    (ogent-armory-conversation-append-turn dir "long" "user" "Second")
+    (ogent-armory-conversation-append-turn dir "long" "user" "Third")
+    (let ((turns (ogent-armory-conversation-read-turns dir "long")))
+      (should (equal (mapcar (lambda (turn) (plist-get turn :turn)) turns)
+                     '(999 1000 1001))))))
+
 (ert-deftest ogent-armory-conversation-appends-turns-and-events ()
   "Conversation turns and events append as first-class Org records."
   (ogent-armory-conversations-test-with-temp-dir dir
